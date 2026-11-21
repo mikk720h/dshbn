@@ -35,7 +35,8 @@ def _walk(presets: list) -> list[dict]:
     for p in presets or []:
         if not isinstance(p, dict):
             continue
-        if p.get("Folder") or "ChildrenArray" in p:
+        # HandBrake writes "ChildrenArray": [] on ordinary presets too: only real folders recurse.
+        if p.get("Folder") or p.get("ChildrenArray"):
             out.extend(_walk(p.get("ChildrenArray", [])))
         else:
             out.append(p)

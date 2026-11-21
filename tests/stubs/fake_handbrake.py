@@ -29,7 +29,7 @@ def find_preset(path, name):
 
     def walk(items):
         for p in items:
-            if p.get("Folder") or "ChildrenArray" in p:
+            if p.get("Folder"):
                 yield from walk(p.get("ChildrenArray", []))
             else:
                 yield p

@@ -30,6 +30,24 @@ class PresetTests(unittest.TestCase):
         p = load_preset(PRESET, "My Preset")
         self.assertEqual(p["VideoEncoder"], "x265_10bit")
 
+    def test_presets_json_from_handbrake_gui(self):
+        """HandBrake's own presets.json: ordinary presets carry "ChildrenArray": [] and "Folder": false."""
+        data = {"PresetList": [
+            {"Folder": True, "PresetName": "General", "Type": 0, "ChildrenArray": [
+                {"PresetName": "Fast 1080p30", "Type": 0, "Folder": False, "ChildrenArray": [], "VideoEncoder": "x264"}]},
+            {"Folder": True, "PresetName": "Custom", "Type": 1, "ChildrenArray": [
+                {"PresetName": "Movie Compression", "Type": 1, "Folder": False, "ChildrenArray": [],
+                 "AudioTrackSelectionBehavior": "all", "AudioLanguageList": ["eng", "dan", "jpn"],
+                 "SubtitleTrackSelectionBehavior": "all", "SubtitleLanguageList": ["eng", "dan"],
+                 "SubtitleBurnBehavior": "none", "FileFormat": "av_mkv", "VideoEncoder": "x265"}]}],
+            "VersionMajor": 66}
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "presets.json"
+            path.write_text(json.dumps(data))
+            p = load_preset(path, "Movie Compression")
+            self.assertEqual(p["VideoEncoder"], "x265")
+            self.assertFalse(check_preset(p, LANGS).needs_override)  # jpn extra is fine
+
     def test_missing_preset_lists_names(self):
         with self.assertRaises(HandBrakeError) as cm:
             load_preset(PRESET, "Nope")
