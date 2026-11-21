@@ -1,0 +1,86 @@
+"""Glue between the (thread-based, callback-driven) core and Qt.
+
+Core code runs in plain Python threads. It reports through Bridge signals, which Qt delivers
+to the GUI thread. When the core needs an answer (title picker, episode review, ...), GuiUI
+emits a Request and blocks its own thread until the GUI thread has shown the dialog.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+from dataclasses import dataclass, field
+
+from PySide6.QtCore import QObject, Signal
+
+from discrip.pipeline import UI
+
+
+class Bridge(QObject):
+    log_line = Signal(str, int)                       # message, level
+    rip_label = Signal(str)
+    rip_progress = Signal(float, str)
+    encode_progress = Signal(str, str, float, str, object)   # job id, label, fraction, status, eta
+    queue_changed = Signal()
+    request = Signal(object)                          # Request
+    drives = Signal(object)                           # list[Drive] or Exception
+    rip_finished = Signal(object, object)             # RipResult | None, Exception | None
+    watch_finished = Signal()
+    notify = Signal(str, str)                         # title, text
+
+
+@dataclass
+class Request:
+    kind: str                     # titles | confirm | text | review
+    args: tuple
+    result: object = None
+    done: threading.Event = field(default_factory=threading.Event)
+
+
+class GuiUI(UI):
+    """pipeline.UI for the GUI. interactive=False (watch mode) never asks, like the CLI's watch."""
+
+    def __init__(self, bridge: Bridge, stop: threading.Event, interactive: bool = True):
+        self.bridge, self.stop, self.interactive = bridge, stop, interactive
+
+    def _ask(self, kind: str, *args):
+        if not self.interactive or self.stop.is_set():
+            return None
+        req = Request(kind, args)
+        self.bridge.request.emit(req)
+        while not req.done.wait(0.2):
+            if self.stop.is_set():
+                return None
+        return req.result
+
+    def ask_titles(self, candidates, why):
+        return self._ask("titles", candidates, why)
+
+    def confirm(self, question, default=True):
+        return self._ask("confirm", question, default)
+
+    def ask_text(self, question, default=""):
+        return self._ask("text", question, default)
+
+    def review_episodes(self, plans, show, naming, first_episode, session):
+        return self._ask("review", plans, show, naming, first_episode, session)
+
+    def rip_started(self, label, index, total):
+        self.bridge.rip_label.emit(f"Ripping {label}" + (f"  ({index}/{total})" if total > 1 else ""))
+        self.bridge.rip_progress.emit(0.0, "")
+
+    def rip_progress(self, fraction, status):
+        self.bridge.rip_progress.emit(fraction, status)
+
+
+class QtLogHandler(logging.Handler):
+    def __init__(self, bridge: Bridge):
+        super().__init__(logging.INFO)
+        self.bridge = bridge
+        self.setFormatter(logging.Formatter("%(asctime)s  %(message)s", "%H:%M:%S"))
+
+    def emit(self, record):
+        try:
+            self.bridge.log_line.emit(self.format(record), record.levelno)
+        except RuntimeError:   # bridge already deleted while shutting down
+            pass

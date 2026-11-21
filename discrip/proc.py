@@ -118,6 +118,15 @@ def terminate(p: subprocess.Popen, grace: float = 5.0) -> None:
         pass
 
 
+def terminate_matching(word: str) -> int:
+    """Stop running children whose program name contains `word` (e.g. 'makemkvcon')."""
+    with _lock:
+        procs = [p for p in _active if word.lower() in " ".join(map(str, p.args)).lower()]
+    for p in procs:
+        terminate(p)
+    return len(procs)
+
+
 def kill_all() -> None:
     with _lock:
         procs = list(_active)

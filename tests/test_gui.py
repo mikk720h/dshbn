@@ -1,0 +1,152 @@
+"""GUI smoke tests (offscreen). Skipped when PySide6 isn't installed."""
+
+import json
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+try:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication, QDialog
+    HAVE_QT = True
+except ImportError:  # pragma: no cover
+    HAVE_QT = False
+
+from tests.helpers import FIXTURES, stub_cmdline
+
+PRESET = FIXTURES / "handbrake" / "my-preset.json"
+
+
+@unittest.skipUnless(HAVE_QT, "PySide6 not installed")
+class GuiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.env = mock.patch.dict(os.environ, {"DISCRIP_HOME": str(self.dir / "home"),
+                                                "FAKE_MAKEMKV_SETTINGS": str(self.dir / "mk.conf")})
+        self.env.start()
+        cfg_path = self.dir / "config.toml"
+        cfg_path.write_text(f"""# my settings
+[paths]
+rip_dir = "rips"            # raw
+output_dir = "movies"
+series_dir = "tv"
+makemkvcon = '{stub_cmdline("fake_makemkvcon.py")}'
+handbrake = '{stub_cmdline("fake_handbrake.py")}'
+mkvmerge = '{stub_cmdline("fake_mkvmerge.py")}'
+[makemkv]
+settings_file = '{self.dir / "mk.conf"}'
+[handbrake]
+preset_file = '{PRESET}'
+preset_name = "My Preset"
+[thediscdb]
+enabled = false
+[behavior]
+eject_when_done = false
+poll_interval_seconds = 2
+""")
+        from discrip.config import load_config
+        from discrip.gui.mainwindow import MainWindow
+        self.cfg, _ = load_config(cfg_path)
+        self.win = MainWindow(self.cfg)
+        self.win.show()
+
+    def tearDown(self):
+        with mock.patch("PySide6.QtWidgets.QApplication.quit"):
+            self.win.shutdown()
+        self.win.deleteLater()
+        self.app.processEvents()
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def wait(self, cond, timeout=60):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            self.app.processEvents()
+            if cond():
+                return True
+            time.sleep(0.02)
+        self.fail("timed out")
+
+    def test_drive_poll_shows_disc(self):
+        self.wait(lambda: "THE_MATRIX" in self.win.drive_status.text())
+        self.assertEqual(self.win.source, "disc:0")
+
+    def test_rip_and_encode_movie(self):
+        self.win.start_rip()
+        self.wait(lambda: self.win.rip_thread is None and "Ripped" in self.win.rip_label.text())
+        self.wait(lambda: any(j.status == "done" for j in self.win.queue.jobs))
+        out = self.dir / "movies" / "The Matrix" / "The Matrix.mkv"
+        self.assertTrue(out.is_file())
+        self.wait(lambda: self.win.queue_table.rowCount() == 1 and self.win.queue_table.item(0, 0).text() == "done")
+        self.assertIn("Picked title 0", self.win.log_view.toPlainText())
+
+    def test_series_rip_with_review_dialog(self):
+        disc = json.loads(json.dumps(__import__("tests.test_pipeline", fromlist=["SERIES_DISC"]).SERIES_DISC))
+        p = self.dir / "disc.json"
+        p.write_text(json.dumps(disc))
+        os.environ["FAKE_MAKEMKV_DISC"] = str(p)
+        self.addCleanup(os.environ.pop, "FAKE_MAKEMKV_DISC", None)
+        from discrip.series import SessionStore
+        SessionStore(self.cfg.state_dir).start("Matador", 1)
+        self.win.refresh_session()
+        self.assertIn("Matador", self.win.session_label.text())
+
+        seen = {}
+
+        def auto_review(dlg_self):
+            seen["rows"] = dlg_self.tree.topLevelItemCount()
+            # untick the last episode, then accept
+            from PySide6.QtCore import Qt
+            ticked = [dlg_self.tree.topLevelItem(i) for i in range(dlg_self.tree.topLevelItemCount())
+                      if dlg_self.tree.topLevelItem(i).checkState(0) == Qt.Checked]
+            ticked[-1].setCheckState(0, Qt.Unchecked)
+            dlg_self._accept()
+            return QDialog.Accepted
+
+        with mock.patch("discrip.gui.dialogs.EpisodeReviewDialog.exec", auto_review):
+            self.win.mode_group.button(2).setChecked(True)
+            self.win.start_rip()
+            self.wait(lambda: self.win.rip_thread is None)
+        self.assertGreaterEqual(seen["rows"], 4)
+        self.wait(lambda: sum(j.status == "done" for j in self.win.queue.jobs) == 3)
+        season = self.dir / "tv" / "Matador" / "Season 01"
+        self.assertEqual(sorted(x.name for x in season.glob("*.mkv")), [f"Matador - S01E0{n}.mkv" for n in (1, 2, 3)])
+        self.assertIn("episode <b>4</b>", self.win.session_label.text())
+
+    def test_title_picker_and_settings_dialogs(self):
+        from discrip.gui.dialogs import SettingsDialog, TitlePickerDialog
+        from discrip.titlepick import Candidate
+        from tests.helpers import make_title
+        d = TitlePickerDialog([Candidate(make_title(1, 7000)), Candidate(make_title(2, 6900))], "close scores")
+        d.table.selectRow(1)
+        self.assertEqual(d.selected_ids(), [2])
+
+        s = SettingsDialog(self.cfg.source)
+        s.fields[("languages", "audio")][1].setText("dan, eng, swe")
+        s.fields[("makemkv", "min_length_seconds")].setValue(2700)
+        s._save()
+        text = self.cfg.source.read_text()
+        self.assertIn("# my settings", text)
+        self.assertIn('rip_dir = "rips"            # raw', text)
+        self.assertIn('audio = ["dan", "eng", "swe"]', text)
+        self.assertIn("min_length_seconds = 2700", text)
+
+    def test_close_while_busy_asks(self):
+        self.win.worker.current = object()   # pretend an encode is running
+        with mock.patch("PySide6.QtWidgets.QMessageBox.exec") as ex, \
+                mock.patch("PySide6.QtWidgets.QMessageBox.clickedButton", return_value=None):
+            self.assertFalse(self.win.close())  # "Keep open"
+            ex.assert_called_once()
+        self.win.worker.current = None
+
+
+if __name__ == "__main__":
+    unittest.main()

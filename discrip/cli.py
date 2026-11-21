@@ -500,6 +500,11 @@ def main(argv: list[str] | None = None) -> int:
         cfg, warnings = load_config(args.config)
     except ConfigError as exc:
         setup_logging(user_config_dir(), args.verbose)
+        if args.command == "gui" and not args.config and str(exc).startswith("No config.toml"):
+            # First start of the GUI: create a config from the example; Settings edits it.
+            if cmd_init(argparse.Namespace(here=False)) != 0:
+                return 2
+            return main(argv)
         log.error("%s", exc)
         return 2
     log_file = setup_logging(cfg.state_dir, args.verbose)

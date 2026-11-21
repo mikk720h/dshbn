@@ -10,13 +10,17 @@ requires-python = ">=3.11"
 dependencies = []          # stdlib only, so PyInstaller builds stay small
 
 [project.optional-dependencies]
-dev = ["pytest", "pyinstaller"]
+gui = ["PySide6>=6.6"]
+dev = ["pytest", "pyinstaller", "PySide6>=6.6"]
 
 [project.scripts]
 discrip = "discrip.cli:main"
 
+[project.gui-scripts]
+discrip-gui = "discrip.gui.app:main"
+
 [tool.setuptools]
-packages = ["discrip"]
+packages = ["discrip", "discrip.gui"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

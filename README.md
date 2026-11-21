@@ -97,6 +97,21 @@ Results: `D:/Movies/Alien (1979)/Alien (1979).mkv`, `D:/TV/Matador/Season 01/Mat
 The raw MKV is deleted only after the encode is **verified** (it exists, has the right length and the right
 tracks). If verification fails, the encode is kept as `*.CHECK-ME.mkv` and the raw file stays.
 
+### Desktop GUI
+`discrip-gui` (or `discrip gui`) does everything the commands do:
+* **Main window:** drive status, a *Detect / Movie / Series* switch, **Rip disc** and **Watch**, rip and encode
+  progress with ETA, and the encode queue (retry failed, clear finished).
+* When DiscRip can't decide, it opens the **title picker** (the same table as the CLI) or the **episode review**
+  (drag to reorder, tick/untick, edit numbers and titles).
+* **Series** tab: start or end a season session, see the discs done, and review unattended discs.
+* **File → Settings** edits `config.toml`. Your comments in the file are kept, and nothing is saved if a value
+  is invalid.
+* **Log** tab, tray icon, and notifications ("Rip done — insert next disc", "Encode finished").
+* If you close the window while a job is running, you can minimise to the tray or cancel. Cancelling stops
+  MakeMKV/HandBrake and restores your MakeMKV settings; an interrupted encode resumes next time.
+
+On first start without a `config.toml` the GUI creates one from the example. Open Settings to fill it in.
+
 ### How the right title is chosen
 Discs often hide the movie among dozens of fake playlists. DiscRip decides in this order:
 
@@ -148,7 +163,8 @@ variable:
 ## Development
 ```
 python -m unittest discover -s tests -t .      # or: pytest
-python build.py                                # PyInstaller build into dist/ (pip install pyinstaller)
+python build.py                                # PyInstaller build into dist/
+                                               # (pip install pyinstaller, + PySide6 for discrip-gui)
 ```
 The tests use fake `makemkvcon`, `HandBrakeCLI` and `mkvmerge` programs (`tests/stubs/`) and need no disc
 drive. The fake makemkvcon applies the selection rule the way MakeMKV does, so the tests check that only the
