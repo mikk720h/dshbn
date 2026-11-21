@@ -215,7 +215,10 @@ def cmd_init(args) -> int:
     if target.exists():
         log.error("%s already exists; not overwriting.", target)
         return 1
-    example = program_dir() / "config.example.toml"
+    candidates = [program_dir() / "config.example.toml"]
+    if getattr(sys, "_MEIPASS", None):  # bundled inside a PyInstaller build
+        candidates.append(Path(sys._MEIPASS) / "config.example.toml")
+    example = next((c for c in candidates if c.is_file()), candidates[0])
     if not example.is_file():
         log.error("config.example.toml not found next to the program (%s).", program_dir())
         return 1
