@@ -1,0 +1,139 @@
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from discrip import handbrake
+from discrip.config import LanguagesConfig
+from discrip.handbrake import EncodeProgress, HandBrakeError, check_preset, language_args, load_preset
+from discrip.verify import verify_file
+from tests.helpers import FIXTURES, stub_tool
+
+PRESET = FIXTURES / "handbrake" / "my-preset.json"
+LANGS = LanguagesConfig()
+
+RAW_TRACKS = {"duration": 8177, "tracks": [
+    {"type": "video", "lang": "und", "codec": "AVC"},
+    {"type": "audio", "lang": "eng", "codec": "DTS-HD MA"},
+    {"type": "audio", "lang": "dan", "codec": "DD"},
+    {"type": "audio", "lang": "und", "codec": "DD"},
+    {"type": "subtitles", "lang": "eng", "codec": "PGS"},
+    {"type": "subtitles", "lang": "dan", "codec": "PGS"},
+]}
+
+
+class PresetTests(unittest.TestCase):
+    def test_load_from_folder(self):
+        p = load_preset(PRESET, "My Preset")
+        self.assertEqual(p["VideoEncoder"], "x265_10bit")
+
+    def test_missing_preset_lists_names(self):
+        with self.assertRaises(HandBrakeError) as cm:
+            load_preset(PRESET, "Nope")
+        self.assertIn("'My Preset'", str(cm.exception))
+        with self.assertRaises(HandBrakeError):
+            load_preset(Path("/no/such/preset.json"), "x")
+
+    def test_good_preset_needs_no_override(self):
+        c = check_preset(load_preset(PRESET, "My Preset"), LANGS)
+        self.assertFalse(c.needs_override, c.problems)
+        self.assertEqual(c.notes, [])
+
+    def test_bad_preset(self):
+        c = check_preset(load_preset(PRESET, "Bad Preset"), LANGS)
+        self.assertTrue(c.needs_override)
+        text = " ".join(c.problems)
+        self.assertIn("AudioTrackSelectionBehavior", text)
+        self.assertIn("lacks dan", text)
+        self.assertTrue(any("burned" in n for n in c.notes))
+
+    def test_any_language_is_fine(self):
+        preset = {"AudioLanguageList": ["any"], "AudioTrackSelectionBehavior": "all",
+                  "SubtitleLanguageList": [], "SubtitleTrackSelectionBehavior": "all"}
+        self.assertFalse(check_preset(preset, LANGS).needs_override)
+
+    def test_language_args(self):
+        self.assertEqual(language_args(LanguagesConfig(keep_untagged=False)),
+                         ["--audio-lang-list", "dan,eng", "--all-audio", "--subtitle-lang-list", "dan,eng", "--all-subtitles"])
+        self.assertIn("dan,eng,und", language_args(LANGS))
+
+    def test_prepare(self):
+        self.assertEqual(handbrake.prepare(PRESET, "My Preset", LANGS, "mkv", False), [])
+        self.assertEqual(handbrake.prepare(PRESET, "My Preset", LANGS, "mkv", True), language_args(LANGS))
+        self.assertEqual(handbrake.prepare(PRESET, "Bad Preset", LANGS, "mkv", False), language_args(LANGS))
+
+
+class ProgressTests(unittest.TestCase):
+    def test_lines(self):
+        p = EncodeProgress()
+        self.assertTrue(p.feed("Encoding: task 1 of 1, 0.51 %"))
+        self.assertAlmostEqual(p.fraction, 0.0051)
+        self.assertIsNone(p.eta)
+        self.assertTrue(p.feed("Encoding: task 1 of 1, 45.20 % (87.34 fps, avg 90.12 fps, ETA 00h12m34s)"))
+        self.assertAlmostEqual(p.fraction, 0.452)
+        self.assertEqual(p.eta, 754)
+        self.assertFalse(p.feed("Muxing: this may take awhile..."))
+
+    def test_two_pass(self):
+        p = EncodeProgress()
+        p.feed("Encoding: task 2 of 2, 50.00 % (50.0 fps, avg 50.0 fps, ETA 00h10m00s)")
+        self.assertAlmostEqual(p.fraction, 0.75)
+        self.assertEqual(p.status, "pass 2/2, 50 fps")
+
+
+class EncodeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.src = self.dir / "raw" / "The_Matrix_t00.mkv"
+        self.src.parent.mkdir()
+        self.src.write_bytes(b"\x1a\x45\xdf\xa3" + b"\0" * 8192)
+        Path(str(self.src) + ".tracks.json").write_text(json.dumps(RAW_TRACKS))
+        self.hb = stub_tool("handbrake", "fake_handbrake.py")
+        self.mkvmerge = stub_tool("mkvmerge", "fake_mkvmerge.py")
+        self.dst = self.dir / "out" / "The Matrix (1999)" / "The Matrix (1999).mkv"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def audio_langs(self, path):
+        from discrip.verify import probe_tracks
+        return sorted(t.lang for t in probe_tracks(path, self.mkvmerge, None) if t.type == "audio")
+
+    def test_encode_with_good_preset(self):
+        progress = []
+        out = handbrake.encode(self.hb, PRESET, "My Preset", self.src, self.dst,
+                               on_progress=lambda f, s, eta: progress.append((f, eta)))
+        self.assertEqual(out, self.dst)
+        self.assertTrue(out.is_file() and out.stat().st_size > 0)
+        self.assertFalse(list(out.parent.glob("*.incomplete.*.mkv")) + list(out.parent.glob("*.incomplete.mkv")))
+        self.assertEqual(progress[-1][0], 1.0)
+        self.assertEqual(self.audio_langs(out), ["dan", "eng"])  # preset keeps dan+eng (and drops und)
+        self.assertEqual(verify_file(out, LANGS, self.mkvmerge, None, "encode", 8177), [])
+
+    def test_bad_preset_loses_tracks_without_override(self):
+        out = handbrake.encode(self.hb, PRESET, "Bad Preset", self.src, self.dst, on_progress=lambda *a: None)
+        self.assertEqual(self.audio_langs(out), ["eng"])  # "first" track only: Danish lost
+
+    def test_bad_preset_with_override_keeps_tracks(self):
+        extra = handbrake.prepare(PRESET, "Bad Preset", LANGS, "mkv", False)
+        out = handbrake.encode(self.hb, PRESET, "Bad Preset", self.src, self.dst, extra, on_progress=lambda *a: None)
+        self.assertEqual(self.audio_langs(out), ["", "dan", "eng"])  # "" = untagged, kept (keep_untagged)
+
+    def test_failure_leaves_nothing_behind(self):
+        for env in ({"FAKE_HB_FAIL": "1"}, {"FAKE_HB_EMPTY": "1"}):
+            with mock.patch.dict(os.environ, env), self.assertRaises(HandBrakeError):
+                handbrake.encode(self.hb, PRESET, "My Preset", self.src, self.dst, on_progress=lambda *a: None)
+            self.assertFalse(self.dst.exists())
+            self.assertFalse(any(p.suffix == ".mkv" for p in self.dst.parent.glob("*")))
+
+    def test_wrong_preset_name_fails(self):
+        with self.assertRaises(HandBrakeError):
+            handbrake.encode(self.hb, PRESET, "Nope", self.src, self.dst, on_progress=lambda *a: None)
+
+
+if __name__ == "__main__":
+    unittest.main()

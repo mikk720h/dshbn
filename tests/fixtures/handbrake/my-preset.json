@@ -1,0 +1,43 @@
+{
+  "PresetList": [
+    {
+      "ChildrenArray": [
+        {
+          "AudioCopyMask": ["copy:aac", "copy:ac3", "copy:dtshd", "copy:truehd"],
+          "AudioEncoderFallback": "av_aac",
+          "AudioLanguageList": ["dan", "eng"],
+          "AudioList": [{"AudioBitrate": 160, "AudioEncoder": "copy", "AudioMixdown": "none"}],
+          "AudioTrackSelectionBehavior": "all",
+          "FileFormat": "av_mkv",
+          "PresetName": "My Preset",
+          "SubtitleAddCC": false,
+          "SubtitleAddForeignAudioSearch": false,
+          "SubtitleBurnBehavior": "none",
+          "SubtitleLanguageList": ["dan", "eng"],
+          "SubtitleTrackSelectionBehavior": "all",
+          "Type": 1,
+          "VideoEncoder": "x265_10bit",
+          "VideoQualitySlider": 20,
+          "VideoQualityType": 2
+        },
+        {
+          "AudioLanguageList": [],
+          "AudioTrackSelectionBehavior": "first",
+          "FileFormat": "av_mkv",
+          "PresetName": "Bad Preset",
+          "SubtitleBurnBehavior": "foreign_first",
+          "SubtitleLanguageList": ["eng"],
+          "SubtitleTrackSelectionBehavior": "first",
+          "Type": 1,
+          "VideoEncoder": "x264"
+        }
+      ],
+      "Folder": true,
+      "PresetName": "My Presets",
+      "Type": 1
+    }
+  ],
+  "VersionMajor": 56,
+  "VersionMicro": 0,
+  "VersionMinor": 0
+}
