@@ -223,8 +223,14 @@ def cmd_init(args) -> int:
         log.error("config.example.toml not found next to the program (%s).", program_dir())
         return 1
     target_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(example, target)
-    log.info("Wrote %s — edit rip_dir, output_dir and the [handbrake] preset settings.", target)
+    text = example.read_text(encoding="utf-8")
+    if sys.platform != "win32":
+        # The example uses Windows drives; give Linux/macOS users folders that work as-is.
+        from discrip.tomledit import update_toml
+        text = update_toml(text, {"paths": {"rip_dir": "~/Videos/DiscRip/rips", "output_dir": "~/Videos/Movies",
+                                            "series_dir": "~/Videos/TV"}})
+    target.write_text(text, encoding="utf-8")
+    log.info("Wrote %s — set your HandBrake preset (and folders, if you want others).", target)
     return 0
 
 

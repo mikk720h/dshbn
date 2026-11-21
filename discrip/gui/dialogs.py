@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import tomllib
 from pathlib import Path
 
@@ -300,12 +301,12 @@ class SettingsDialog(QDialog):
         ), "Folders")
         tabs.addTab(page(
             ("Preset file", line("handbrake", "preset_file", browse="file", filt="HandBrake presets (*.json)")),
-            ("Preset name", line("handbrake", "preset_name")),
+            ("Preset name", self._preset_combo("handbrake", "preset_file", "preset_name", g)),
             ("Output format", combo("handbrake", "output_ext", "mkv", ["mkv", "mp4", "m4v", "webm"])),
             ("Always pass language options", check("handbrake", "force_language_override", False)),
             ("Series preset file", line("handbrake", "series_preset_file", browse="file",
                                         filt="HandBrake presets (*.json)")),
-            ("Series preset name", line("handbrake", "series_preset_name")),
+            ("Series preset name", self._preset_combo("handbrake", "series_preset_file", "series_preset_name", g)),
         ), "HandBrake")
         tabs.addTab(page(
             ("Audio languages", langs("languages", "audio", ["dan", "eng"])),
@@ -340,6 +341,36 @@ class SettingsDialog(QDialog):
         bb.accepted.connect(self._save)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
+
+    def _preset_combo(self, sec, file_key, name_key, g):
+        """Editable dropdown listing the presets inside the chosen preset file."""
+        box = QComboBox()
+        box.setEditable(True)
+        current = str(g(sec, name_key, ""))
+        file_edit = self.fields[(sec, file_key)]
+
+        def refill():
+            from discrip.handbrake import _walk
+            text = box.currentText() or current
+            box.blockSignals(True)
+            box.clear()
+            path = Path(file_edit.text()).expanduser()
+            if not path.is_absolute():
+                path = self.path.parent / path
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                names = [p.get("PresetName", "") for p in _walk(data.get("PresetList", []))]
+            except (OSError, ValueError, AttributeError):
+                names = []
+            box.addItems([n for n in names if n])
+            box.setCurrentText(text if text in names or not names else names[0])
+            box.setToolTip("Presets found in the file" if names else "Choose a preset file first")
+            box.blockSignals(False)
+
+        file_edit.textChanged.connect(refill)
+        refill()
+        self.fields[(sec, name_key)] = box
+        return box
 
     def changes(self) -> dict[str, dict]:
         out: dict[str, dict] = {}

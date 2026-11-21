@@ -123,7 +123,28 @@ class MainWindow(QMainWindow):
         g.addWidget(self.watch_btn, 1, 3)
         g.addWidget(self.cancel_btn, 1, 4)
         g.setColumnStretch(2, 0)
+        # "Finish setting up" checklist: only visible while something required is missing.
+        self.setup_box = QGroupBox("Finish setting up")
+        self.setup_box.setStyleSheet("QGroupBox { font-weight: bold; }")
+        sl = QVBoxLayout(self.setup_box)
+        self.setup_label = QLabel()
+        self.setup_label.setTextFormat(Qt.RichText)
+        self.setup_label.setWordWrap(True)
+        sl.addWidget(self.setup_label)
+        sb = QHBoxLayout()
+        self.setup_settings_btn = QPushButton("Open Settings…")
+        self.setup_recheck_btn = QPushButton("Check again")
+        sb.addWidget(self.setup_settings_btn)
+        sb.addWidget(self.setup_recheck_btn)
+        sb.addStretch()
+        sl.addLayout(sb)
+        root.addWidget(self.setup_box)
         root.addWidget(top)
+        self.help_label = QLabel("<b>How to rip:</b> put a disc in the drive, wait for <i>Disc inserted</i>, then "
+                                 "press <b>Rip disc</b>. Encoding starts by itself and the finished file lands in "
+                                 "your Movies (or TV) folder. <b>Watch</b> does this for every disc you insert.")
+        self.help_label.setWordWrap(True)
+        root.addWidget(self.help_label)
 
         prog = QGroupBox("Progress")
         pg = QGridLayout(prog)
@@ -224,6 +245,8 @@ class MainWindow(QMainWindow):
         self.start_session_btn.clicked.connect(self.start_session)
         self.end_session_btn.clicked.connect(self.end_session)
         self.review_btn.clicked.connect(self.review_pending)
+        self.setup_settings_btn.clicked.connect(self.open_settings)
+        self.setup_recheck_btn.clicked.connect(self._recheck)
 
     # ------------------------------------------------------------------ helpers
     @property
@@ -239,15 +262,32 @@ class MainWindow(QMainWindow):
         return (self.rip_thread is not None and self.rip_thread.is_alive()) or self.watching
 
     def _set_busy(self, busy: bool):
-        self.rip_btn.setEnabled(not busy)
+        missing = getattr(self, "setup_missing", [])
+        why = "Finish setting up first: " + ", ".join(i.name for i in missing) if missing else ""
+        self.rip_btn.setEnabled(not busy and not missing)
+        self.rip_btn.setToolTip(why or "Rip the disc in the drive, then encode and file it")
         self.cancel_btn.setEnabled(busy)
         if not self.watching:
-            self.watch_btn.setEnabled(not busy)
+            self.watch_btn.setEnabled(not busy and not missing)
+            self.watch_btn.setToolTip(why or "Keep going: rip every disc you insert, eject it, encode in the background")
 
     def _report_tools(self):
-        missing = [n for n in ("makemkvcon", "handbrake") if getattr(self.tools, n) is None]
-        for n in missing:
-            log.warning("%s not found — set it in File → Settings → Folders.", "HandBrakeCLI" if n == "handbrake" else n)
+        """Refresh the setup checklist; Rip/Watch only work once everything required is there."""
+        from discrip.setupcheck import missing_required, setup_items
+        items = setup_items(self.cfg, self.tools)
+        self.setup_missing = missing_required(items)
+        rows = []
+        for i in items:
+            if i.ok:
+                rows.append(f"<span style='color:#2e7d32'>✔</span> {i.name}")
+            else:
+                mark = "<span style='color:#c62828'>✘</span>" if i.required else "<span style='color:#8d6e00'>•</span>"
+                rows.append(f"{mark} <b>{i.name}</b> — {i.hint}")
+        self.setup_label.setText("<br>".join(rows))
+        self.setup_box.setVisible(bool(self.setup_missing))
+        for i in self.setup_missing:
+            log.warning("Setup: %s — %s", i.name, i.hint)
+        self._set_busy(self.busy())
 
     def append_log(self, text: str, level: int):
         if level >= logging.ERROR:
@@ -539,6 +579,13 @@ class MainWindow(QMainWindow):
         self.refresh_queue()
 
     # ------------------------------------------------------------------ settings
+    def _recheck(self):
+        self.tools = detect_tools(self.cfg)
+        if self.worker:
+            self.worker.tools = self.tools
+        self._report_tools()
+        self.poll_drives()
+
     def open_settings(self):
         if self.cfg.source is None:
             return

@@ -150,3 +150,39 @@ poll_interval_seconds = 2
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SetupCheckTests(unittest.TestCase):
+    """No Qt needed: the checklist logic and first-run config."""
+
+    def test_items(self):
+        from discrip.setupcheck import missing_required, setup_items
+        from discrip.tools import Toolset
+        from tests.helpers import make_config, stub_tool
+        with tempfile.TemporaryDirectory() as d:
+            cfg = make_config(Path(d))
+            items = setup_items(cfg, Toolset(None, None, None, None))
+            self.assertEqual([i.name for i in missing_required(items)],
+                             ["MakeMKV", "HandBrakeCLI", "Your HandBrake preset"])
+            cfg = make_config(Path(d), handbrake={"preset_file": str(PRESET), "preset_name": "My Preset"})
+            tools = Toolset(stub_tool("makemkvcon", "fake_makemkvcon.py"), stub_tool("handbrake", "fake_handbrake.py"),
+                            None, None)
+            self.assertEqual(missing_required(setup_items(cfg, tools)), [])
+            cfg = make_config(Path(d), handbrake={"preset_file": str(PRESET), "preset_name": "Nope"})
+            self.assertIn("not found", missing_required(setup_items(cfg, tools))[0].hint)
+
+    @unittest.skipIf(os.name == "nt", "Linux defaults")
+    def test_init_writes_linux_folders(self):
+        import argparse
+
+        from discrip import cli
+        from discrip.config import load_config
+        from discrip.setupcheck import setup_items
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"DISCRIP_HOME": d}):
+            self.assertEqual(cli.cmd_init(argparse.Namespace(here=False)), 0)
+            cfg, warnings = load_config(Path(d) / "config.toml")
+            self.assertEqual(cfg.paths.output_dir, Path.home() / "Videos" / "Movies")
+            self.assertFalse([w for w in warnings if "Windows path" in w])
+            from discrip.tools import Toolset
+            folders = next(i for i in setup_items(cfg, Toolset(None, None, None, None)) if i.name.startswith("Folders"))
+            self.assertTrue(folders.ok)
