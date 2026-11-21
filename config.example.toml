@@ -1,0 +1,42 @@
+# DiscRip configuration.
+# Copy to config.toml next to the program, in the folder you run discrip from,
+# or to ~/.config/discrip/config.toml (Linux) / %APPDATA%\discrip\config.toml (Windows).
+# Relative paths are relative to this file. Use forward slashes, even on Windows.
+
+[paths]
+rip_dir     = "D:/Rips/raw"        # temporary MKV output from MakeMKV
+output_dir  = "D:/Movies"          # final compressed files
+makemkvcon  = ""                   # blank = auto-detect
+handbrake   = ""                   # blank = auto-detect (HandBrakeCLI, also the Flatpak)
+mkvmerge    = ""                   # optional, used to verify tracks after ripping
+ffprobe     = ""                   # optional, fallback verifier
+
+[makemkv]
+min_length_seconds = 3600          # skip extras/trailers
+drive = "disc:0"                   # or dev:/dev/sr0, or iso:/path/to/image.iso for testing
+title_mode = "longest"             # "longest" | "all" | "ask"
+restore_makemkv_settings = true    # put back your own MakeMKV settings afterwards
+# How the language rule is given to MakeMKV:
+#   "settings" - temporarily edit MakeMKV's settings (settings.conf / registry). Reliable.
+#   "profile"  - pass a generated --profile file instead (leaves your settings alone;
+#                not verified on every MakeMKV version, check the post-rip report)
+#   "auto"     - "profile" if makemkvcon accepts --profile, else "settings"
+selection_method = "settings"
+
+[languages]
+audio         = ["dan", "eng"]     # ISO 639-2 codes
+subtitles     = ["dan", "eng"]
+keep_untagged = true               # keep tracks with no language tag
+preferred     = "dan"
+
+[handbrake]
+preset_file = "my-preset.json"     # exported from HandBrake GUI: Presets -> Export
+preset_name = "My Preset Name"
+output_ext  = "mkv"
+force_language_override = false    # pass language flags on the CLI even if the preset has them
+
+[behavior]
+delete_raw_after_encode = true
+eject_when_done = true
+naming = "{title} ({year})"        # " ()" is dropped automatically when the year is unknown
+poll_interval_seconds = 5          # how often 'discrip watch' checks the drive
