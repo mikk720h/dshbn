@@ -38,6 +38,7 @@ class Job:
     review: str = ""              # series disc key while the final naming waits for review
     audio_tracks: list[int] | None = None      # HandBrake track numbers to keep; None = all
     subtitle_tracks: list[int] | None = None
+    extra_languages: list[str] = field(default_factory=list)   # one-time languages kept on top of [languages]
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     status: str = PENDING
     error: str = ""
@@ -221,7 +222,9 @@ def run_job(job: Job, cfg: Config, tools: Toolset, on_progress: EncodeProgressFn
     if not src.is_file():
         raise handbrake.HandBrakeError(f"raw file is gone: {src}")
     tools.require("handbrake")
-    extra = handbrake.prepare(Path(job.preset_file), job.preset_name, cfg.languages, cfg.handbrake.output_ext,
+    langs = cfg.languages.with_extra(job.extra_languages)
+    ext = dst.suffix.lstrip(".").lower() or cfg.handbrake.output_ext      # the file type this job writes
+    extra = handbrake.prepare(Path(job.preset_file), job.preset_name, langs, ext,
                               cfg.handbrake.force_language_override)
     if job.audio_tracks is not None or job.subtitle_tracks is not None:
         preset = handbrake.load_preset(Path(job.preset_file), job.preset_name)
@@ -237,7 +240,7 @@ def run_job(job: Job, cfg: Config, tools: Toolset, on_progress: EncodeProgressFn
         raise handbrake.HandBrakeError(f"{out.name} is empty")
     tolerance = max(5.0, (job.expected_duration or 0) * 0.005)
     try:
-        verify.verify_file(out, cfg.languages, tools.mkvmerge, tools.ffprobe, "encoded file",
+        verify.verify_file(out, langs, tools.mkvmerge, tools.ffprobe, "encoded file",
                            job.expected_duration, tolerance)
     except verify.VerifyError:
         bad = out.with_name(out.stem + ".CHECK-ME" + out.suffix)

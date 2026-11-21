@@ -1,5 +1,6 @@
 import atexit
 import logging
+import os
 import shutil
 import tempfile
 from pathlib import Path
@@ -17,3 +18,6 @@ _tmp = Path(tempfile.mkdtemp(prefix="discrip-tests-"))
 atexit.register(shutil.rmtree, _tmp, ignore_errors=True)
 mkvsettings.default_settings_file = lambda: _tmp / ".MakeMKV" / "settings.conf"
 mkvsettings.IS_WINDOWS = False
+
+# Nor the presets made in this PC's HandBrake window: blank preset_file finds nothing unless a test says so.
+os.environ["DISCRIP_HANDBRAKE_PRESETS"] = ""

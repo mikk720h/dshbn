@@ -8,12 +8,12 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
-                               QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
+                               QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
                                QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from discrip import series
-from discrip.config import ConfigError, parse_config
+from discrip.config import ConfigError, handbrake_gui_presets, parse_config, parse_language_codes
 from discrip.progress import fmt_duration
 from discrip.tomledit import update_toml
 
@@ -255,6 +255,70 @@ class StartSessionDialog(QDialog):
         return (self.show_edit.text().strip(), self.season.value(), self.episode.value() or None, self.year.value() or None)
 
 
+# --------------------------------------------------------------------------- one-time extra language
+
+# ISO 639-2/B codes, as MakeMKV and HandBrake write them.
+COMMON_LANGUAGES = (("swe", "Swedish"), ("nor", "Norwegian"), ("ger", "German"), ("fre", "French"),
+                    ("spa", "Spanish"), ("ita", "Italian"), ("dut", "Dutch"), ("fin", "Finnish"),
+                    ("pol", "Polish"), ("por", "Portuguese"), ("rus", "Russian"), ("jpn", "Japanese"),
+                    ("kor", "Korean"), ("chi", "Chinese"), ("ice", "Icelandic"), ("tur", "Turkish"))
+
+
+class ExtraLanguageDialog(QDialog):
+    """Pick languages to keep on the next rip only, on top of the ones in Settings."""
+
+    def __init__(self, always: list[str], chosen: list[str], parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Extra language for the next rip")
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel(f"Always kept: <b>{', '.join(always) or 'none'}</b>.<br>"
+                             "Tick the languages this disc should <b>also</b> keep (audio and subtitles). "
+                             "This is for the next rip only; afterwards it goes back to normal."))
+        grid = QGridLayout()
+        self.boxes: dict[str, QCheckBox] = {}
+        shown = [(c, n) for c, n in COMMON_LANGUAGES if c not in always]
+        for i, (code, name) in enumerate(shown):
+            box = QCheckBox(f"{name} ({code})")
+            box.setChecked(code in chosen)
+            self.boxes[code] = box
+            grid.addWidget(box, i // 4, i % 4)
+        lay.addLayout(grid)
+        others = [c for c in chosen if c not in self.boxes]
+        self.other = QLineEdit(", ".join(others))
+        self.other.setPlaceholderText("other 3-letter codes, e.g. hun, cze")
+        form = QFormLayout()
+        form.addRow("Other", self.other)
+        lay.addLayout(form)
+        self.error = QLabel()
+        self.error.setStyleSheet("color: #c62828")
+        lay.addWidget(self.error)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel | QDialogButtonBox.Reset)
+        bb.button(QDialogButtonBox.Reset).setText("None")
+        bb.button(QDialogButtonBox.Reset).clicked.connect(self.clear)
+        bb.accepted.connect(self._ok)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self._always = always
+
+    def clear(self):
+        for box in self.boxes.values():
+            box.setChecked(False)
+        self.other.clear()
+
+    def _ok(self):
+        if self.values() is not None:
+            self.accept()
+
+    def values(self) -> list[str] | None:
+        """The chosen codes, or None (with a message shown) if 'Other' has something that isn't a code."""
+        codes, bad = parse_language_codes(self.other.text())
+        if bad:
+            self.error.setText(f"Not a 3-letter language code: {', '.join(bad)}")
+            return None
+        picked = [c for c, box in self.boxes.items() if box.isChecked()]
+        return list(dict.fromkeys(c for c in picked + codes if c not in self._always))
+
+
 # --------------------------------------------------------------------------- settings
 
 def _browse(edit: QLineEdit, parent, folder: bool, caption: str, filt: str = ""):
@@ -345,13 +409,19 @@ class SettingsDialog(QDialog):
         ), "Folders")
         tabs.addTab(page(
             ("Preset file", line("handbrake", "preset_file", browse="file", filt="HandBrake presets (*.json)")),
-            ("Preset name", self._preset_combo("handbrake", "preset_file", "preset_name", g)),
-            ("Output format", combo("handbrake", "output_ext", "mkv", ["mkv", "mp4", "m4v", "webm"])),
+            ("Blu-ray preset (and default)", self._preset_combo("handbrake", "preset_file", "preset_name", g)),
+            ("Output format", combo("handbrake", "output_ext", "mkv", ["auto", "mkv", "mp4", "m4v", "webm"])),
             ("Always pass language options", check("handbrake", "force_language_override", False)),
             ("Series preset file", line("handbrake", "series_preset_file", browse="file",
                                         filt="HandBrake presets (*.json)")),
-            ("Series preset name", self._preset_combo("handbrake", "series_preset_file", "series_preset_name", g)),
+            ("Series preset (blank = by disc type)", self._preset_combo("handbrake", "series_preset_file", "series_preset_name", g)),
+            ("DVD movie preset file", line("handbrake", "dvd_preset_file", browse="file",
+                                           filt="HandBrake presets (*.json)")),
+            ("DVD movie preset", self._preset_combo("handbrake", "dvd_preset_file", "dvd_preset_name", g)),
         ), "HandBrake")
+        self.fields[("handbrake", "preset_file")].setPlaceholderText("blank = the presets you made in HandBrake")
+        for key in ("series_preset_file", "dvd_preset_file"):
+            self.fields[("handbrake", key)].setPlaceholderText("blank = same file as above")
         tabs.addTab(page(
             ("Audio languages", langs("languages", "audio", ["dan", "eng"])),
             ("Subtitle languages", langs("languages", "subtitles", ["dan", "eng"])),
@@ -395,25 +465,38 @@ class SettingsDialog(QDialog):
         current = str(g(sec, name_key, ""))
         file_edit = self.fields[(sec, file_key)]
 
+        main_edit = self.fields[(sec, "preset_file")]
+
+        def preset_path() -> Path | None:
+            # blank DVD/series file = the main preset file; blank main file = HandBrake's own presets
+            text = file_edit.text().strip() or main_edit.text().strip()
+            if not text:
+                return handbrake_gui_presets()
+            path = Path(text).expanduser()
+            return path if path.is_absolute() else self.path.parent / path
+
         def refill():
             from discrip.handbrake import _walk
             text = box.currentText() or current
             box.blockSignals(True)
             box.clear()
-            path = Path(file_edit.text()).expanduser()
-            if not path.is_absolute():
-                path = self.path.parent / path
+            path = preset_path()
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
                 names = [p.get("PresetName", "") for p in _walk(data.get("PresetList", []))]
-            except (OSError, ValueError, AttributeError):
+            except (OSError, ValueError, AttributeError, TypeError):
                 names = []
-            box.addItems([n for n in names if n])
+            if name_key != "preset_name":
+                names = [""] + names                      # blank = not used
+            box.addItems([n for n in names if n] if name_key == "preset_name" else names)
             box.setCurrentText(text if text in names or not names else names[0])
-            box.setToolTip("Presets found in the file" if names else "Choose a preset file first")
+            where = "your HandBrake presets" if path == handbrake_gui_presets() else str(path)
+            box.setToolTip(f"Presets in {where}" if any(names) else "Choose a preset file first")
             box.blockSignals(False)
 
         file_edit.textChanged.connect(refill)
+        if main_edit is not file_edit:
+            main_edit.textChanged.connect(refill)
         refill()
         self.fields[(sec, name_key)] = box
         return box

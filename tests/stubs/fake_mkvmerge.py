@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
-"""Fake `mkvmerge -J <file>`: reports the tracks recorded in <file>.tracks.json."""
+"""Fake mkvmerge for tests.
+
+  mkvmerge -J <file>                                   reports the tracks recorded in <file>.tracks.json
+  mkvmerge -o <out.mkv> --split parts:A-B,C-D <src>    writes <out>-001.mkv, <out>-002.mkv ... (one per range)
+"""
 
 import json
 import os
 import sys
 
 
-def main(argv):
-    if len(argv) != 2 or argv[0] != "-J":
-        print("usage: fake_mkvmerge -J file")
-        return 2
-    path = argv[1]
+def seconds(ts):
+    h, m, s = ts.split(":")
+    return int(h) * 3600 + int(m) * 60 + float(s)
+
+
+def identify(path):
     root, ext = os.path.splitext(path)
     candidates = [path + ".tracks.json", f"{root}.incomplete{ext}.tracks.json"]  # after the encoder's rename
     try:
@@ -27,6 +32,37 @@ def main(argv):
         for i, t in enumerate(tracks["tracks"])
     ]}))
     return 0
+
+
+def split(out, spec, src):
+    if os.environ.get("FAKE_MKVMERGE_FAIL"):
+        print("Error: fake split failure")
+        return 2
+    with open(src + ".tracks.json") as fh:
+        info = json.load(fh)
+    if not spec.startswith("parts:"):
+        print(f"Error: unsupported split mode {spec}")
+        return 2
+    root, ext = os.path.splitext(out)
+    for n, rng in enumerate(spec[len("parts:"):].split(","), 1):
+        a, b = rng.split("-")
+        start, end = seconds(a), (seconds(b) if b else info["duration"])
+        piece = f"{root}-{n:03d}{ext}"
+        with open(piece, "wb") as fh:
+            fh.write(b"\x1a\x45\xdf\xa3" + b"\0" * 512)
+        with open(piece + ".tracks.json", "w") as fh:
+            json.dump({**info, "duration": end - start, "cut": [start, end]}, fh)
+    print("Multiplexing took 0 seconds.")
+    return 0
+
+
+def main(argv):
+    if len(argv) == 2 and argv[0] == "-J":
+        return identify(argv[1])
+    if len(argv) == 5 and argv[0] == "-o" and argv[2] == "--split":
+        return split(argv[1], argv[3], argv[4])
+    print("usage: fake_mkvmerge -J file | -o out --split parts:... src")
+    return 2
 
 
 if __name__ == "__main__":

@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QDial
 from discrip import discplatform, makemkv, pipeline, proc, series
 from discrip.config import Config, load_config
 from discrip.gui.bridge import Bridge, GuiUI, QtLogHandler, Request
-from discrip.gui.dialogs import (EpisodeReviewDialog, SettingsDialog, StartSessionDialog, TitlePickerDialog,
+from discrip.gui.dialogs import (EpisodeReviewDialog, ExtraLanguageDialog, SettingsDialog, StartSessionDialog, TitlePickerDialog,
                                  TrackPickerDialog)
 from discrip.jobqueue import DONE, FAILED, PENDING, RUNNING, EncodeQueue, EncodeWorker
 from discrip.logsetup import log
@@ -123,6 +123,19 @@ class MainWindow(QMainWindow):
         g.addWidget(self.rip_btn, 1, 2)
         g.addWidget(self.watch_btn, 1, 3)
         g.addWidget(self.cancel_btn, 1, 4)
+        # One-time extra language (e.g. a German disc): only for the next "Rip disc".
+        self.extra_languages: list[str] = []
+        g.addWidget(QLabel("Languages:"), 2, 0)
+        self.lang_label = QLabel()
+        self.lang_label.setTextFormat(Qt.RichText)
+        g.addWidget(self.lang_label, 2, 1)
+        self.extra_lang_btn = QPushButton("Extra language…")
+        self.extra_lang_btn.setToolTip("Keep one more language (audio + subtitles) on the next rip only")
+        g.addWidget(self.extra_lang_btn, 2, 2)
+        self.clear_lang_btn = QPushButton("Clear")
+        self.clear_lang_btn.setToolTip("Back to the languages from Settings")
+        g.addWidget(self.clear_lang_btn, 2, 3)
+        self._show_languages()
         g.setColumnStretch(2, 0)
         # "Finish setting up" checklist: only visible while something required is missing.
         self.setup_box = QGroupBox("Finish setting up")
@@ -250,6 +263,8 @@ class MainWindow(QMainWindow):
         self.rip_btn.clicked.connect(self.start_rip)
         self.watch_btn.toggled.connect(self.toggle_watch)
         self.cancel_btn.clicked.connect(self.cancel)
+        self.extra_lang_btn.clicked.connect(self.pick_extra_language)
+        self.clear_lang_btn.clicked.connect(lambda: self.set_extra_languages([]))
         self.retry_btn.clicked.connect(lambda: (self.queue.retry_failed(), self.refresh_queue()))
         self.clear_btn.clicked.connect(lambda: (self.queue.clear_done(), self.refresh_queue()))
         self.clear_failed_btn.clicked.connect(self.clear_failed)
@@ -326,9 +341,13 @@ class MainWindow(QMainWindow):
 
         def run():
             try:
-                self.bridge.drives.emit(makemkv.list_drives(self.tools.makemkvcon))
+                result = makemkv.list_drives(self.tools.makemkvcon)
             except Exception as exc:  # noqa: BLE001
-                self.bridge.drives.emit(exc)
+                result = exc
+            try:
+                self.bridge.drives.emit(result)
+            except RuntimeError:      # the window closed while makemkvcon was still answering
+                pass
         threading.Thread(target=run, name="drive-poll", daemon=True).start()
 
     def on_drives(self, drives):
@@ -362,12 +381,31 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Program missing", str(exc))
             return False
 
+    # ------------------------------------------------------------------ one-time extra language
+    def _show_languages(self):
+        always = ", ".join(self.cfg.languages.audio)
+        if self.extra_languages:
+            extra = ", ".join(self.extra_languages)
+            self.lang_label.setText(f"{always} <b style='color:#1565c0'>+ {extra}</b> (next rip only)")
+        else:
+            self.lang_label.setText(always)
+        self.clear_lang_btn.setVisible(bool(self.extra_languages))
+
+    def set_extra_languages(self, codes: list[str]):
+        self.extra_languages = list(codes)
+        self._show_languages()
+
+    def pick_extra_language(self):
+        dlg = ExtraLanguageDialog(self.cfg.languages.audio, self.extra_languages, self)
+        if dlg.exec() == QDialog.Accepted:
+            self.set_extra_languages(dlg.values() or [])
+
     def start_rip(self):
         if self.busy() or not self._ensure_tools("makemkvcon", "handbrake"):
             return
         self.stop.clear()
         ui = GuiUI(self.bridge, self.stop, interactive=True)
-        opts = pipeline.RipOptions(source=self.source, mode=self.mode)
+        opts = pipeline.RipOptions(source=self.source, mode=self.mode, extra_languages=list(self.extra_languages))
         cfg, tools, queue, bridge = self.cfg, self.tools, self.queue, self.bridge
 
         def run():
@@ -411,6 +449,10 @@ class MainWindow(QMainWindow):
             return
         self.rip_bar.setValue(1000)
         self.rip_label.setText(f"Ripped {len(result.ripped)} title(s) from {result.label}")
+        if self.extra_languages and result.ripped:
+            log.info("Extra language %s was for that disc only; back to %s.", ", ".join(self.extra_languages),
+                     ", ".join(self.cfg.languages.audio))
+            self.set_extra_languages([])           # one time: the next disc uses Settings again
         msg = "Rip done — insert the next disc." + (f" Flagged: {result.flagged}" if result.flagged else "")
         self.notify("DiscRip", msg)
 
@@ -555,7 +597,7 @@ class MainWindow(QMainWindow):
         job = job or self.selected_job()
         if job is None or job.status == RUNNING:
             return
-        text, ok = QInputDialog.getText(self, "Rename", "New name (without .mkv):", text=Path(job.dst).stem)
+        text, ok = QInputDialog.getText(self, "Rename", f"New name (without {Path(job.dst).suffix or '.mkv'}):", text=Path(job.dst).stem)
         if not ok or not text.strip():
             return
         try:
@@ -699,6 +741,7 @@ class MainWindow(QMainWindow):
             log.warning("config: %s", w)
         self.cfg = cfg
         self.tools = detect_tools(cfg)
+        self.set_extra_languages([c for c in self.extra_languages if c not in cfg.languages.audio])
         if self.worker:
             self.worker.cfg, self.worker.tools = cfg, self.tools   # used from the next job on
         log.info("Settings saved.")

@@ -7,7 +7,7 @@ import platform
 import re
 import sys
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 CONFIG_NAME = "config.toml"
@@ -16,6 +16,7 @@ DUPLICATE_MODES = ("all", "first", "ask")
 TITLE_MODES = ("longest", "auto", "all", "ask")  # longest/auto = automatic pick
 CUTS = ("ask", "theatrical", "extended")
 SELECTION_METHODS = ("settings", "profile", "auto")
+OUTPUT_EXTS = ("auto", "mkv", "mp4", "m4v", "webm")   # auto = each preset's own container
 
 
 class ConfigError(Exception):
@@ -55,6 +56,26 @@ class LanguagesConfig:
     duplicate_audio: str = "all"
     duplicate_subtitles: str = "all"
 
+    def with_extra(self, codes: list[str]) -> LanguagesConfig:
+        """A copy that also keeps `codes` (audio and subtitles), e.g. German for one disc."""
+        if not codes:
+            return self
+        add = lambda lst: lst + [c for c in codes if c not in lst]   # noqa: E731
+        return replace(self, audio=add(self.audio), subtitles=add(self.subtitles))
+
+
+def parse_language_codes(text: str) -> tuple[list[str], list[str]]:
+    """'ger, swe' -> (['ger', 'swe'], []); returns (codes, invalid entries)."""
+    codes, bad = [], []
+    for item in re.split(r"[\s,;]+", text.strip().lower()):
+        if not item:
+            continue
+        if not LANG_RE.match(item):
+            bad.append(item)
+        elif item not in codes:
+            codes.append(item)
+    return codes, bad
+
 
 @dataclass
 class HandBrakeConfig:
@@ -62,8 +83,24 @@ class HandBrakeConfig:
     preset_name: str = ""
     output_ext: str = "mkv"
     force_language_override: bool = False
-    series_preset_file: Path | None = None   # None = use the movie preset
+    series_preset_file: Path | None = None   # None = by disc type, like movies (DVD / Blu-ray preset)
     series_preset_name: str = ""
+    dvd_preset_file: Path | None = None      # None = DVD movies use the movie preset too
+    dvd_preset_name: str = ""
+
+    def movie_preset(self, disc_kind: str | None) -> tuple[Path | None, str]:
+        """(preset file, preset name) for a movie: the DVD preset for DVDs, else the main one
+        (Blu-ray / BD-ROM and anything unknown)."""
+        if disc_kind == "dvd" and self.dvd_preset_file:
+            return self.dvd_preset_file, self.dvd_preset_name
+        return self.preset_file, self.preset_name
+
+    def series_preset(self, disc_kind: str | None) -> tuple[Path | None, str]:
+        """(preset file, preset name) for a TV series: the series preset if one is set, else the same
+        choice as for a movie from this kind of disc (DVD preset for DVDs, main preset for Blu-ray)."""
+        if self.series_preset_file:
+            return self.series_preset_file, self.series_preset_name
+        return self.movie_preset(disc_kind)
 
 
 @dataclass
@@ -128,6 +165,25 @@ def user_config_dir() -> Path:
         return Path(base) / "discrip"
     base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
     return Path(base) / "discrip"
+
+
+def handbrake_gui_presets() -> Path | None:
+    """HandBrake's own preset store: the presets you made in the HandBrake window."""
+    override = os.environ.get("DISCRIP_HANDBRAKE_PRESETS")
+    if override is not None:                     # tests (and odd installs) point this elsewhere; "" = none
+        return Path(override) if override and Path(override).is_file() else None
+    home = Path.home()
+    system = platform.system()
+    if system == "Windows":
+        appdata = Path(os.environ.get("APPDATA") or home / "AppData" / "Roaming")
+        candidates = [appdata / "HandBrake" / "presets.json"]
+    elif system == "Darwin":
+        candidates = [home / "Library" / "Application Support" / "HandBrake" / "UserPresets.json"]
+    else:
+        xdg = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
+        candidates = [xdg / "ghb" / "presets.json",
+                      home / ".var" / "app" / "fr.handbrake.ghb" / "config" / "ghb" / "presets.json"]
+    return next((p for p in candidates if p.is_file()), None)
 
 
 def program_dir() -> Path:
@@ -306,20 +362,35 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
     s = _Section("handbrake", raw.get("handbrake", {}), errors)
     preset_file = s.str("preset_file")
     series_preset = s.str("series_preset_file")
+    dvd_preset = s.str("dvd_preset_file")
+    # Blank preset_file = the presets you made in the HandBrake window (its own presets.json).
+    main_file = _resolve(base_dir, preset_file) if preset_file else handbrake_gui_presets()
     hb = HandBrakeConfig(
-        preset_file=_resolve(base_dir, preset_file) if preset_file else None,
+        preset_file=main_file,
         preset_name=s.str("preset_name"),
         output_ext=s.str("output_ext", "mkv").lstrip(".").lower(),
         force_language_override=s.bool("force_language_override", False),
-        series_preset_file=_resolve(base_dir, series_preset) if series_preset else None,
-        series_preset_name=s.str("series_preset_name"),
+        series_preset_name="" if s.str("series_preset_name").strip().lower() == "auto" else s.str("series_preset_name"),
+        dvd_preset_name=s.str("dvd_preset_name"),
     )
+    # A DVD / series preset given by name only lives in the same file as the main preset.
+    if series_preset:
+        hb.series_preset_file = _resolve(base_dir, series_preset)
+    elif hb.series_preset_name:
+        hb.series_preset_file = main_file
+    if dvd_preset:
+        hb.dvd_preset_file = _resolve(base_dir, dvd_preset)
+    elif hb.dvd_preset_name:
+        hb.dvd_preset_file = main_file
     if hb.series_preset_file and not hb.series_preset_name:
         errors.append("[handbrake] series_preset_name is required when series_preset_file is set")
-    if hb.output_ext not in ("mkv", "mp4", "m4v", "webm"):
-        errors.append(f"[handbrake] output_ext must be mkv, mp4, m4v or webm; got {hb.output_ext!r}")
+    if hb.dvd_preset_file and not hb.dvd_preset_name:
+        errors.append("[handbrake] dvd_preset_name is required when dvd_preset_file is set")
+    if hb.output_ext not in OUTPUT_EXTS:
+        errors.append(f"[handbrake] output_ext must be {', '.join(OUTPUT_EXTS)}; got {hb.output_ext!r}")
     if not hb.preset_file:
-        errors.append("[handbrake] preset_file is required (export your preset from the HandBrake GUI)")
+        errors.append("[handbrake] preset_file is required: make a preset in the HandBrake window (it is then "
+                      "found by itself), or export one (Presets -> Export) and set preset_file")
     if not hb.preset_name:
         errors.append("[handbrake] preset_name is required (the name shown in HandBrake's preset list)")
     s.warn_unknown(warnings)

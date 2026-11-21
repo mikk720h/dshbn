@@ -74,6 +74,11 @@ class Base(unittest.TestCase):
             "FAKE_MAKEMKV_SETTINGS": str(self.dir / "makemkv" / "settings.conf"),
         })
         self.env.start()
+        # The fake drive is /dev/sr0; on Windows that falls back to "the only optical drive", i.e. a real
+        # disc in this PC's drive would be hashed (wrong disc type, ContentHash, known discs). Never look.
+        self.no_mount = mock.patch("discrip.discid.find_mount_point", return_value=None)
+        self.no_mount.start()
+        self.addCleanup(self.no_mount.stop)
         self.cfg = make_config(self.dir, handbrake={"preset_file": str(PRESET), "preset_name": "My Preset"})
         self.tools = toolset()
         self.queue = EncodeQueue(self.cfg.state_dir / "queue.json")
@@ -218,6 +223,64 @@ class MoviePipelineTests(Base):
         known = json.loads((self.cfg.state_dir / "known_discs.json").read_text())
         self.assertEqual(known["label:THE_MATRIX"]["titles"][0]["source_file"], "00800.mpls")
 
+    def test_dvd_and_bluray_get_their_own_preset(self):
+        self.cfg = make_config(self.dir, handbrake={"preset_file": str(PRESET), "preset_name": "My Preset",
+                                                    "dvd_preset_file": str(PRESET), "dvd_preset_name": "Bad Preset"})
+        res = pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(year=1999), ScriptedUI())
+        self.assertEqual(res.jobs[0].preset_name, "My Preset")              # "Blu-ray disc"
+        from tests.stubs.fake_makemkvcon import DISC
+        self.use_disc({**DISC, "type": "DVD disc"})
+        res = pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(year=1999), ScriptedUI())
+        self.assertEqual(res.jobs[0].preset_name, "Bad Preset")
+
+    def test_auto_output_ext_follows_each_preset(self):
+        data = json.loads(PRESET.read_text())
+        mp4 = {**data["PresetList"][0]["ChildrenArray"][0], "PresetName": "DVD", "FileFormat": "av_mp4"}
+        data["PresetList"][0]["ChildrenArray"].append(mp4)
+        presets = self.dir / "presets.json"
+        presets.write_text(json.dumps(data))
+        self.cfg = make_config(self.dir, handbrake={"preset_file": str(presets), "preset_name": "My Preset",
+                                                    "dvd_preset_name": "DVD", "output_ext": "auto"})
+        res = pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(year=1999), ScriptedUI())
+        self.assertEqual(Path(res.jobs[0].dst).suffix, ".mkv")                 # Blu-ray: MKV preset
+        from tests.stubs.fake_makemkvcon import DISC
+        self.use_disc({**DISC, "type": "DVD disc"})
+        res = pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(name="Dvd Film", year=2001),
+                                ScriptedUI())
+        self.assertEqual(Path(res.jobs[0].dst), self.dir / "movies" / "Dvd Film (2001)" / "Dvd Film (2001).mp4")
+        self.run_worker()
+        self.assertTrue(Path(res.jobs[0].dst).is_file())
+        self.assertEqual(self.queue.get(res.jobs[0].id).status, DONE)
+
+    def test_dvd_without_dvd_preset_uses_main_preset(self):
+        from tests.stubs.fake_makemkvcon import DISC
+        self.use_disc({**DISC, "type": "DVD disc"})
+        res = pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(year=1999), ScriptedUI())
+        self.assertEqual(res.jobs[0].preset_name, "My Preset")
+
+    def test_one_time_extra_language_is_ripped_and_encoded(self):
+        def langs(path, kind="audio"):
+            data = json.loads(Path(str(path) + ".tracks.json").read_text())
+            return [t["lang"] for t in data["tracks"] if t["type"] == kind]
+
+        res = pipeline.rip_disc(self.cfg, self.tools, self.queue,
+                                pipeline.RipOptions(year=1999, extra_languages=["ger"]), ScriptedUI())
+        self.assertIn("ger", langs(res.ripped[0]))
+        self.assertIn("ger", langs(res.ripped[0], "subtitles"))
+        self.assertEqual(res.jobs[0].extra_languages, ["ger"])
+        self.assertEqual(self.cfg.languages.audio, ["dan", "eng"])           # config itself untouched
+        self.assertEqual(EncodeQueue(self.queue.path).jobs[0].extra_languages, ["ger"])   # survives a restart
+        self.run_worker()
+        self.assertEqual(self.queue.get(res.jobs[0].id).status, DONE)
+        dst = Path(res.jobs[0].dst)                 # the fake encoder's track list keeps the .incomplete name
+        self.assertIn("ger", langs(dst.with_name(f"{dst.stem}.incomplete{dst.suffix}")))
+
+    def test_without_extra_language_german_is_dropped(self):
+        res = pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(year=1999), ScriptedUI())
+        data = json.loads(Path(str(res.ripped[0]) + ".tracks.json").read_text())
+        self.assertNotIn("ger", [t["lang"] for t in data["tracks"]])
+        self.assertEqual(res.jobs[0].extra_languages, [])
+
     def test_name_override_and_no_encode(self):
         res = pipeline.rip_disc(self.cfg, self.tools, None, pipeline.RipOptions(name="Matrix (1999)", encode=False),
                                 ScriptedUI())
@@ -248,6 +311,23 @@ class SeriesPipelineTests(Base):
 
     def rip(self, ui, **opts):
         return pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(**opts), ui)
+
+    def test_series_preset_follows_disc_type(self):
+        data = json.loads(PRESET.read_text())
+        dvd = {**data["PresetList"][0]["ChildrenArray"][0], "PresetName": "DVD", "FileFormat": "av_mp4"}
+        data["PresetList"][0]["ChildrenArray"].append(dvd)
+        presets = self.dir / "presets.json"
+        presets.write_text(json.dumps(data))
+        self.cfg = make_config(self.dir, handbrake={"preset_file": str(presets), "preset_name": "My Preset",
+                                                    "dvd_preset_name": "DVD", "output_ext": "auto"})
+        self.store = series.SessionStore(self.cfg.state_dir)
+        self.store.start("Matador", 1)
+        res = self.rip(ScriptedUI(review=True))                                     # Blu-ray disc
+        self.assertEqual({(j.preset_name, Path(j.dst).suffix) for j in res.jobs}, {("My Preset", ".mkv")})
+        self.store.start("Matador DVD", 1)
+        self.use_disc({**SERIES_DISC, "volume": "MATADOR_DVD", "type": "DVD disc"})
+        res = self.rip(ScriptedUI(review=True))
+        self.assertEqual({(j.preset_name, Path(j.dst).suffix) for j in res.jobs}, {("DVD", ".mp4")})
 
     def test_session_disc1_disc2_and_duplicate(self):
         self.store.start("Matador", 1)

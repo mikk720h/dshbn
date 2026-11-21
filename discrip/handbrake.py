@@ -77,8 +77,21 @@ def _missing(lang_list, wanted: list[str]) -> list[str]:
     return [w for w in wanted if w not in lst]
 
 
+def output_ext_for(output_ext: str, preset_file: Path | None, preset_name: str) -> str:
+    """The file type to write: output_ext, or with "auto" the preset's own container (MP4 preset -> .mp4)."""
+    if output_ext != "auto":
+        return output_ext
+    try:
+        preset = load_preset(preset_file, preset_name) if preset_file else {}
+    except HandBrakeError:
+        return "mkv"          # the encode itself reports the broken preset
+    return _FORMAT_EXT.get(preset.get("FileFormat"), "mkv")
+
+
 def check_preset(preset: dict, langs: LanguagesConfig, output_ext: str = "mkv") -> PresetCheck:
     c = PresetCheck()
+    if output_ext == "auto":
+        output_ext = _FORMAT_EXT.get(preset.get("FileFormat"), "mkv")
     a_beh = preset.get("AudioTrackSelectionBehavior", "first")
     a_missing = _missing(preset.get("AudioLanguageList"), langs.audio)
     if a_beh != "all":
@@ -105,7 +118,7 @@ def check_preset(preset: dict, langs: LanguagesConfig, output_ext: str = "mkv") 
     if fmt in _FORMAT_EXT and _FORMAT_EXT[fmt] != output_ext:
         c.notes.append(f"preset container is {fmt} but output_ext is {output_ext!r}")
     if output_ext in ("mp4", "m4v") and langs.subtitles:
-        c.notes.append("MP4 can't hold Blu-ray (PGS) subtitles; use output_ext = \"mkv\" to keep them")
+        c.notes.append("MP4 can't hold Blu-ray (PGS) subtitles (DVD subtitles are fine); use MKV for Blu-rays")
     return c
 
 

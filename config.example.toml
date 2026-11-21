@@ -42,12 +42,16 @@ duplicate_audio     = "all"
 duplicate_subtitles = "all"
 
 [handbrake]
-preset_file = "my-preset.json"     # exported from HandBrake GUI: Presets -> Export
-preset_name = "My Preset Name"
-output_ext  = "mkv"
+# Blank = the presets you made in the HandBrake window (HandBrake's own presets.json is found
+# by itself). Or a file exported from HandBrake: Presets -> Export.
+preset_file = ""
+preset_name = "My Preset Name"     # Blu-ray (BD-ROM) movies, and everything below that is left blank
+output_ext  = "mkv"                # or "auto": each preset's own container (an MP4 preset makes .mp4)
 force_language_override = false    # pass language flags on the CLI even if the preset has them
-series_preset_file = ""            # blank = use the movie preset
-series_preset_name = ""
+dvd_preset_name = ""               # movies from a DVD use this preset (blank = preset_name)
+dvd_preset_file = ""               # blank = the same file as preset_file
+series_preset_name = ""            # TV series (blank or "auto" = by disc type, like movies)
+series_preset_file = ""            # blank = the same file as preset_file
 
 [series]
 min_episode_seconds = 900          # 15 min — shorter titles are treated as extras

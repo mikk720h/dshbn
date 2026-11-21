@@ -1,4 +1,5 @@
 import os
+import platform as platform_mod
 import tempfile
 import tomllib
 import unittest
@@ -20,11 +21,36 @@ class ConfigTests(unittest.TestCase):
     def test_example_config_is_valid(self):
         with open(ROOT / "config.example.toml", "rb") as fh:
             raw = tomllib.load(fh)
-        cfg, warnings = parse_config(raw, ROOT)
+        gui = ROOT / "tests" / "fixtures" / "handbrake" / "my-preset.json"   # stands in for HandBrake's own
+        with mock.patch.dict(os.environ, {"DISCRIP_HANDBRAKE_PRESETS": str(gui)}):
+            cfg, warnings = parse_config(raw, ROOT)
         self.assertEqual([w for w in warnings if "Windows path" not in w], [])
         self.assertEqual(cfg.languages.audio, ["dan", "eng"])
         self.assertEqual(cfg.makemkv.min_length_seconds, 3600)
-        self.assertEqual(cfg.handbrake.preset_file, ROOT / "my-preset.json")
+        self.assertEqual(cfg.handbrake.preset_file, gui)
+        self.assertEqual(cfg.handbrake.movie_preset("dvd"), (gui, "My Preset Name"))   # DVD blank = main
+
+    def test_blank_preset_file_uses_handbrake_presets(self):
+        gui = ROOT / "tests" / "fixtures" / "handbrake" / "my-preset.json"
+        raw = {"paths": MINIMAL["paths"],
+               "handbrake": {"preset_name": "blu pgs", "dvd_preset_name": "DVD", "series_preset_name": "TV"}}
+        with mock.patch.dict(os.environ, {"DISCRIP_HANDBRAKE_PRESETS": str(gui)}):
+            cfg, _ = parse_config(raw, Path("/base"))
+        hb = cfg.handbrake
+        self.assertEqual(hb.movie_preset("bluray"), (gui, "blu pgs"))
+        self.assertEqual(hb.movie_preset("dvd"), (gui, "DVD"))
+        self.assertEqual((hb.series_preset_file, hb.series_preset_name), (gui, "TV"))
+        with self.assertRaises(ConfigError) as cm:                     # no HandBrake presets on this PC
+            parse_config(raw, Path("/base"))
+        self.assertIn("make a preset in the HandBrake window", str(cm.exception))
+        with mock.patch.object(platform_mod, "system", return_value="Windows"), \
+                mock.patch.dict(os.environ, {"APPDATA": str(ROOT / "nowhere")}):
+            os.environ.pop("DISCRIP_HANDBRAKE_PRESETS")
+            try:
+                from discrip.config import handbrake_gui_presets
+                self.assertIsNone(handbrake_gui_presets())
+            finally:
+                os.environ["DISCRIP_HANDBRAKE_PRESETS"] = ""
 
     def test_defaults_and_relative_paths(self):
         base = Path("/base")
@@ -58,6 +84,40 @@ class ConfigTests(unittest.TestCase):
         _, warnings = parse_config(raw, Path("."))
         self.assertTrue(any("nameing" in w for w in warnings))
         self.assertTrue(any("[extra]" in w for w in warnings))
+
+    def test_dvd_preset(self):
+        base = Path("/base")
+        cfg, _ = parse_config(MINIMAL, base)
+        self.assertEqual(cfg.handbrake.movie_preset("dvd"), (base / "p.json", "P"))
+        raw = dict(MINIMAL, handbrake={**MINIMAL["handbrake"], "dvd_preset_file": "dvd.json", "dvd_preset_name": "D"})
+        cfg, _ = parse_config(raw, base)
+        self.assertEqual(cfg.handbrake.movie_preset("dvd"), (base / "dvd.json", "D"))
+        self.assertEqual(cfg.handbrake.movie_preset("bluray"), (base / "p.json", "P"))
+        self.assertEqual(cfg.handbrake.movie_preset(None), (base / "p.json", "P"))
+        raw = dict(MINIMAL, handbrake={**MINIMAL["handbrake"], "dvd_preset_file": "dvd.json"})
+        with self.assertRaises(ConfigError):
+            parse_config(raw, base)
+
+    def test_series_preset_by_disc_type(self):
+        base = Path("/base")
+        hb_raw = {**MINIMAL["handbrake"], "dvd_preset_name": "D"}
+        for series_name in (None, "", "auto", "AUTO"):
+            raw = dict(MINIMAL, handbrake={**hb_raw, **({} if series_name is None else
+                                                        {"series_preset_name": series_name})})
+            hb = parse_config(raw, base)[0].handbrake
+            self.assertEqual(hb.series_preset("dvd"), (base / "p.json", "D"), series_name)
+            self.assertEqual(hb.series_preset("bluray"), (base / "p.json", "P"), series_name)
+        hb = parse_config(dict(MINIMAL, handbrake={**hb_raw, "series_preset_name": "TV"}), base)[0].handbrake
+        self.assertEqual(hb.series_preset("dvd"), (base / "p.json", "TV"))          # a set series preset wins
+
+    def test_extra_languages(self):
+        from discrip.config import LanguagesConfig, parse_language_codes
+        self.assertEqual(parse_language_codes(" GER, swe;ger  x1 "), (["ger", "swe"], ["x1"]))
+        langs = LanguagesConfig(audio=["dan", "eng"], subtitles=["dan"])
+        more = langs.with_extra(["ger", "eng"])
+        self.assertEqual((more.audio, more.subtitles), (["dan", "eng", "ger"], ["dan", "ger", "eng"]))
+        self.assertEqual(langs.audio, ["dan", "eng"])
+        self.assertIs(langs.with_extra([]), langs)
 
     def test_bad_naming(self):
         raw = dict(MINIMAL, behavior={"naming": "{name}"})

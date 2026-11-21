@@ -80,8 +80,12 @@ track you can switch on and off. Your preset file is not changed.
 
 DiscRip never hard-codes encoder settings. It reads the preset and **warns** if its language settings would
 drop Danish/English tracks. In that case it adds `--audio-lang-list dan,eng --all-audio --subtitle-lang-list
-dan,eng --all-subtitles` for you (`force_language_override = true` always adds them). For a separate series
-preset, set `series_preset_file` and `series_preset_name`.
+dan,eng --all-subtitles` for you (`force_language_override = true` always adds them).
+
+The preset is picked by disc type: `preset_name` for Blu-ray (BD-ROM), `dvd_preset_name` for DVDs. TV series
+use the same choice unless you set `series_preset_name` (blank or `"auto"` = by disc type). Leave
+`preset_file` blank to use the presets you made in the HandBrake window. With `output_ext = "auto"` each
+file gets its preset's own container (an MP4 preset makes `.mp4`).
 
 ### Several tracks in the same language
 Many discs have two English audio tracks (the movie and a commentary) or two subtitle tracks in one language.

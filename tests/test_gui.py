@@ -32,6 +32,9 @@ class GuiTests(unittest.TestCase):
         self.env = mock.patch.dict(os.environ, {"DISCRIP_HOME": str(self.dir / "home"),
                                                 "FAKE_MAKEMKV_SETTINGS": str(self.dir / "mk.conf")})
         self.env.start()
+        no_mount = mock.patch("discrip.discid.find_mount_point", return_value=None)   # never this PC's real drive
+        no_mount.start()
+        self.addCleanup(no_mount.stop)
         cfg_path = self.dir / "config.toml"
         cfg_path.write_text(f"""# my settings
 [paths]
@@ -87,6 +90,27 @@ poll_interval_seconds = 2
         self.assertTrue(out.is_file())
         self.wait(lambda: self.win.queue_table.rowCount() == 1 and self.win.queue_table.item(0, 0).text() == "done")
         self.assertIn("Picked title 0", self.win.log_view.toPlainText())
+
+    def test_extra_language_button_is_one_time(self):
+        from discrip.gui.dialogs import ExtraLanguageDialog
+        dlg = ExtraLanguageDialog(["dan", "eng"], [])
+        self.assertNotIn("dan", dlg.boxes)
+        dlg.boxes["ger"].setChecked(True)
+        dlg.other.setText("hun, nope")
+        self.assertIsNone(dlg.values())                          # 'nope' isn't a code
+        dlg.other.setText("hun")
+        self.assertEqual(dlg.values(), ["ger", "hun"])
+        with mock.patch("discrip.gui.mainwindow.ExtraLanguageDialog") as D:
+            D.return_value.exec.return_value = QDialog.Accepted
+            D.return_value.values.return_value = ["ger"]
+            self.win.extra_lang_btn.click()
+        self.assertIn("+ ger", self.win.lang_label.text())
+        self.assertTrue(self.win.clear_lang_btn.isVisibleTo(self.win))
+        self.win.start_rip()
+        self.wait(lambda: self.win.rip_thread is None and "Ripped" in self.win.rip_label.text())
+        self.assertEqual(self.win.queue.jobs[0].extra_languages, ["ger"])
+        self.assertEqual(self.win.extra_languages, [])           # next disc: back to Settings
+        self.assertNotIn("ger", self.win.lang_label.text())
 
     def test_series_rip_with_review_dialog(self):
         disc = json.loads(json.dumps(__import__("tests.test_pipeline", fromlist=["SERIES_DISC"]).SERIES_DISC))

@@ -223,7 +223,7 @@ def main(argv):
 
     if cmd == "info":
         print(f"TCOUNT:{len(titles)}")
-        print(f'CINFO:1,6209,"Blu-ray disc"')
+        print(f'CINFO:1,6209,{q(DISC.get("type", "Blu-ray disc"))}')
         print(f"CINFO:2,0,{q(state.get('name', DISC['name']))}")
         print(f"CINFO:32,0,{q(state.get('label', DISC['volume']))}")
         for i, t in enumerate(titles):

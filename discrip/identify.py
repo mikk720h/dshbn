@@ -52,6 +52,16 @@ def disc_root(source: str, drive: Drive | None) -> Path | None:
     return None
 
 
+def kind_from_info(info: DiscInfo) -> str | None:
+    """'dvd' | 'bluray' | None from MakeMKV's disc type (CINFO 1: "DVD disc", "Blu-ray disc")."""
+    text = str(info.attrs.get(1, "")).lower()
+    if "dvd" in text:
+        return "dvd"
+    if "blu-ray" in text or "bluray" in text or "bd" in text.split():
+        return "bluray"
+    return None
+
+
 def scan(cfg: Config, tool: Tool, source: str, extra: list[str], db_client: TheDiscDB | None = None) -> DiscScan:
     """makemkvcon info (min length 0, so title ids match the rip) + ContentHash + TheDiscDB."""
     drive = resolve_drive(tool, source)
@@ -65,6 +75,8 @@ def scan(cfg: Config, tool: Tool, source: str, extra: list[str], db_client: TheD
     sc.mount = disc_root(source, drive)
     if sc.mount and sc.mount.is_dir():
         sc.content_hash, sc.kind = discid.hash_mounted_disc(sc.mount)
+    if not sc.kind:
+        sc.kind = kind_from_info(info)
     if sc.content_hash:
         log.info("ContentHash %s (%s, %s)", sc.content_hash, sc.kind, sc.mount)
     else:

@@ -7,3 +7,6 @@ dist/
 # machine-specific (differs between Windows and Linux)
 config.toml
 *.log
+# external programs dropped next to DiscRip (found there automatically)
+HandBrakeCLI.exe
+makemkvcon*.exe

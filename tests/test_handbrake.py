@@ -80,6 +80,19 @@ class PresetTests(unittest.TestCase):
                          ["--audio-lang-list", "dan,eng", "--all-audio", "--subtitle-lang-list", "dan,eng", "--all-subtitles"])
         self.assertIn("dan,eng,und", language_args(LANGS))
 
+    def test_auto_output_ext(self):
+        data = {"PresetList": [{"PresetName": "DVD", "FileFormat": "av_mp4"}, {"PresetName": "Odd"}]}
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "presets.json"
+            path.write_text(json.dumps(data))
+            self.assertEqual(handbrake.output_ext_for("auto", path, "DVD"), "mp4")
+            self.assertEqual(handbrake.output_ext_for("auto", path, "Odd"), "mkv")       # no container set
+            self.assertEqual(handbrake.output_ext_for("auto", path, "Gone"), "mkv")      # broken preset
+            self.assertEqual(handbrake.output_ext_for("mkv", path, "DVD"), "mkv")        # fixed type wins
+            notes = " ".join(check_preset({"PresetName": "DVD", "FileFormat": "av_mp4"}, LANGS, "auto").notes)
+            self.assertNotIn("output_ext is", notes)                                    # no mismatch with auto
+        self.assertEqual(handbrake.output_ext_for("auto", PRESET, "My Preset"), "mkv")
+
     def test_prepare(self):
         self.assertEqual(handbrake.prepare(PRESET, "My Preset", LANGS, "mkv", False), [])
         self.assertEqual(handbrake.prepare(PRESET, "My Preset", LANGS, "mkv", True), language_args(LANGS))

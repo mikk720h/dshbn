@@ -193,6 +193,9 @@ def _check_preset(cfg):
                       cfg.handbrake.output_ext, cfg.handbrake.force_language_override)
     if cfg.handbrake.series_preset_file:
         handbrake.load_preset(cfg.handbrake.series_preset_file, cfg.handbrake.series_preset_name)
+    if cfg.handbrake.dvd_preset_file:
+        handbrake.prepare(cfg.handbrake.dvd_preset_file, cfg.handbrake.dvd_preset_name, cfg.languages,
+                          cfg.handbrake.output_ext, cfg.handbrake.force_language_override)
 
 
 def _run_queue_foreground(cfg, tools, queue) -> int:
@@ -269,7 +272,11 @@ def cmd_check(cfg, args) -> int:
         log.error("%s", exc)
     try:
         _check_preset(cfg)
-        log.info("  preset       %r in %s", cfg.handbrake.preset_name, cfg.handbrake.preset_file)
+        log.info("  Blu-ray preset %r in %s", cfg.handbrake.preset_name, cfg.handbrake.preset_file)
+        if cfg.handbrake.dvd_preset_file:
+            log.info("  DVD preset     %r in %s", cfg.handbrake.dvd_preset_name, cfg.handbrake.dvd_preset_file)
+        else:
+            log.info("  DVD preset     (same as Blu-ray)")
     except HandBrakeError as exc:
         ok = False
         log.error("%s", exc)
@@ -288,7 +295,9 @@ def cmd_scan(cfg, args) -> int:
     log.info("Looks like a %s (%s)%s", guess.mode, guess.reason, " — would ask to confirm" if guess.confirm else "")
     if guess.mode == "series":
         s = session or series.Session(sc.db.media_title if sc.db else "Show", 1)
-        plans, source_name = series.plan_episodes(sc.info, cfg.series, s.season, s.next_episode, sc.db)
+        from discrip.pipeline import episode_parts
+        plans, source_name = series.plan_episodes(sc.info, cfg.series, s.season, s.next_episode, sc.db,
+                                                  parts=episode_parts(cfg, sc))
         series.apply_known_titles(plans, session)
         print(cliui.episode_table(plans, s.show, cfg.series.naming), flush=True)
         log.info("Episode numbers from: %s", source_name)
@@ -365,7 +374,7 @@ def _clean_file_title(stem: str) -> str:
 
 
 def cmd_encode(cfg, args) -> int:
-    from discrip import verify
+    from discrip import handbrake, verify
     from discrip.jobqueue import Job
     from discrip.naming import movie_name, movie_path
     tools = detect_tools(cfg)
@@ -384,7 +393,8 @@ def cmd_encode(cfg, args) -> int:
         display = movie_name(cfg.behavior.naming, override=args.name or _clean_file_title(f.stem),
                              year_override=args.year)[0]
         probe = verify.probe(f, tools.mkvmerge, tools.ffprobe)
-        queue.add(Job(src=str(f), dst=str(movie_path(cfg.paths.output_dir, display, cfg.handbrake.output_ext)),
+        ext = handbrake.output_ext_for(cfg.handbrake.output_ext, cfg.handbrake.preset_file, cfg.handbrake.preset_name)
+        queue.add(Job(src=str(f), dst=str(movie_path(cfg.paths.output_dir, display, ext)),
                       preset_file=str(cfg.handbrake.preset_file), preset_name=cfg.handbrake.preset_name,
                       expected_duration=int(probe.duration) if probe and probe.duration else None,
                       delete_raw=args.delete, label=display))

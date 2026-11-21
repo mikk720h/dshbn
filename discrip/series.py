@@ -172,8 +172,56 @@ def _playlist_order(t: Title):
 
 
 def plan_episodes(info: DiscInfo, sc: SeriesConfig, season: int, first_episode: int,
-                  db: DbDisc | None = None) -> tuple[list[EpisodePlan], str]:
-    """Returns (plans for every title worth showing, source 'thediscdb' | 'heuristic')."""
+                  db: DbDisc | None = None, parts: dict | None = None) -> tuple[list[EpisodePlan], str]:
+    """Returns (plans for every title worth showing, source 'thediscdb' | 'heuristic').
+    parts: {title id: [playlist.TitlePart]} for titles that hold several episodes; those are
+    planned piece by piece instead."""
+    plans, source = _plan_titles(info, sc, season, first_episode, db)
+    if parts:
+        plans = _expand_parts(plans, parts, sc, season, first_episode, source)
+    return plans, source
+
+
+def _expand_parts(plans: list[EpisodePlan], parts: dict, sc: SeriesConfig, season: int, first_episode: int,
+                  source: str) -> list[EpisodePlan]:
+    out = []
+    for p in plans:
+        pieces = parts.get(p.title.id)
+        if not pieces:
+            out.append(p)
+            continue
+        src = p.title.source_file
+        episodes = [x for x in pieces if sc.min_episode_seconds <= x.duration <= sc.max_episode_seconds]
+        names = [n.strip() for n in p.episode_title.split(" / ")] if p.title_from == "thediscdb" else []
+        if len(names) != len(episodes):
+            if len(names) > 1:
+                log.info("%s: %d episode names for %d pieces; names left for you to fill in", src, len(names),
+                         len(episodes))
+            names = []
+        log.info("%s holds %d episodes (%s); they are ripped once and cut apart", src, len(episodes),
+                 ", ".join(f"{x.duration / 60:.0f} min" for x in episodes))
+        k = 0
+        for x in pieces:
+            if x in episodes:
+                out.append(EpisodePlan(x, True, p.season, p.episode + k if p.episode is not None else None,
+                                       names[k] if names else "", "episode", f"piece {x.index + 1} of {src}",
+                                       "thediscdb" if names else ""))
+                k += 1
+            elif x.duration >= MIN_EXTRA_SECONDS:
+                out.append(EpisodePlan(x, sc.rip_extras, p.season, kind="extra", note=f"piece {x.index + 1} of {src}"))
+    if source == "heuristic":
+        renumber(out, first_episode)
+    else:          # TheDiscDB had no numbers for the pieces: carry on after the numbered ones
+        nxt = max([q.episode for q in out if q.kind == "episode" and q.episode is not None], default=first_episode - 1)
+        for q in out:
+            if q.kind == "episode" and q.episode is None and q.include:
+                nxt += 1
+                q.episode = nxt
+    return out
+
+
+def _plan_titles(info: DiscInfo, sc: SeriesConfig, season: int, first_episode: int,
+                 db: DbDisc | None) -> tuple[list[EpisodePlan], str]:
     if db:
         mapping = match_db_titles(info, db)
         plans = []

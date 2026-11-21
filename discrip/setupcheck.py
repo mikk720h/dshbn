@@ -35,14 +35,16 @@ def setup_items(cfg: Config, tools: Toolset) -> list[SetupItem]:
     ]
     preset_ok, hint = False, ""
     if cfg.handbrake.preset_file is None or not cfg.handbrake.preset_file.is_file():
-        hint = ("Export your preset in HandBrake (Presets → Export), then pick the file in "
-                "Settings → HandBrake.")
+        hint = ("Make a preset in the HandBrake window (DiscRip finds those by itself) or export one "
+                "(Presets → Export), then choose it in Settings → HandBrake.")
     else:
         try:
             load_preset(cfg.handbrake.preset_file, cfg.handbrake.preset_name)
+            if cfg.handbrake.dvd_preset_file:
+                load_preset(cfg.handbrake.dvd_preset_file, cfg.handbrake.dvd_preset_name)
             preset_ok = True
         except HandBrakeError as exc:
-            hint = f"{exc} — set the preset name in Settings → HandBrake."
+            hint = f"{exc} — choose the preset in Settings → HandBrake."
     items.append(SetupItem("Your HandBrake preset", preset_ok, True, hint))
     bad = [p for p in (cfg.paths.rip_dir, cfg.paths.output_dir, cfg.paths.series_dir) if _windows_path(p)]
     items.append(SetupItem("Folders for rips, movies and series", not bad, True,
