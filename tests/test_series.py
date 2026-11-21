@@ -1,0 +1,175 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from discrip import series
+from discrip.config import SeriesConfig
+from discrip.series import (EpisodePlan, Session, SessionStore, detect_mode, episode_name, episode_path,
+                            plan_episodes, tmdb_fill_titles)
+from discrip.thediscdb import DbDisc, DbTitle
+from tests.helpers import make_config, make_disc, make_title
+
+SC = SeriesConfig()
+
+
+def series_disc(label="MATADOR_S1_D1"):
+    """4 episodes (playlists 1-4), a 'play all' (5), two extras, a duplicate, a trailer."""
+    eps = [make_title(i, d, source=f"0000{i + 1}.mpls", segments=[10 * (i + 1), 10 * (i + 1) + 1])
+           for i, d in enumerate([2650, 2700, 2580, 2720])]
+    play_all = make_title(4, sum(t.duration for t in eps), source="00005.mpls",
+                          segments=[s for t in eps for s in t.segments])
+    extras = [make_title(5, 600, chapters=1, source="00006.mpls", segments=[90]),
+              make_title(6, 420, chapters=1, source="00007.mpls", segments=[91])]
+    dup = make_title(7, 2650, source="00008.mpls", segments=[10, 11])
+    trailer = make_title(8, 40, chapters=1, source="00009.mpls", segments=[99])
+    return make_disc(eps + [play_all] + extras + [dup, trailer], label)
+
+
+class DetectTests(unittest.TestCase):
+    def test_series_guess_needs_confirm(self):
+        g = detect_mode(series_disc(), None, SC)
+        self.assertEqual((g.mode, g.confirm), ("series", True))
+
+    def test_session_active_no_confirm(self):
+        self.assertFalse(detect_mode(series_disc(), None, SC, session_active=True).confirm)
+
+    def test_movie_disc(self):
+        disc = make_disc([make_title(0, 7200), make_title(1, 600)])
+        self.assertEqual(detect_mode(disc, None, SC).mode, "movie")
+
+    def test_db_and_flag_win(self):
+        self.assertEqual(detect_mode(series_disc(), DbDisc("H", "X", 2000, "Movie"), SC).mode, "movie")
+        disc = make_disc([make_title(0, 7200)])
+        self.assertEqual(detect_mode(disc, DbDisc("H", "X", 2000, "Series"), SC).mode, "series")
+        self.assertEqual(detect_mode(series_disc(), None, SC, "movie").mode, "movie")
+
+
+class PlanTests(unittest.TestCase):
+    def test_heuristic_plan(self):
+        plans, source = plan_episodes(series_disc(), SC, 1, 1)
+        self.assertEqual(source, "heuristic")
+        eps = series.included_episodes(plans)
+        self.assertEqual([(p.title.id, p.code) for p in eps], [(0, "S01E01"), (1, "S01E02"), (2, "S01E03"), (3, "S01E04")])
+        notes = {p.title.id: p.note for p in plans}
+        self.assertEqual(notes[4], "skipped: play all")
+        self.assertEqual(notes[7], "skipped: duplicate of 0")
+        self.assertEqual(notes[5], "extra (short)")
+        self.assertNotIn(8, notes)  # 40 s trailer not even listed
+        self.assertFalse(any(p.include for p in plans if p.kind == "extra"))
+
+    def test_rip_extras(self):
+        plans, _ = plan_episodes(series_disc(), SeriesConfig(rip_extras=True), 1, 1)
+        self.assertEqual(sorted(p.title.id for p in plans if p.include and p.kind == "extra"), [5, 6])
+
+    def test_thediscdb_fixes_out_of_order_disc(self):
+        disc = series_disc()
+        # On this disc playlist 00001 is really episode 3, 00003 is episode 1
+        order = {"00001.mpls": 3, "00002.mpls": 2, "00003.mpls": 1, "00004.mpls": 4}
+        db = DbDisc("H", "Matador", 1978, "Series", titles=[
+            DbTitle(i, src, disc.titles[i].duration, 0, f"Episode {n}", "Episode", season=1, episode=n)
+            for i, (src, n) in enumerate(order.items())
+        ] + [DbTitle(9, "00006.mpls", 600, 0, "Making of", "Extra", season=1)])
+        plans, source = plan_episodes(disc, SC, 1, 1, db)
+        self.assertEqual(source, "thediscdb")
+        eps = series.included_episodes(plans)
+        self.assertEqual([(p.title.source_file, p.code, p.episode_title) for p in eps],
+                         [("00003.mpls", "S01E01", "Episode 1"), ("00002.mpls", "S01E02", "Episode 2"),
+                          ("00001.mpls", "S01E03", "Episode 3"), ("00004.mpls", "S01E04", "Episode 4")])
+        extra = next(p for p in plans if p.kind == "extra")
+        self.assertEqual((extra.episode_title, extra.include), ("Making of", False))
+
+    def test_review_edits_fix_out_of_order_without_db(self):
+        plans, _ = plan_episodes(series_disc(), SC, 1, 1)
+        series.move(plans, 2, 1, 1)                 # title 2 is really the first episode
+        eps = series.included_episodes(plans)
+        self.assertEqual([(p.title.id, p.episode) for p in eps], [(2, 1), (0, 2), (1, 3), (3, 4)])
+        series.toggle(plans, 3, 1)                  # untick the last one
+        self.assertEqual([p.title.id for p in series.included_episodes(plans)], [2, 0, 1])
+        series.set_title(plans, 2, "Pilot")
+        self.assertEqual(plans[0].episode_title, "Pilot")
+        series.set_episode(plans, 0, 1)             # clash with title 2
+        self.assertTrue(series.validate_plan(plans))
+
+
+class SessionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = SessionStore(Path(self.tmp.name))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_numbering_continues_across_discs_and_restarts(self):
+        s = self.store.start("Matador", 1)
+        plans, _ = plan_episodes(series_disc("MATADOR_D1"), SC, s.season, s.next_episode)
+        s.record_disc("HASH1", "MATADOR_D1", [p.episode for p in series.included_episodes(plans)])
+        self.store.save(s)
+        # "restart": load from disk
+        s2 = SessionStore(Path(self.tmp.name)).active()
+        self.assertEqual(s2.next_episode, 5)
+        plans2, _ = plan_episodes(series_disc("MATADOR_D2"), SC, s2.season, s2.next_episode)
+        self.assertEqual([p.code for p in series.included_episodes(plans2)], ["S01E05", "S01E06", "S01E07", "S01E08"])
+
+    def test_same_disc_twice(self):
+        s = self.store.start("Matador", 1)
+        s.record_disc("HASH1", "MATADOR_D1", [1, 2, 3, 4])
+        self.store.save(s)
+        self.assertTrue(self.store.active().has_disc("HASH1"))
+        self.assertFalse(self.store.active().has_disc("HASH2"))
+
+    def test_manual_start_episode_and_end(self):
+        s = self.store.start("Matador", 2, first_episode=5)
+        self.assertEqual(s.next_episode, 5)
+        self.assertEqual(self.store.end().show, "Matador")
+        self.assertIsNone(self.store.active())
+        self.assertEqual(self.store.start("Matador", 2).next_episode, 5)  # resumes the saved session
+
+
+class NamingTests(unittest.TestCase):
+    def test_names(self):
+        t = "{show} - S{season:02}E{episode:02} - {episode_title}"
+        self.assertEqual(episode_name(t, "Matador", 1, 3, "Ud i den blå luft"), "Matador - S01E03 - Ud i den blå luft")
+        self.assertEqual(episode_name(t, "Matador", 1, 3, ""), "Matador - S01E03")
+
+    def test_paths(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = make_config(Path(d))
+            ep = EpisodePlan(make_title(0, 2600), True, 1, 3, "What If...?")
+            self.assertEqual(episode_path(cfg, "Marvel: Show", ep, "mkv"),
+                             Path(d) / "tv" / "Marvel - Show" / "Season 01" / "Marvel - Show - S01E03 - What If.mkv")
+            extra = EpisodePlan(make_title(5, 600, source="00006.mpls"), True, 1, kind="extra", episode_title="Making of")
+            self.assertEqual(episode_path(cfg, "Show", extra, "mkv"),
+                             Path(d) / "tv" / "Show" / "Season 01" / "Extras" / "Making of.mkv")
+
+
+class TMDBTests(unittest.TestCase):
+    def test_lookup_once_and_titles_follow_numbers(self):
+        calls = []
+
+        def fetch(url, data, headers, timeout):
+            calls.append(url)
+            if "/search/tv" in url:
+                return json.dumps({"results": [{"id": 42, "name": "Matador"}]}).encode()
+            return json.dumps({"episodes": [{"episode_number": n, "name": f"Title {n}"} for n in range(1, 9)]}).encode()
+
+        s = Session("Matador", 1)
+        self.assertTrue(tmdb_fill_titles(s, "KEY", fetch))
+        self.assertTrue(tmdb_fill_titles(s, "KEY", fetch))
+        self.assertEqual(len(calls), 2)          # search + season, then cached
+        plans, _ = plan_episodes(series_disc(), SC, 1, 1)
+        series.apply_known_titles(plans, s)
+        self.assertEqual(plans[0].episode_title, "Title 1")
+        series.move(plans, 2, 1, 1)
+        series.apply_known_titles(plans, s)
+        self.assertEqual([(p.title.id, p.episode_title) for p in series.included_episodes(plans)][:2],
+                         [(2, "Title 1"), (0, "Title 2")])
+
+    def test_failure_is_not_fatal(self):
+        def fetch(*a):
+            raise OSError("down")
+        self.assertFalse(tmdb_fill_titles(Session("X", 1), "KEY", fetch))
+
+
+if __name__ == "__main__":
+    unittest.main()

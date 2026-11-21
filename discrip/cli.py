@@ -31,6 +31,16 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--drive", help="MakeMKV source, e.g. disc:1 or file:/path/to/folder (default from config)")
     s.add_argument("--title", type=int, action="append", help="force a title id (repeatable)")
 
+    s = sub.add_parser("series", help="TV series season sessions (episode numbering across discs)")
+    ssub = s.add_subparsers(dest="series_cmd", required=True)
+    st = ssub.add_parser("start", help="start or resume a season session")
+    st.add_argument("show", help='show name, e.g. "The Office"')
+    st.add_argument("--season", type=int, required=True)
+    st.add_argument("--episode", type=int, help="episode number the next disc starts at (default: continue)")
+    st.add_argument("--year", type=int, help="first-air year (helps the TMDB lookup)")
+    ssub.add_parser("status", help="show the active session")
+    ssub.add_parser("end", help="end the active session")
+
     s = sub.add_parser("init", help="create a config.toml from the example")
     s.add_argument("--here", action="store_true", help="write to the current folder instead of the user config folder")
     return p
@@ -98,7 +108,44 @@ def cmd_scan(cfg, args) -> int:
     return 0
 
 
-COMMANDS = {"check": cmd_check, "scan": cmd_scan}
+def cmd_series(cfg, args) -> int:
+    from discrip.series import SessionStore, tmdb_fill_titles
+    store = SessionStore(cfg.state_dir)
+    if args.series_cmd == "start":
+        if args.season < 0 or (args.episode is not None and args.episode < 1):
+            log.error("Season must be >= 0 and episode >= 1")
+            return 2
+        sess = store.start(args.show, args.season, args.episode, args.year)
+        if cfg.tmdb.api_key:
+            tmdb_fill_titles(sess, cfg.tmdb.api_key)
+            store.save(sess)
+        log.info("Session: %s season %d — next disc starts at episode %d (%d disc(s) done).",
+                 sess.show, sess.season, sess.next_episode, len(sess.discs))
+        log.info("Insert disc 1 and run 'discrip rip' (or 'discrip watch').")
+        return 0
+    if args.series_cmd == "status":
+        sess = store.active()
+        if not sess:
+            log.info("No active series session. Start one with: discrip series start \"Show\" --season 1")
+            others = store.all()
+            if others:
+                log.info("Earlier sessions: %s", ", ".join(f"{o.show} S{o.season:02d}" for o in others))
+            return 0
+        log.info("%s season %d: next episode %d", sess.show, sess.season, sess.next_episode)
+        for key, d in sess.discs.items():
+            eps = ", ".join(f"E{e:02d}" for e in d["episodes"]) or "no episodes"
+            log.info("  %s  %-24s %s", d.get("when", ""), d.get("label", key)[:24], eps)
+        if sess.pending_review:
+            log.warning("%d disc(s) waiting for review: run 'discrip series review'", len(sess.pending_review))
+        return 0
+    if args.series_cmd == "end":
+        sess = store.end()
+        log.info("Ended session %s." % (f"{sess.show} season {sess.season}" if sess else "(none was active)"))
+        return 0
+    return 2
+
+
+COMMANDS = {"check": cmd_check, "scan": cmd_scan, "series": cmd_series}
 
 
 def main(argv: list[str] | None = None) -> int:

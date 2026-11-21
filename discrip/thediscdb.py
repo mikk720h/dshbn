@@ -48,7 +48,7 @@ IDENTIFY_QUERY = """query Identify($h: String!) {
 
 TITLES_QUERY = """query Titles($h: String!) {
   mediaItems(first: 1, where: { releases: { some: { discs: { some: { contentHash: { eq: $h } } } } } }) {
-    nodes { releases { slug discs { contentHash titles { index sourceFile duration size item { title type } } } } }
+    nodes { releases { slug discs { contentHash titles { index sourceFile duration size item { title type season episode } } } } }
   }
 }"""
 
@@ -77,6 +77,8 @@ class DbTitle:
     item_title: str = ""      # e.g. "Alien Director's Cut"
     item_type: str = ""       # MainMovie | Extra | Episode | Other | ...
     segment_map: str = ""
+    season: int | None = None   # series discs
+    episode: int | None = None
 
 
 @dataclass
@@ -118,6 +120,8 @@ def parse_repo_disc(data: dict) -> list[DbTitle]:
             item_title=item.get("Title", "") or "",
             item_type=item.get("Type", "") or "",
             segment_map=t.get("SegmentMap", "") or "",
+            season=_opt_int(item.get("Season")),
+            episode=_opt_int(item.get("Episode")),
         ))
     return out
 
@@ -134,8 +138,17 @@ def parse_api_titles(titles: list[dict]) -> list[DbTitle]:
             item_title=item.get("title") or "",
             item_type=item.get("type") or "",
             segment_map=t.get("segmentMap") or "",
+            season=_opt_int(item.get("season") or t.get("season")),
+            episode=_opt_int(item.get("episode") or t.get("episode")),
         ))
     return out
+
+
+def _opt_int(v) -> int | None:
+    try:
+        return int(str(v).strip()) if v not in (None, "") else None
+    except ValueError:
+        return None
 
 
 def _norm(s: str) -> str:

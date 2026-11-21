@@ -41,3 +41,91 @@ def ask_titles(cands: list[Candidate], why: str) -> list[int] | None:
         if ids and all(i in valid for i in ids):
             return ids
         print(f"Choose from: {', '.join(map(str, sorted(valid)))}")
+
+
+# --------------------------------------------------------------------------- series
+
+REVIEW_HELP = """Commands:
+  Enter / y        accept and rip
+  x N              tick/untick title N
+  e N M            title N is episode M
+  t N <text>       set the episode title of title N
+  m N P            move title N to position P (episodes are renumbered in list order)
+  s M              renumber all ticked episodes starting at M
+  q                cancel"""
+
+
+def episode_table(plans, show: str, naming: str) -> str:
+    from discrip.series import episode_name
+    rows = [("#", "Pos", "Rip", "Code", "Length", "Playlist", "Name / note")]
+    for pos, p in enumerate(plans, 1):
+        if p.kind == "episode" and p.episode is not None:
+            name = episode_name(naming, show, p.season, p.episode, p.episode_title)
+        else:
+            name = p.episode_title or ""
+        note = f"  ({p.note})" if p.note else ""
+        rows.append((str(p.title.id), str(pos), "[x]" if p.include else "[ ]", p.code,
+                     fmt_duration(p.title.duration), p.title.source_file, name + note))
+    widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
+    out = ["  ".join(v.ljust(w) for v, w in zip(r, widths)).rstrip() for r in rows]
+    out.insert(1, "  ".join("-" * w for w in widths))
+    return "\n".join(out)
+
+
+def review_episodes(plans, show: str, naming: str, first_episode: int, session=None) -> bool | None:
+    """Edit `plans` in place. True = accepted, False = cancelled, None = not interactive."""
+    from discrip import series
+    if not sys.stdin or not sys.stdin.isatty():
+        return None
+    start = series.first_number(plans, first_episode)
+    while True:
+        series.apply_known_titles(plans, session)
+        print("\n" + episode_table(plans, show, naming))
+        problems = series.validate_plan(plans)
+        for pr in problems:
+            print(f"  ! {pr}")
+        try:
+            cmd = input("\nReview (? for help, Enter to accept): ").strip()
+        except EOFError:
+            return False
+        parts = cmd.split(maxsplit=2)
+        try:
+            if cmd in ("", "y", "yes"):
+                if problems:
+                    print("Fix the problems above first.")
+                    continue
+                return True
+            if cmd in ("q", "quit"):
+                return False
+            if parts[0] == "x":
+                series.toggle(plans, int(parts[1]), start)
+            elif parts[0] == "e":
+                series.set_episode(plans, int(parts[1]), int(parts[2]))
+            elif parts[0] == "t":
+                series.set_title(plans, int(parts[1]), parts[2] if len(parts) > 2 else "")
+            elif parts[0] == "m":
+                series.move(plans, int(parts[1]), int(parts[2]), start)
+            elif parts[0] == "s":
+                start = int(parts[1])
+                series.renumber(plans, start)
+            else:
+                print(REVIEW_HELP)
+        except (IndexError, ValueError, StopIteration):
+            print(REVIEW_HELP)
+
+
+def ask_text(prompt: str, default: str = "") -> str | None:
+    if not sys.stdin or not sys.stdin.isatty():
+        return None
+    try:
+        answer = input(f"{prompt}{f' [{default}]' if default else ''}: ").strip()
+    except EOFError:
+        return None
+    return answer or default
+
+
+def confirm(prompt: str, default: bool = True) -> bool | None:
+    answer = ask_text(f"{prompt} ({'Y/n' if default else 'y/N'})")
+    if answer is None:
+        return None
+    return default if not answer else answer.lower().startswith(("y", "j"))
