@@ -46,9 +46,9 @@ def disc_root(source: str, drive: Drive | None) -> Path | None:
     if source.startswith("file:"):
         return Path(source[5:])
     if source.startswith("dev:"):
-        return discid.find_mount_point(source[4:])
+        return discid.find_mount_point(source[4:], drive.disc_name if drive else "")
     if drive:
-        return discid.find_mount_point(drive.device)
+        return discid.find_mount_point(drive.device, drive.disc_name)
     return None
 
 

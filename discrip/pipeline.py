@@ -15,7 +15,7 @@ from discrip import identify, makemkv, series
 from discrip.config import Config
 from discrip.jobqueue import HELD, EncodeQueue, Job
 from discrip.logsetup import log
-from discrip.naming import clean_label, edition_label, movie_name, plan_movie_outputs, safe_name
+from discrip.naming import clean_label, edition_label, long_path, movie_name, plan_movie_outputs, safe_name
 from discrip.thediscdb import TheDiscDB
 from discrip.titlepick import KnownDiscs, find_by_source, match_db_titles, remember
 from discrip.tools import Toolset
@@ -300,6 +300,7 @@ def apply_review(cfg: Config, queue: EncodeQueue, session: series.Session, entry
             messages.append(f"{plan.title.source_file}: still encoding; review again when it's done")
             continue
         if job.status == "done" and Path(job.dst).is_file():
+            final = long_path(final)
             final.parent.mkdir(parents=True, exist_ok=True)
             os.replace(job.dst, final)
         queue.update(job, dst=str(final), review="",

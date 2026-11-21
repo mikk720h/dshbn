@@ -10,6 +10,7 @@ from pathlib import Path
 from discrip import proc
 from discrip.config import Config
 from discrip.logsetup import log
+from discrip.naming import long_path
 from discrip.mkvsettings import (KEY_LANGUAGE, KEY_SELECTION, SettingsOverride, find_default_profile,
                                  make_profile, profile_supported, settings_backend)
 from discrip.progress import ProgressBar, fmt_duration
@@ -81,6 +82,7 @@ def rip_title(tool: Tool, source: str, title: Title, out_dir: Path, min_length: 
 
     Progress goes to `on_progress` (UI-independent); without one a terminal bar is drawn.
     """
+    out_dir = long_path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     before = {p.name for p in out_dir.glob("*.mkv")}
     bar = None if on_progress else ProgressBar(f"Ripping title {title.id}")

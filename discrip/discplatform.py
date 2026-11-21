@@ -1,4 +1,4 @@
-"""OS-specific bits: ejecting, waiting for discs, long Windows paths."""
+"""OS-specific bits: ejecting and waiting for discs (long Windows paths: naming.long_path)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import platform
 import re
 import shutil
 import threading
-from pathlib import Path
 
 from discrip import makemkv, proc
 from discrip.logsetup import log
@@ -14,21 +13,24 @@ from discrip.robot import Drive
 from discrip.tools import Tool
 
 SYSTEM = platform.system()
-WIN_MAX_PATH = 260
 
 
 def eject(drive: Drive | None, source: str = "") -> bool:
     """Eject the disc. Windows: Shell.Application via PowerShell; Linux: eject <device>."""
     device = drive.device if drive else (source[4:] if source.startswith("dev:") else "")
-    if not device:
+    if not device and not (SYSTEM == "Windows" and drive):
         log.warning("Don't know which device to eject (source %s)", source)
         return False
     if SYSTEM == "Windows":
-        letter = re.match(r"^([A-Za-z]):", device)
+        from discrip.discid import _windows_drives, pick_cdrom_letter
+        try:
+            letter = pick_cdrom_letter(_windows_drives(), device, drive.disc_name if drive else "")
+        except (OSError, AttributeError):
+            letter = None
         if not letter:
-            log.warning("Can't eject %s: not a drive letter", device)
+            log.warning("Can't eject %s: no matching drive letter", device)
             return False
-        script = (f"(New-Object -ComObject Shell.Application).Namespace(17).ParseName('{letter.group(1)}:')"
+        script = (f"(New-Object -ComObject Shell.Application).Namespace(17).ParseName('{letter}:')"
                   f".InvokeVerb('Eject')")
         cmd = ["powershell", "-NoProfile", "-NonInteractive", "-Command", script]
     elif SYSTEM == "Darwin":
@@ -88,14 +90,3 @@ def wait_for_removal(tool: Tool, source: str, previous: Drive, interval: float, 
             log.info("Remove the disc to continue (or insert the next one).")
             announced = True
         stop.wait(interval)
-
-
-def long_path(path: Path) -> Path:
-    r"""On Windows, paths longer than 260 characters need the \\?\ prefix."""
-    if SYSTEM != "Windows":
-        return path
-    s = str(Path(path).absolute())
-    if len(s) < WIN_MAX_PATH or s.startswith("\\\\?\\"):
-        return path
-    log.warning("Path is longer than %d characters, using a \\\\?\\ path: %s", WIN_MAX_PATH, s)
-    return Path("\\\\?\\UNC\\" + s[2:] if s.startswith("\\\\") else "\\\\?\\" + s)

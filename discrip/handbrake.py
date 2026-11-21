@@ -11,6 +11,7 @@ from pathlib import Path
 from discrip import proc
 from discrip.config import LanguagesConfig
 from discrip.logsetup import log
+from discrip.naming import long_path
 from discrip.progress import ProgressBar
 from discrip.tools import Tool
 
@@ -179,6 +180,7 @@ def prepare(preset_file: Path, preset_name: str, langs: LanguagesConfig, output_
 def encode(tool: Tool, preset_file: Path, preset_name: str, src: Path, dst: Path,
            extra: list[str] | None = None, on_progress: ProgressCallback | None = None) -> Path:
     """Encode src -> dst. Writes to '<name>.incomplete.<ext>' first and renames on success."""
+    dst = long_path(dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp = dst.with_name(f"{dst.stem}.incomplete{dst.suffix}")
     tmp.unlink(missing_ok=True)

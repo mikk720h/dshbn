@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import re
 import unicodedata
 from pathlib import Path
+
+WIN_MAX_PATH = 260
 
 # Trailing label noise: disc numbers, formats, regions, editions-in-label
 _NOISE = re.compile(
@@ -138,3 +141,15 @@ def plan_movie_outputs(output_dir: Path, name: str, ext: str, titles: list, edit
         used.add(fname)
         out.append((t, folder / f"{fname}.{ext}"))
     return out
+
+
+def long_path(path: Path) -> Path:
+    r"""Windows: a path of 260+ characters needs the \\?\ prefix (warns when used). Elsewhere: unchanged."""
+    if os.name != "nt":
+        return Path(path)
+    s = str(Path(path).absolute())
+    if len(s) < WIN_MAX_PATH or s.startswith("\\\\?\\"):
+        return Path(path)
+    from discrip.logsetup import log
+    log.warning("Path is %d characters (Windows limit %d); using a \\\\?\\ path: %s", len(s), WIN_MAX_PATH, s)
+    return Path("\\\\?\\UNC\\" + s[2:] if s.startswith("\\\\") else "\\\\?\\" + s)

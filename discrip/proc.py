@@ -23,14 +23,18 @@ class ProcessError(Exception):
         super().__init__(f"{os.path.basename(cmd[0])} exited with code {returncode}" + (f":\n    {last}" if last else ""))
 
 
+def child_flags() -> dict:
+    """Windows: no console window per child (matters for the GUI/windowed build) and its own
+    process group, so Ctrl+C reaches only us and we stop the child ourselves.
+    Elsewhere: a new session, so a terminal Ctrl+C doesn't hit the child first."""
+    if IS_WINDOWS:
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
+    return {"start_new_session": True}
+
+
 def _popen(cmd: list[str], merge_stderr: bool) -> subprocess.Popen:
     log.debug("run: %s", subprocess.list2cmdline(cmd))
-    kwargs = {}
-    if IS_WINDOWS:
-        # Its own process group: Ctrl+C reaches only us, we then terminate the child cleanly.
-        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
-    else:
-        kwargs["start_new_session"] = True
+    kwargs = child_flags()
     p = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
@@ -94,7 +98,7 @@ def capture(cmd: list[str], timeout: float | None = None) -> subprocess.Complete
     """Run to completion and capture output (used for short info/probe commands)."""
     log.debug("run: %s", subprocess.list2cmdline(cmd))
     return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                          timeout=timeout, stdin=subprocess.DEVNULL)
+                          timeout=timeout, stdin=subprocess.DEVNULL, **child_flags())
 
 
 def terminate(p: subprocess.Popen, grace: float = 5.0) -> None:

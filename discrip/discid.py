@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import os
 import platform
+import re
 import struct
 from collections.abc import Iterable
 from pathlib import Path
@@ -89,14 +90,12 @@ def hash_mounted_disc(root: Path) -> tuple[str | None, str | None]:
     return content_hash(files, kind == "dvd"), kind
 
 
-def find_mount_point(device: str) -> Path | None:
+def find_mount_point(device: str, label: str = "") -> Path | None:
     """Where the disc in `device` is mounted: 'E:' on Windows, /dev/sr0 -> /run/media/... on Linux."""
+    if platform.system() == "Windows":
+        return _windows_disc_root(device, label)
     if not device:
         return None
-    if platform.system() == "Windows":
-        letter = device.rstrip("\\/")
-        p = Path(letter + "\\")
-        return p if p.exists() else None
     try:
         real = os.path.realpath(device)
         with open("/proc/mounts", encoding="utf-8") as fh:
@@ -107,3 +106,47 @@ def find_mount_point(device: str) -> Path | None:
     except OSError as exc:
         log.debug("cannot read /proc/mounts: %s", exc)
     return None
+
+
+# --------------------------------------------------------------------------- Windows drive letters
+
+def pick_cdrom_letter(drives: list[tuple[str, int, str]], device: str, label: str) -> str | None:
+    """drives: (letter, GetDriveType, volume label). MakeMKV's DRV device is usually 'E:'; if
+    not, take the optical drive whose volume label matches the disc, or the only optical drive."""
+    m = re.match(r"^([A-Za-z]):", device or "")
+    if m:
+        return m.group(1).upper()
+    optical = [d for d in drives if d[1] == 5]  # DRIVE_CDROM
+    by_label = [d for d in optical if label and d[2].strip().lower() == label.strip().lower()]
+    if len(by_label) == 1:
+        return by_label[0][0]
+    return optical[0][0] if len(optical) == 1 else None
+
+
+def _windows_drives() -> list[tuple[str, int, str]]:
+    import ctypes
+    k32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    out = []
+    mask = k32.GetLogicalDrives()
+    for i in range(26):
+        if not mask & (1 << i):
+            continue
+        letter = chr(65 + i)
+        root = f"{letter}:\\"
+        dtype = k32.GetDriveTypeW(root)
+        buf = ctypes.create_unicode_buffer(261)
+        ok = k32.GetVolumeInformationW(root, buf, 261, None, None, None, None, 0)
+        out.append((letter, dtype, buf.value if ok else ""))
+    return out
+
+
+def _windows_disc_root(device: str, label: str) -> Path | None:
+    try:
+        letter = pick_cdrom_letter(_windows_drives(), device, label)
+    except (OSError, AttributeError) as exc:
+        log.debug("drive letter lookup failed: %s", exc)
+        return None
+    if not letter:
+        return None
+    root = Path(f"{letter}:\\")
+    return root if root.exists() else None
