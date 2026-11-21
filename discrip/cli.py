@@ -3,20 +3,29 @@
 from __future__ import annotations
 
 import argparse
+import re
 import shutil
+import signal
 import sys
+import threading
 from pathlib import Path
 
-from discrip import __version__
-from discrip.config import (CONFIG_NAME, ConfigError, load_config, program_dir,
-                            user_config_dir)
+from discrip import __version__, proc
+from discrip.config import CONFIG_NAME, ConfigError, load_config, program_dir, user_config_dir
+from discrip.handbrake import HandBrakeError
 from discrip.logsetup import log, setup_logging
 from discrip.makemkv import MakeMKVError
+from discrip.pipeline import UI
 from discrip.proc import ProcessError
+from discrip.progress import ProgressBar, fmt_duration
 from discrip.titlepick import TitlePickError
 from discrip.tools import ToolNotFound, detect_tools
 from discrip.verify import VerifyError
 
+USER_ERRORS = (MakeMKVError, VerifyError, TitlePickError, ProcessError, HandBrakeError)
+
+
+# --------------------------------------------------------------------------- argument parsing
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="discrip", description="Rip discs with MakeMKV and compress them with HandBrake.")
@@ -27,24 +36,178 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("check", help="validate config and show which tools were found")
 
+    def disc_args(s):
+        s.add_argument("--drive", help="MakeMKV source: disc:1, dev:/dev/sr1, iso:<file> or file:<folder>")
+        s.add_argument("--mode", choices=("auto", "movie", "series"), default="auto")
+
     s = sub.add_parser("scan", help="scan the disc and show which title(s) would be ripped (dry run)")
-    s.add_argument("--drive", help="MakeMKV source, e.g. disc:1 or file:/path/to/folder (default from config)")
+    disc_args(s)
     s.add_argument("--title", type=int, action="append", help="force a title id (repeatable)")
+
+    s = sub.add_parser("rip", help="rip -> encode -> organize one disc")
+    disc_args(s)
+    s.add_argument("--name", help='movie name, e.g. "Jagten" or "Jagten (2012)"')
+    s.add_argument("--year", type=int)
+    s.add_argument("--title", type=int, action="append", help="rip this title id (repeatable); overrides everything")
+    s.add_argument("--no-encode", action="store_true", help="only rip; queue nothing")
+    s.add_argument("--no-eject", action="store_true")
+
+    s = sub.add_parser("watch", help="keep ripping: wait for a disc, rip, eject, encode in the background")
+    disc_args(s)
+
+    s = sub.add_parser("encode", help="encode existing MKV file(s) with your preset")
+    s.add_argument("path", help="an .mkv file or a folder of them")
+    s.add_argument("--name", help="movie name (only with a single file)")
+    s.add_argument("--year", type=int)
+    s.add_argument("--delete", action="store_true", help="delete the source file(s) after a verified encode")
+
+    s = sub.add_parser("queue", help="show the encode queue")
+    s.add_argument("--retry", action="store_true", help="re-queue failed jobs")
+    s.add_argument("--clear", action="store_true", help="remove finished jobs from the list")
+    s.add_argument("--run", action="store_true", help="encode everything pending now")
 
     s = sub.add_parser("series", help="TV series season sessions (episode numbering across discs)")
     ssub = s.add_subparsers(dest="series_cmd", required=True)
     st = ssub.add_parser("start", help="start or resume a season session")
-    st.add_argument("show", help='show name, e.g. "The Office"')
+    st.add_argument("show", help='show name, e.g. "Matador"')
     st.add_argument("--season", type=int, required=True)
     st.add_argument("--episode", type=int, help="episode number the next disc starts at (default: continue)")
     st.add_argument("--year", type=int, help="first-air year (helps the TMDB lookup)")
     ssub.add_parser("status", help="show the active session")
     ssub.add_parser("end", help="end the active session")
+    ssub.add_parser("review", help="name the episodes of discs ripped unattended")
+
+    sub.add_parser("gui", help="start the desktop GUI")
 
     s = sub.add_parser("init", help="create a config.toml from the example")
     s.add_argument("--here", action="store_true", help="write to the current folder instead of the user config folder")
     return p
 
+
+# --------------------------------------------------------------------------- terminal UI
+
+class TerminalUI(UI):
+    def __init__(self):
+        self.bar: ProgressBar | None = None
+
+    def ask_titles(self, candidates, why):
+        from discrip import cliui
+        self.finish()
+        return cliui.ask_titles(candidates, why)
+
+    def confirm(self, question, default=True):
+        from discrip import cliui
+        self.finish()
+        return cliui.confirm(question, default)
+
+    def ask_text(self, question, default=""):
+        from discrip import cliui
+        self.finish()
+        return cliui.ask_text(question, default)
+
+    def review_episodes(self, plans, show, naming, first_episode, session):
+        from discrip import cliui
+        self.finish()
+        return cliui.review_episodes(plans, show, naming, first_episode, session)
+
+    def rip_started(self, label, index, total):
+        self.finish()
+        self.bar = ProgressBar(f"Ripping {index}/{total}" if total > 1 else "Ripping")
+
+    def rip_progress(self, fraction, status):
+        if self.bar:
+            self.bar.update(fraction, status[:30])
+
+    def finish(self):
+        if self.bar:
+            self.bar.done()
+            self.bar = None
+
+
+class QuietUI(UI):
+    """watch mode: nobody to ask; progress as occasional log lines."""
+
+    def __init__(self):
+        self._last = -1
+
+    def rip_started(self, label, index, total):
+        self._last = -1
+        log.info("Ripping %s (%d/%d)", label, index, total)
+
+    def rip_progress(self, fraction, status):
+        step = int(fraction * 10)
+        if step > self._last:
+            self._last = step
+            if 0 < step < 10:
+                log.info("  rip %d%%", step * 10)
+
+
+class BarEncodeProgress:
+    def __init__(self):
+        self.bars: dict[str, ProgressBar] = {}
+
+    def __call__(self, job, fraction, status, eta):
+        bar = self.bars.get(job.id)
+        if bar is None:
+            bar = self.bars[job.id] = ProgressBar(f"Encoding {job.label[:28]}")
+        bar.update(fraction, status, eta)
+        if fraction >= 1.0:
+            bar.done()
+
+
+class LogEncodeProgress:
+    def __init__(self):
+        self.last: dict[str, int] = {}
+
+    def __call__(self, job, fraction, status, eta):
+        step = int(fraction * 10)
+        if step > self.last.get(job.id, 0):
+            self.last[job.id] = step
+            if step < 10:
+                log.info("Encoding %s: %d%% (ETA %s)", job.label, step * 10, fmt_duration(eta))
+
+
+# --------------------------------------------------------------------------- helpers
+
+def _queue(cfg):
+    from discrip.jobqueue import EncodeQueue
+    q = EncodeQueue(cfg.state_dir / "queue.json")
+    q.recover()
+    return q
+
+
+def _check_preset(cfg):
+    """Fail before ripping if the preset can't be used (also prints its language warnings)."""
+    from discrip import handbrake
+    handbrake.prepare(cfg.handbrake.preset_file, cfg.handbrake.preset_name, cfg.languages,
+                      cfg.handbrake.output_ext, cfg.handbrake.force_language_override)
+    if cfg.handbrake.series_preset_file:
+        handbrake.load_preset(cfg.handbrake.series_preset_file, cfg.handbrake.series_preset_name)
+
+
+def _run_queue_foreground(cfg, tools, queue) -> int:
+    """Encode everything pending; Ctrl+C stops cleanly and leaves the job queued."""
+    from discrip.jobqueue import DONE, FAILED, EncodeWorker
+    if not queue.next_pending():
+        return 0
+    tools.require("handbrake")
+    worker = EncodeWorker(queue, cfg, tools, on_progress=BarEncodeProgress(), exit_when_idle=True)
+    worker.start()
+    try:
+        while worker.is_alive():
+            worker.join(0.5)
+    except KeyboardInterrupt:
+        log.warning("Stopping encode (it will resume next time) ...")
+        worker.stop()
+        proc.kill_all()
+        worker.join(30)
+        raise
+    c = queue.counts()
+    log.info("Queue: %d done, %d failed, %d pending", c.get(DONE, 0), c.get(FAILED, 0), c.get("pending", 0))
+    return 1 if c.get(FAILED) else 0
+
+
+# --------------------------------------------------------------------------- commands
 
 def cmd_init(args) -> int:
     target_dir = Path.cwd() if args.here else user_config_dir()
@@ -67,6 +230,7 @@ def cmd_check(cfg, args) -> int:
     log.info("Config: %s", cfg.source)
     log.info("  rip_dir    = %s", cfg.paths.rip_dir)
     log.info("  output_dir = %s", cfg.paths.output_dir)
+    log.info("  series_dir = %s", cfg.paths.series_dir)
     tools = detect_tools(cfg)
     for name, required in (("makemkvcon", True), ("handbrake", True), ("mkvmerge", False), ("ffprobe", False)):
         tool = getattr(tools, name)
@@ -84,27 +248,145 @@ def cmd_check(cfg, args) -> int:
         tools.require("makemkvcon", "handbrake")
     except ToolNotFound as exc:
         log.error("%s", exc)
+    try:
+        _check_preset(cfg)
+        log.info("  preset       %r in %s", cfg.handbrake.preset_name, cfg.handbrake.preset_file)
+    except HandBrakeError as exc:
+        ok = False
+        log.error("%s", exc)
     return 0 if ok else 1
 
 
 def cmd_scan(cfg, args) -> int:
-    from discrip import cliui, identify, makemkv
+    from discrip import cliui, identify, makemkv, series
     tools = detect_tools(cfg)
     tools.require("makemkvcon")
     source = args.drive or cfg.makemkv.drive
     with makemkv.language_rule(cfg, tools.makemkvcon) as extra:
         sc = identify.scan(cfg, tools.makemkvcon, source, extra)
+    session = series.SessionStore(cfg.state_dir).active()
+    guess = series.detect_mode(sc.info, sc.db, cfg.series, args.mode, session is not None)
+    log.info("Looks like a %s (%s)%s", guess.mode, guess.reason, " — would ask to confirm" if guess.confirm else "")
+    if guess.mode == "series":
+        s = session or series.Session(sc.db.media_title if sc.db else "Show", 1)
+        plans, source_name = series.plan_episodes(sc.info, cfg.series, s.season, s.next_episode, sc.db)
+        series.apply_known_titles(plans, session)
+        print(cliui.episode_table(plans, s.show, cfg.series.naming), flush=True)
+        log.info("Episode numbers from: %s", source_name)
+        return 0
     pick = identify.choose(cfg, sc, override=args.title, ask=None)
     print(flush=True)
     print(cliui.candidate_table(pick.candidates), flush=True)
     print(flush=True)
     for t in pick.titles:
         makemkv.log_track_plan(t, cfg)
-    name = pick.name or "(from disc label)"
     log.info("Would rip: %s  [decided by: %s]  name: %s%s", ", ".join(f"{t.id} ({t.source_file})" for t in pick.titles),
-             pick.source, name, f" ({pick.year})" if pick.year else "")
+             pick.source, pick.name or "(from disc label)", f" ({pick.year})" if pick.year else "")
     if pick.flagged:
         log.warning("Undecided: %s — 'discrip rip' will ask you (or rip all of them in watch mode).", pick.flagged)
+    return 0
+
+
+def cmd_rip(cfg, args) -> int:
+    from discrip import discplatform, pipeline
+    tools = detect_tools(cfg)
+    tools.require("makemkvcon")
+    if not args.no_encode:
+        tools.require("handbrake")
+        _check_preset(cfg)
+    queue = _queue(cfg)
+    ui = TerminalUI()
+    source = args.drive or cfg.makemkv.drive
+    opts = pipeline.RipOptions(source=source, name=args.name or "", year=args.year, titles=args.title,
+                               mode=args.mode, encode=not args.no_encode)
+    try:
+        result = pipeline.rip_disc(cfg, tools, queue, opts, ui)
+    finally:
+        ui.finish()
+    if result.ripped and cfg.behavior.eject_when_done and not args.no_eject and not source.startswith(("iso:", "file:")):
+        discplatform.eject(discplatform._drive_for(tools.makemkvcon, source), source)
+    if args.no_encode:
+        for p in result.ripped:
+            log.info("Ripped: %s", p)
+        return 0
+    return _run_queue_foreground(cfg, tools, queue)
+
+
+def cmd_watch(cfg, args) -> int:
+    from discrip.jobqueue import EncodeWorker
+    from discrip.watcher import watch_loop
+    tools = detect_tools(cfg)
+    tools.require("makemkvcon", "handbrake")
+    _check_preset(cfg)
+    if args.drive and not re.fullmatch(r"(disc:\d+|dev:.+)", args.drive):
+        log.error("watch needs a drive (disc:N or dev:...), not %s", args.drive)
+        return 2
+    source = args.drive or cfg.makemkv.drive
+    queue = _queue(cfg)
+    worker = EncodeWorker(queue, cfg, tools, on_progress=LogEncodeProgress())
+    worker.start()
+    stop = threading.Event()
+    log.info("Watching %s. Ctrl+C to stop (running encodes resume next time).", source)
+    try:
+        watch_loop(cfg, tools, queue, source, stop, ui=QuietUI(), mode=args.mode)
+    except KeyboardInterrupt:
+        log.warning("Stopping ...")
+        stop.set()
+        worker.stop()
+        proc.kill_all()
+        worker.join(30)
+        raise
+    return 0
+
+
+def _clean_file_title(stem: str) -> str:
+    from discrip.naming import clean_label
+    stem = re.sub(r"[_ ]t\d{2,3}$", "", stem)          # MakeMKV's _t00 suffix
+    return clean_label(stem)
+
+
+def cmd_encode(cfg, args) -> int:
+    from discrip import verify
+    from discrip.jobqueue import Job
+    from discrip.naming import movie_name, movie_path
+    tools = detect_tools(cfg)
+    tools.require("handbrake")
+    _check_preset(cfg)
+    path = Path(args.path).expanduser()
+    files = [path] if path.is_file() else sorted(p for p in path.glob("*.mkv") if ".incomplete." not in p.name)
+    if not files:
+        log.error("No .mkv files in %s", path)
+        return 1
+    if args.name and len(files) > 1:
+        log.error("--name only works with a single file (%d found)", len(files))
+        return 2
+    queue = _queue(cfg)
+    for f in files:
+        display = movie_name(cfg.behavior.naming, override=args.name or _clean_file_title(f.stem),
+                             year_override=args.year)[0]
+        probe = verify.probe(f, tools.mkvmerge, tools.ffprobe)
+        queue.add(Job(src=str(f), dst=str(movie_path(cfg.paths.output_dir, display, cfg.handbrake.output_ext)),
+                      preset_file=str(cfg.handbrake.preset_file), preset_name=cfg.handbrake.preset_name,
+                      expected_duration=int(probe.duration) if probe and probe.duration else None,
+                      delete_raw=args.delete, label=display))
+    return _run_queue_foreground(cfg, tools, queue)
+
+
+def cmd_queue(cfg, args) -> int:
+    queue = _queue(cfg)
+    if args.retry:
+        log.info("Re-queued %d failed job(s).", queue.retry_failed())
+    if args.clear:
+        log.info("Removed %d finished job(s).", queue.clear_done())
+    if not queue.jobs:
+        log.info("The encode queue is empty.")
+    for j in queue.jobs:
+        extra = f"  ! {j.error}" if j.status == "failed" else (f"  ({j.flag})" if j.flag else "")
+        if j.review:
+            extra += "  (naming waits for 'discrip series review')"
+        log.info("%-8s %-8s %s -> %s%s", j.id, j.status, j.label, j.dst, extra)
+    if args.run:
+        return _run_queue_foreground(cfg, detect_tools(cfg), queue)
     return 0
 
 
@@ -121,31 +403,88 @@ def cmd_series(cfg, args) -> int:
             store.save(sess)
         log.info("Session: %s season %d — next disc starts at episode %d (%d disc(s) done).",
                  sess.show, sess.season, sess.next_episode, len(sess.discs))
-        log.info("Insert disc 1 and run 'discrip rip' (or 'discrip watch').")
+        log.info("Insert a disc and run 'discrip rip' (or 'discrip watch').")
         return 0
     if args.series_cmd == "status":
         sess = store.active()
         if not sess:
-            log.info("No active series session. Start one with: discrip series start \"Show\" --season 1")
+            log.info('No active series session. Start one with: discrip series start "Show" --season 1')
             others = store.all()
             if others:
                 log.info("Earlier sessions: %s", ", ".join(f"{o.show} S{o.season:02d}" for o in others))
             return 0
         log.info("%s season %d: next episode %d", sess.show, sess.season, sess.next_episode)
         for key, d in sess.discs.items():
-            eps = ", ".join(f"E{e:02d}" for e in d["episodes"]) or "no episodes"
+            eps = ", ".join(f"E{e:02d}" for e in d.get("episodes", [])) or "no episodes"
             log.info("  %s  %-24s %s", d.get("when", ""), d.get("label", key)[:24], eps)
         if sess.pending_review:
             log.warning("%d disc(s) waiting for review: run 'discrip series review'", len(sess.pending_review))
         return 0
     if args.series_cmd == "end":
         sess = store.end()
-        log.info("Ended session %s." % (f"{sess.show} season {sess.season}" if sess else "(none was active)"))
+        log.info("Ended session %s.", f"{sess.show} season {sess.season}" if sess else "(none was active)")
         return 0
+    if args.series_cmd == "review":
+        return _series_review(cfg, store)
     return 2
 
 
-COMMANDS = {"check": cmd_check, "scan": cmd_scan, "series": cmd_series}
+def _series_review(cfg, store) -> int:
+    from discrip import cliui, pipeline, series
+    from discrip.robot import AP_DURATION, AP_SOURCE_FILE, Title
+    sess = store.active()
+    if not sess or not sess.pending_review:
+        log.info("Nothing waiting for review.")
+        return 0
+    queue = _queue(cfg)
+    for entry in list(sess.pending_review):
+        plans = []
+        for e in entry["plans"]:
+            d = int(e["duration"])
+            t = Title(e["title_id"], {AP_DURATION: f"{d // 3600}:{d % 3600 // 60:02d}:{d % 60:02d}",
+                                      AP_SOURCE_FILE: e["source_file"]})
+            plans.append(series.EpisodePlan(t, True, e["season"], e["episode"], e.get("episode_title", ""),
+                                            e.get("kind", "episode"), "unattended rip"))
+        log.info("Disc '%s'", entry.get("label", entry["disc_key"]))
+        first = series.first_number(plans, sess.next_episode)
+        ok = cliui.review_episodes(plans, sess.show, cfg.series.naming, first, sess)
+        if ok is None:
+            log.error("Review needs an interactive terminal.")
+            return 2
+        if not ok:
+            continue
+        for m in pipeline.apply_review(cfg, queue, sess, entry, plans):
+            log.info("  %s", m)
+        store.save(sess)
+    return 0
+
+
+def cmd_gui(cfg, args) -> int:
+    try:
+        from discrip.gui.app import run
+    except ImportError as exc:
+        log.error("The GUI needs PySide6 (pip install PySide6): %s", exc)
+        return 2
+    return run(cfg)
+
+
+COMMANDS = {"check": cmd_check, "scan": cmd_scan, "rip": cmd_rip, "watch": cmd_watch, "encode": cmd_encode,
+            "queue": cmd_queue, "series": cmd_series, "gui": cmd_gui}
+
+
+# --------------------------------------------------------------------------- main
+
+def _install_signal_handlers() -> None:
+    """SIGTERM (and Ctrl+Break on Windows) unwind like Ctrl+C, so settings are restored."""
+    def handler(signum, frame):
+        raise KeyboardInterrupt
+    for name in ("SIGTERM", "SIGBREAK", "SIGHUP"):
+        sig = getattr(signal, name, None)
+        if sig is not None:
+            try:
+                signal.signal(sig, handler)
+            except (ValueError, OSError):
+                pass
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -165,17 +504,20 @@ def main(argv: list[str] | None = None) -> int:
     for w in warnings:
         log.warning("config: %s", w)
 
+    _install_signal_handlers()
     try:
         return COMMANDS[args.command](cfg, args)
     except (ToolNotFound, ConfigError) as exc:
         log.error("%s", exc)
         return 2
-    except (MakeMKVError, VerifyError, TitlePickError, ProcessError) as exc:
+    except USER_ERRORS as exc:
         log.error("%s", exc)
         return 1
     except KeyboardInterrupt:
         log.warning("Interrupted.")
         return 130
+    finally:
+        proc.kill_all()
 
 
 if __name__ == "__main__":

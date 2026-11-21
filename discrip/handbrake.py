@@ -90,6 +90,11 @@ def check_preset(preset: dict, langs: LanguagesConfig, output_ext: str = "mkv") 
             c.problems.append(f'SubtitleTrackSelectionBehavior is "{s_beh}", not "all"')
         if s_missing:
             c.problems.append(f"SubtitleLanguageList {preset.get('SubtitleLanguageList')} lacks {', '.join(s_missing)}")
+    if langs.keep_untagged:
+        lst = [str(x).lower() for x in (preset.get("AudioLanguageList") or [])]
+        if lst and "any" not in lst and "und" not in lst:
+            c.notes.append("keep_untagged = true, but AudioLanguageList has no 'und': HandBrake will drop audio "
+                           "tracks without a language tag")
     burn = preset.get("SubtitleBurnBehavior", "none")
     if burn not in ("none", None):
         c.notes.append(f'SubtitleBurnBehavior is "{burn}": a subtitle may be burned into the picture '

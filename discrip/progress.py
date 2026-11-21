@@ -17,6 +17,16 @@ def fmt_duration(seconds: float | None) -> str:
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
 
 
+_active: "ProgressBar | None" = None
+
+
+def clear_active() -> None:
+    """Called by the console log handler so log lines don't land on top of a bar."""
+    bar = _active
+    if bar is not None:
+        bar.clear()
+
+
 class ProgressBar:
     """Redraws one line on stderr. Only draws when stderr is a terminal; thread-safe."""
 
@@ -49,10 +59,12 @@ class ProgressBar:
         bar_w = max(10, width - len(self.label) - len(info) - 4)
         filled = int(bar_w * fraction)
         line = f"{self.label} [{'#' * filled}{'-' * (bar_w - filled)}]{info}"
+        global _active
         with self._lock:
             self.stream.write("\r" + line[: width - 1])
             self.stream.flush()
             self._visible = True
+            _active = self
 
     def clear(self) -> None:
         """Erase the bar (call before logging so messages don't mix with it)."""
@@ -70,3 +82,6 @@ class ProgressBar:
                 self.stream.write("\n")
                 self.stream.flush()
                 self._visible = False
+        global _active
+        if _active is self:
+            _active = None

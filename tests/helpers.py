@@ -24,7 +24,7 @@ def stub_tool(name: str, script: str) -> Tool:
 
 def stub_cmdline(script: str) -> str:
     """A config-file value that runs a stub (tools.find_tool accepts command lines)."""
-    return f'"{sys.executable}" "{STUBS / script}"' if os.name == "nt" else f"{sys.executable} {STUBS / script}"
+    return f'"{sys.executable}" "{STUBS / script}"'
 
 
 def hms(seconds: int) -> str:

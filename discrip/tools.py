@@ -85,6 +85,17 @@ def _flatpak_handbrake_installed() -> bool:
     return False
 
 
+def split_command(text: str) -> list[str]:
+    """Split a command line from config.toml. Quotes group words on both OSes; on Windows
+    backslashes are path separators, not escapes ('"C:\\Program Files\\x.exe" --flag')."""
+    if not IS_WINDOWS:
+        return shlex.split(text)
+    lexer = shlex.shlex(text, posix=True)
+    lexer.whitespace_split = True
+    lexer.escape = ""
+    return list(lexer)
+
+
 def find_tool(name: str, override: str = "") -> Tool:
     """Locate a tool. `override` (from config) wins; raises ToolNotFound with an install hint."""
     path_names, win_paths, linux_paths, hint = _SPECS[name]
@@ -98,8 +109,8 @@ def find_tool(name: str, override: str = "") -> Tool:
         found = shutil.which(override)
         if found:
             return Tool(name, (found,))
-        parts = shlex.split(override, posix=not IS_WINDOWS)
-        if len(parts) > 1 and shutil.which(parts[0]):
+        parts = split_command(override)
+        if len(parts) > 1 and (Path(parts[0]).is_file() or shutil.which(parts[0])):
             return Tool(name, tuple(parts))
         raise ToolNotFound(f"{pretty}: configured path '{override}' does not exist.")
 

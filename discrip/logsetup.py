@@ -17,7 +17,7 @@ def setup_logging(log_dir: Path, verbose: bool = False) -> Path | None:
         log.removeHandler(h)
         h.close()
 
-    console = logging.StreamHandler()
+    console = _ConsoleHandler()
     console.setLevel(logging.DEBUG if verbose else logging.INFO)
     console.setFormatter(_ConsoleFormatter())
     log.addHandler(console)
@@ -33,6 +33,13 @@ def setup_logging(log_dir: Path, verbose: bool = False) -> Path | None:
     fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(threadName)s %(message)s"))
     log.addHandler(fh)
     return log_file
+
+
+class _ConsoleHandler(logging.StreamHandler):
+    def emit(self, record):
+        from discrip.progress import clear_active
+        clear_active()
+        super().emit(record)
 
 
 class _ConsoleFormatter(logging.Formatter):

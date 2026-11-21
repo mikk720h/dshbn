@@ -40,7 +40,9 @@ class PresetTests(unittest.TestCase):
     def test_good_preset_needs_no_override(self):
         c = check_preset(load_preset(PRESET, "My Preset"), LANGS)
         self.assertFalse(c.needs_override, c.problems)
-        self.assertEqual(c.notes, [])
+        self.assertEqual(len(c.notes), 1)
+        self.assertIn("no 'und'", c.notes[0])     # untagged audio would be dropped by this preset
+        self.assertEqual(check_preset(load_preset(PRESET, "My Preset"), LanguagesConfig(keep_untagged=False)).notes, [])
 
     def test_bad_preset(self):
         c = check_preset(load_preset(PRESET, "Bad Preset"), LANGS)

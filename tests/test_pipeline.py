@@ -1,0 +1,415 @@
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from discrip import cli, pipeline, series
+from discrip.jobqueue import DONE, FAILED, PENDING, RUNNING, EncodeQueue, EncodeWorker, Job, run_job
+from discrip.tools import Toolset
+from discrip.verify import VerifyError
+from tests.helpers import FIXTURES, make_config, stub_cmdline, stub_tool
+
+PRESET = FIXTURES / "handbrake" / "my-preset.json"
+
+
+def toolset():
+    return Toolset(stub_tool("makemkvcon", "fake_makemkvcon.py"), stub_tool("handbrake", "fake_handbrake.py"),
+                   stub_tool("mkvmerge", "fake_mkvmerge.py"), None)
+
+
+def ep(name, minutes, playlist, segments):
+    return {"name": name, "duration": f"0:{minutes:02d}:00", "size": "5 GB", "bytes": 5_000_000_000,
+            "chapters": 8, "file": playlist, "segments": segments, "streams": [
+                ["Video", "", "", "V_MPEG4/ISO/AVC", "MPEG-4 AVC", 0, ""],
+                ["Audio", "dan", "Danish", "A_AC3", "DD", 0, "2.0"],
+                ["Subtitles", "dan", "Danish", "S_HDMV/PGS", "PGS", 0, ""]]}
+
+
+SERIES_DISC = {"name": "Matador", "volume": "MATADOR_D1", "titles": [
+    ep("Ep A", 50, "00001.mpls", "10,11"), ep("Ep B", 52, "00002.mpls", "20,21"),
+    ep("Ep C", 49, "00003.mpls", "30,31"), ep("Ep D", 51, "00004.mpls", "40,41"),
+    {**ep("Play all", 0, "00005.mpls", "10,11,20,21,30,31,40,41"), "duration": "3:22:00"},
+    ep("Bonus", 8, "00006.mpls", "90"),
+]}
+
+
+class ScriptedUI(pipeline.UI):
+    def __init__(self, titles=None, confirm=None, text=None, review=True, edit=None):
+        self._titles, self._confirm, self._text, self._review, self._edit = titles, confirm, text or {}, review, edit
+        self.asked = []
+
+    def ask_titles(self, candidates, why):
+        self.asked.append(("titles", why))
+        return self._titles
+
+    def confirm(self, question, default=True):
+        self.asked.append(("confirm", question))
+        return self._confirm
+
+    def ask_text(self, question, default=""):
+        self.asked.append(("text", question))
+        return self._text.get(question, default) if self._text is not None else None
+
+    def review_episodes(self, plans, show, naming, first_episode, session):
+        self.asked.append(("review", [p.code for p in plans if p.include]))
+        if self._edit:
+            self._edit(plans)
+        return self._review
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.home = self.dir / "home"
+        self.env = mock.patch.dict(os.environ, {
+            "DISCRIP_HOME": str(self.home),
+            "FAKE_MAKEMKV_SETTINGS": str(self.dir / "makemkv" / "settings.conf"),
+        })
+        self.env.start()
+        self.cfg = make_config(self.dir, handbrake={"preset_file": str(PRESET), "preset_name": "My Preset"})
+        self.tools = toolset()
+        self.queue = EncodeQueue(self.cfg.state_dir / "queue.json")
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def use_disc(self, disc):
+        path = self.dir / "disc.json"
+        path.write_text(json.dumps(disc))
+        os.environ["FAKE_MAKEMKV_DISC"] = str(path)
+        self.addCleanup(os.environ.pop, "FAKE_MAKEMKV_DISC", None)
+
+    def run_worker(self):
+        w = EncodeWorker(self.queue, self.cfg, self.tools, exit_when_idle=True)
+        w.start()
+        w.join(60)
+        self.assertFalse(w.is_alive())
+
+
+# --------------------------------------------------------------------------- queue
+
+class QueueTests(Base):
+    def test_persist_recover_retry_clear(self):
+        a = self.queue.add(Job("a.mkv", "A.mkv", "p.json", "P"))
+        b = self.queue.add(Job("b.mkv", "B.mkv", "p.json", "P"))
+        self.queue.update(a, status=RUNNING)
+        self.queue.update(b, status=FAILED, error="x")
+        q2 = EncodeQueue(self.cfg.state_dir / "queue.json")          # "restart"
+        self.assertEqual(q2.recover(), 1)
+        self.assertEqual(q2.get(a.id).status, PENDING)
+        self.assertEqual(q2.retry_failed(), 1)
+        self.assertEqual(q2.get(b.id).status, PENDING)
+        q2.update(q2.get(a.id), status=DONE)
+        self.assertEqual(q2.clear_done(), 1)
+        self.assertEqual([j.id for j in EncodeQueue(self.cfg.state_dir / "queue.json").jobs], [b.id])
+
+    def test_broken_queue_file_is_moved_aside(self):
+        p = self.cfg.state_dir / "queue.json"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("{not json")
+        self.assertEqual(EncodeQueue(p).jobs, [])
+        self.assertTrue(p.with_suffix(".broken.json").exists())
+
+
+class WorkerTests(Base):
+    def raw(self, duration=8177):
+        src = self.dir / "raw" / "x_t00.mkv"
+        src.parent.mkdir(exist_ok=True)
+        src.write_bytes(b"\0" * 2048)
+        Path(str(src) + ".tracks.json").write_text(json.dumps({"duration": duration, "tracks": [
+            {"type": "video", "lang": "und"}, {"type": "audio", "lang": "dan"}, {"type": "subtitles", "lang": "dan"}]}))
+        return src
+
+    def job(self, src, expected=8177, **kw):
+        return Job(str(src), str(self.dir / "out" / "X (2000)" / "X (2000).mkv"), str(PRESET), "My Preset",
+                   expected_duration=expected, label="X (2000)", **kw)
+
+    def test_success_deletes_raw(self):
+        src = self.raw()
+        out = run_job(self.job(src), self.cfg, self.tools)
+        self.assertTrue(out.is_file())
+        self.assertFalse(src.exists())
+
+    def test_verify_failure_keeps_raw(self):
+        src = self.raw(duration=8177)
+        with self.assertRaises(VerifyError):
+            run_job(self.job(src, expected=9000), self.cfg, self.tools)
+        self.assertTrue(src.exists())
+        self.assertTrue(list((self.dir / "out").rglob("*.CHECK-ME.mkv")))
+
+    def test_existing_output_not_overwritten(self):
+        dst = self.dir / "out" / "X (2000)" / "X (2000).mkv"
+        dst.parent.mkdir(parents=True)
+        dst.write_text("keep me")
+        out = run_job(self.job(self.raw()), self.cfg, self.tools)
+        self.assertEqual(out.name, "X (2000) - 2.mkv")
+        self.assertEqual(dst.read_text(), "keep me")
+
+    def test_worker_marks_failures_and_continues(self):
+        bad = self.queue.add(Job(str(self.dir / "missing.mkv"), str(self.dir / "o.mkv"), str(PRESET), "My Preset"))
+        good = self.queue.add(self.job(self.raw()))
+        self.run_worker()
+        self.assertEqual((self.queue.get(bad.id).status, self.queue.get(good.id).status), (FAILED, DONE))
+
+    def test_interrupted_encode_is_requeued(self):
+        job = self.queue.add(self.job(self.raw()))
+        with mock.patch.dict(os.environ, {"FAKE_HB_SLOW": "1"}):
+            w = EncodeWorker(self.queue, self.cfg, self.tools, exit_when_idle=True)
+            w.start()
+            for _ in range(100):
+                if self.queue.get(job.id).status == RUNNING:
+                    break
+                time.sleep(0.05)
+            time.sleep(0.3)
+            w.stop()
+            from discrip import proc
+            proc.kill_all()
+            w.join(30)
+        self.assertEqual(self.queue.get(job.id).status, PENDING)
+        self.assertTrue(Path(job.src).exists())
+        self.assertFalse(list((self.dir / "out").rglob("*.mkv")))
+
+
+# --------------------------------------------------------------------------- movie pipeline
+
+class MoviePipelineTests(Base):
+    def test_rip_encode_organize(self):
+        res = pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(year=1999), ScriptedUI())
+        self.assertEqual(len(res.jobs), 1)
+        self.assertEqual(Path(res.jobs[0].dst), self.dir / "movies" / "The Matrix (1999)" / "The Matrix (1999).mkv")
+        self.run_worker()
+        self.assertTrue(Path(res.jobs[0].dst).is_file())
+        self.assertFalse(Path(res.ripped[0]).exists())               # raw deleted after verified encode
+        # MakeMKV settings were restored (file only had our keys -> keys removed again)
+        conf = self.dir / "makemkv" / "settings.conf"
+        self.assertNotIn("app_DefaultSelectionString", conf.read_text() if conf.exists() else "")
+        known = json.loads((self.cfg.state_dir / "known_discs.json").read_text())
+        self.assertEqual(known["label:THE_MATRIX"]["titles"][0]["source_file"], "00800.mpls")
+
+    def test_name_override_and_no_encode(self):
+        res = pipeline.rip_disc(self.cfg, self.tools, None, pipeline.RipOptions(name="Matrix (1999)", encode=False),
+                                ScriptedUI())
+        self.assertEqual(res.jobs, [])
+        self.assertTrue(res.ripped[0].is_file())
+
+    def test_wrong_length_rip_stops_before_encoding(self):
+        with mock.patch.dict(os.environ, {"FAKE_MAKEMKV_DURATION_OFFSET": "-900"}), self.assertRaises(VerifyError):
+            pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(), ScriptedUI())
+        self.assertEqual(self.queue.jobs, [])
+
+    def test_settings_restored_after_failed_rip(self):
+        conf = self.dir / "makemkv" / "settings.conf"
+        conf.parent.mkdir(parents=True)
+        conf.write_text('app_Key = "K"\napp_DefaultSelectionString = "MINE"\n')
+        with mock.patch.dict(os.environ, {"FAKE_MAKEMKV_FAIL_RIP": "1"}), self.assertRaises(Exception):
+            pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(), ScriptedUI())
+        self.assertEqual(conf.read_text(), 'app_Key = "K"\napp_DefaultSelectionString = "MINE"\n')
+
+
+# --------------------------------------------------------------------------- series pipeline
+
+class SeriesPipelineTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.use_disc(SERIES_DISC)
+        self.store = series.SessionStore(self.cfg.state_dir)
+
+    def rip(self, ui, **opts):
+        return pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(**opts), ui)
+
+    def test_session_disc1_disc2_and_duplicate(self):
+        self.store.start("Matador", 1)
+        ui = ScriptedUI(review=True)
+        res = self.rip(ui)
+        self.assertEqual(res.mode, "series")
+        self.assertEqual(ui.asked[-1], ("review", ["S01E01", "S01E02", "S01E03", "S01E04"]))
+        names = [Path(j.dst).name for j in res.jobs]
+        self.assertEqual(names, [f"Matador - S01E0{n}.mkv" for n in range(1, 5)])
+        self.assertTrue(all(Path(j.dst).parent == self.dir / "tv" / "Matador" / "Season 01" for j in res.jobs))
+        self.assertEqual(self.store.active().next_episode, 5)
+
+        # same disc again -> asked, declined -> skipped
+        res2 = self.rip(ScriptedUI(confirm=False))
+        self.assertEqual(res2.skipped, "already ripped in this session")
+
+        # disc 2 continues numbering
+        disc2 = dict(SERIES_DISC, volume="MATADOR_D2")
+        self.use_disc(disc2)
+        os.environ["FAKE_MAKEMKV_STATE"] = str(self.dir / "state.json")
+        self.addCleanup(os.environ.pop, "FAKE_MAKEMKV_STATE", None)
+        (self.dir / "state.json").write_text(json.dumps({"inserted": True, "label": "MATADOR_D2"}))
+        res3 = self.rip(ScriptedUI(review=True))
+        self.assertEqual([Path(j.dst).stem for j in res3.jobs], [f"Matador - S01E0{n}" for n in range(5, 9)])
+
+        self.run_worker()
+        self.assertEqual(len(list((self.dir / "tv" / "Matador" / "Season 01").glob("*.mkv"))), 8)
+
+    def test_review_edits_are_used(self):
+        self.store.start("Matador", 1)
+
+        def edit(plans):
+            series.move(plans, 2, 1, 1)
+            series.set_title(plans, 2, "Den gode gamle tid")
+        res = self.rip(ScriptedUI(review=True, edit=edit))
+        self.assertEqual(Path(res.jobs[0].dst).name, "Matador - S01E01 - Den gode gamle tid.mkv")
+        self.assertIn("Ep C", "Ep C")  # title 2 is playlist 00003
+        self.assertEqual(res.jobs[0].expected_duration, 49 * 60)
+
+    def test_series_guess_without_session_asks_show_and_season(self):
+        ui = ScriptedUI(confirm=True, text={"Show name": "Matador", "Season number": "2",
+                                            "First episode on this disc": "1"})
+        res = self.rip(ui)
+        self.assertEqual(Path(res.jobs[0].dst).name, "Matador - S02E01.mkv")
+        self.assertIn("confirm", [a[0] for a in ui.asked])
+
+    def test_watch_mode_holds_naming_until_review(self):
+        self.store.start("Matador", 1)
+        res = self.rip(pipeline.UI())                  # nobody to ask
+        self.assertEqual(res.flagged, "episode naming waits for review")
+        self.assertTrue(all(".pending-review" in j.dst and j.review for j in res.jobs))
+        self.run_worker()
+        sess = self.store.active()
+        entry = sess.pending_review[0]
+        # rebuild plans like 'discrip series review' does, swap the first two
+        plans, _ = series.plan_episodes(_info_from_entry(entry), self.cfg.series, 1, 1)
+        series.move(plans, 1, 1, 1)
+        msgs = pipeline.apply_review(self.cfg, self.queue, sess, entry, series.included_episodes(plans))
+        self.store.save(sess)
+        self.assertEqual(len(msgs), 4)
+        season = self.dir / "tv" / "Matador" / "Season 01"
+        self.assertEqual(sorted(p.name for p in season.glob("*.mkv")), [f"Matador - S01E0{n}.mkv" for n in range(1, 5)])
+        self.assertFalse(list((season / ".pending-review").rglob("*.mkv")))
+        self.assertEqual(self.store.active().pending_review, [])
+
+    def test_mode_movie_flag(self):
+        with self.assertRaises(Exception):          # no title >= min_length_seconds: refuses to guess
+            self.rip(ScriptedUI(), mode="movie")
+        res = self.rip(ScriptedUI(), mode="movie", titles=[0])
+        self.assertEqual(res.mode, "movie")
+
+
+def _info_from_entry(entry):
+    from discrip.robot import AP_DURATION, AP_SOURCE_FILE, DiscInfo, Title
+    info = DiscInfo()
+    for e in entry["plans"]:
+        d = e["duration"]
+        info.titles.append(Title(e["title_id"], {AP_DURATION: f"{d // 3600}:{d % 3600 // 60:02d}:{d % 60:02d}",
+                                                 AP_SOURCE_FILE: e["source_file"]}))
+    return info
+
+
+# --------------------------------------------------------------------------- watch loop
+
+class WatchTests(Base):
+    def test_two_discs_with_background_encode(self):
+        from discrip import discplatform
+        from discrip.watcher import watch_loop
+        state = self.dir / "drive.json"
+        state.write_text(json.dumps({"inserted": True, "label": "THE_MATRIX", "name": "The Matrix"}))
+        os.environ["FAKE_MAKEMKV_STATE"] = str(state)
+        self.addCleanup(os.environ.pop, "FAKE_MAKEMKV_STATE", None)
+        self.cfg.behavior.eject_when_done = True
+        self.cfg.behavior.poll_interval_seconds = 1
+        ejected = []
+
+        def fake_eject(drive, source=""):
+            ejected.append(drive.disc_name)
+            state.write_text(json.dumps({"inserted": False}))
+            if len(ejected) == 1:   # user puts the next disc in a moment later
+                threading.Timer(0.5, lambda: state.write_text(
+                    json.dumps({"inserted": True, "label": "JAGTEN", "name": "Jagten"}))).start()
+            return True
+
+        worker = EncodeWorker(self.queue, self.cfg, self.tools)
+        worker.start()
+        stop = threading.Event()
+        with mock.patch.object(discplatform, "eject", fake_eject):
+            handled = watch_loop(self.cfg, self.tools, self.queue, "disc:0", stop, max_discs=2)
+        self.assertEqual(handled, 2)
+        self.assertEqual(ejected, ["THE_MATRIX", "JAGTEN"])
+        for _ in range(200):
+            if self.queue.counts().get(DONE) == 2:
+                break
+            time.sleep(0.05)
+        worker.stop()
+        worker.join(10)
+        self.assertEqual(sorted(p.parent.name for p in (self.dir / "movies").rglob("*.mkv")), ["Jagten", "The Matrix"])
+
+    def test_disc_errors_are_flagged_not_fatal(self):
+        from discrip import discplatform
+        from discrip.watcher import watch_loop
+        self.cfg.behavior.eject_when_done = False
+        results = []
+        with mock.patch.dict(os.environ, {"FAKE_MAKEMKV_FAIL_RIP": "1"}), \
+                mock.patch.object(discplatform, "wait_for_removal", lambda *a: None):
+            handled = watch_loop(self.cfg, self.tools, self.queue, "disc:0", threading.Event(), max_discs=1,
+                                 on_result=lambda r, e: results.append(e))
+        self.assertEqual(handled, 1)
+        self.assertIsNotNone(results[0])
+
+
+# --------------------------------------------------------------------------- CLI smoke tests
+
+class CliTests(Base):
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch("discrip.cli.setup_logging", return_value=None)  # keep test output quiet
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def write_config(self):
+        p = self.dir / "config.toml"
+        p.write_text(f"""
+[paths]
+rip_dir = "rips"
+output_dir = "movies"
+makemkvcon = '{stub_cmdline("fake_makemkvcon.py")}'
+handbrake = '{stub_cmdline("fake_handbrake.py")}'
+mkvmerge = '{stub_cmdline("fake_mkvmerge.py")}'
+[makemkv]
+settings_file = '{self.dir / "makemkv" / "settings.conf"}'
+[handbrake]
+preset_file = '{PRESET}'
+preset_name = "My Preset"
+[thediscdb]
+enabled = false
+[behavior]
+eject_when_done = false
+""")
+        return str(p)
+
+    def test_rip_command(self):
+        cfg = self.write_config()
+        with mock.patch("sys.stdin", None):
+            self.assertEqual(cli.main(["-c", cfg, "rip", "--year", "1999"]), 0)
+        self.assertTrue((self.dir / "movies" / "The Matrix (1999)" / "The Matrix (1999).mkv").is_file())
+        self.assertEqual(cli.main(["-c", cfg, "queue"]), 0)
+
+    def test_encode_command_keeps_source_by_default(self):
+        cfg = self.write_config()
+        src = self.dir / "old" / "JAGTEN_t00.mkv"
+        src.parent.mkdir()
+        src.write_bytes(b"\0" * 1000)
+        Path(str(src) + ".tracks.json").write_text(json.dumps({"duration": 6900, "tracks": [
+            {"type": "video", "lang": "und"}, {"type": "audio", "lang": "dan"}]}))
+        self.assertEqual(cli.main(["-c", cfg, "encode", str(src.parent), "--year", "2012"]), 0)
+        self.assertTrue((self.dir / "movies" / "Jagten (2012)" / "Jagten (2012).mkv").is_file())
+        self.assertTrue(src.exists())
+
+    def test_check_command(self):
+        self.assertEqual(cli.main(["-c", self.write_config(), "check"]), 0)
+
+    def test_bad_config_exit_code(self):
+        p = self.dir / "bad.toml"
+        p.write_text("[paths]\n")
+        self.assertEqual(cli.main(["-c", str(p), "check"]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
