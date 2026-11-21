@@ -410,18 +410,22 @@ class SettingsDialog(QDialog):
         tabs.addTab(page(
             ("Preset file", line("handbrake", "preset_file", browse="file", filt="HandBrake presets (*.json)")),
             ("Blu-ray preset (and default)", self._preset_combo("handbrake", "preset_file", "preset_name", g)),
-            ("Output format", combo("handbrake", "output_ext", "mkv", ["auto", "mkv", "mp4", "m4v", "webm"])),
-            ("Always pass language options", check("handbrake", "force_language_override", False)),
+            ("DVD preset file", line("handbrake", "dvd_preset_file", browse="file",
+                                     filt="HandBrake presets (*.json)")),
+            ("DVD preset", self._preset_combo("handbrake", "dvd_preset_file", "dvd_preset_name", g,
+                                              blank_label="Same as Blu-ray")),
             ("Series preset file", line("handbrake", "series_preset_file", browse="file",
                                         filt="HandBrake presets (*.json)")),
-            ("Series preset (blank = by disc type)", self._preset_combo("handbrake", "series_preset_file", "series_preset_name", g)),
-            ("DVD movie preset file", line("handbrake", "dvd_preset_file", browse="file",
-                                           filt="HandBrake presets (*.json)")),
-            ("DVD movie preset", self._preset_combo("handbrake", "dvd_preset_file", "dvd_preset_name", g)),
+            ("Series preset", self._preset_combo("handbrake", "series_preset_file", "series_preset_name", g,
+                                                 blank_label="Auto (by disc type)")),
+            ("Output format", combo("handbrake", "output_ext", "mkv", ["auto", "mkv", "mp4", "m4v", "webm"])),
+            ("Always pass language options", check("handbrake", "force_language_override", False)),
         ), "HandBrake")
         self.fields[("handbrake", "preset_file")].setPlaceholderText("blank = the presets you made in HandBrake")
         for key in ("series_preset_file", "dvd_preset_file"):
-            self.fields[("handbrake", key)].setPlaceholderText("blank = same file as above")
+            self.fields[("handbrake", key)].setPlaceholderText("blank = same file as the Blu-ray preset")
+        self.fields[("handbrake", "output_ext")].setToolTip("auto = each preset's own container "
+                                                             "(an MP4 preset makes .mp4)")
         tabs.addTab(page(
             ("Audio languages", langs("languages", "audio", ["dan", "eng"])),
             ("Subtitle languages", langs("languages", "subtitles", ["dan", "eng"])),
@@ -458,11 +462,16 @@ class SettingsDialog(QDialog):
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
 
-    def _preset_combo(self, sec, file_key, name_key, g):
-        """Editable dropdown listing the presets inside the chosen preset file."""
+    def _preset_combo(self, sec, file_key, name_key, g, blank_label: str = ""):
+        """Editable dropdown listing the presets inside the chosen preset file. With blank_label, the
+        first entry shows that text (e.g. "Auto (by disc type)") and is saved as blank."""
         box = QComboBox()
         box.setEditable(True)
+        if blank_label:
+            box.setProperty("blank_label", blank_label)
         current = str(g(sec, name_key, ""))
+        if blank_label and current.strip().lower() in ("", "auto"):
+            current = blank_label
         file_edit = self.fields[(sec, file_key)]
 
         main_edit = self.fields[(sec, "preset_file")]
@@ -486,12 +495,14 @@ class SettingsDialog(QDialog):
                 names = [p.get("PresetName", "") for p in _walk(data.get("PresetList", []))]
             except (OSError, ValueError, AttributeError, TypeError):
                 names = []
-            if name_key != "preset_name":
-                names = [""] + names                      # blank = not used
-            box.addItems([n for n in names if n] if name_key == "preset_name" else names)
+            names = [n for n in names if n]
+            if blank_label:
+                names = [blank_label] + names             # saved as blank
+            box.addItems(names)
             box.setCurrentText(text if text in names or not names else names[0])
             where = "your HandBrake presets" if path == handbrake_gui_presets() else str(path)
-            box.setToolTip(f"Presets in {where}" if any(names) else "Choose a preset file first")
+            box.setToolTip(f"Presets in {where}" if [n for n in names if n != blank_label]
+                           else "Choose a preset file first")
             box.blockSignals(False)
 
         file_edit.textChanged.connect(refill)
@@ -512,6 +523,8 @@ class SettingsDialog(QDialog):
                 val = w.value()
             elif isinstance(w, QComboBox):
                 val = w.currentText()
+                if w.property("blank_label") and val.strip() == w.property("blank_label"):
+                    val = ""
             else:
                 val = w.text().strip()
             out.setdefault(sec, {})[key] = val

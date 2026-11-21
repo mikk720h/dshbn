@@ -219,6 +219,28 @@ poll_interval_seconds = 2
         s._save()
         self.assertIn('duplicate_audio = "ask"', self.cfg.source.read_text())
 
+    def test_blank_presets_show_a_label_and_save_blank(self):
+        from discrip.config import load_config
+        from discrip.gui.dialogs import SettingsDialog
+        s = SettingsDialog(self.cfg.source)
+        series_box = s.fields[("handbrake", "series_preset_name")]
+        dvd_box = s.fields[("handbrake", "dvd_preset_name")]
+        self.assertEqual(series_box.currentText(), "Auto (by disc type)")
+        self.assertEqual(dvd_box.currentText(), "Same as Blu-ray")
+        self.assertEqual([series_box.itemText(i) for i in range(series_box.count())][:2],
+                         ["Auto (by disc type)", "My Preset"])
+        self.assertEqual(s.changes()["handbrake"]["series_preset_name"], "")
+        dvd_box.setCurrentText("Bad Preset")
+        s._save()
+        hb = load_config(self.cfg.source)[0].handbrake
+        self.assertEqual((hb.dvd_preset_name, hb.series_preset_name), ("Bad Preset", ""))
+        self.assertEqual(hb.series_preset("dvd")[1], "Bad Preset")              # series follow the disc type
+        s = SettingsDialog(self.cfg.source)                                        # reopened: choice kept
+        self.assertEqual(s.fields[("handbrake", "dvd_preset_name")].currentText(), "Bad Preset")
+        s.fields[("handbrake", "dvd_preset_name")].setCurrentText("Same as Blu-ray")
+        s._save()
+        self.assertEqual(load_config(self.cfg.source)[0].handbrake.dvd_preset_name, "")
+
     def test_close_while_busy_asks(self):
         self.win.worker.current = object()   # pretend an encode is running
         with mock.patch("PySide6.QtWidgets.QMessageBox.exec") as ex, \
