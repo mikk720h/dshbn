@@ -38,8 +38,9 @@ SERIES_DISC = {"name": "Matador", "volume": "MATADOR_D1", "titles": [
 
 
 class ScriptedUI(pipeline.UI):
-    def __init__(self, titles=None, confirm=None, text=None, review=True, edit=None):
+    def __init__(self, titles=None, confirm=None, text=None, review=True, edit=None, keep_session=True):
         self._titles, self._confirm, self._text, self._review, self._edit = titles, confirm, text or {}, review, edit
+        self._keep_session = keep_session
         self.asked = []
 
     def ask_titles(self, candidates, why):
@@ -48,6 +49,8 @@ class ScriptedUI(pipeline.UI):
 
     def confirm(self, question, default=True):
         self.asked.append(("confirm", question))
+        if question.startswith("Continue the series session"):
+            return self._keep_session
         return self._confirm
 
     def ask_text(self, question, default=""):
@@ -108,6 +111,29 @@ class QueueTests(Base):
         q2.update(q2.get(a.id), status=DONE)
         self.assertEqual(q2.clear_done(), 1)
         self.assertEqual([j.id for j in EncodeQueue(self.cfg.state_dir / "queue.json").jobs], [b.id])
+
+    def test_clear_failed_remove_and_rename(self):
+        a = self.queue.add(Job(src="a.mkv", dst=str(self.dir / "m" / "Alien (1979)" / "Alien (1979).mkv"),
+                               preset_file="p", preset_name="n", label="Alien (1979)"))
+        b = self.queue.add(Job(src="b.mkv", dst=str(self.dir / "b.mkv"), preset_file="p", preset_name="n"))
+        c = self.queue.add(Job(src="c.mkv", dst=str(self.dir / "c.mkv"), preset_file="p", preset_name="n"))
+        self.queue.update(b, status=FAILED, error="raw file is gone")
+        self.queue.update(c, status=RUNNING)
+        self.assertEqual(self.queue.clear_failed(), 1)
+        self.assertEqual([j.id for j in EncodeQueue(self.queue.path).jobs], [a.id, c.id])
+        self.assertFalse(self.queue.remove(c))                 # never a running job
+        # rename a finished movie: file and its folder move
+        Path(a.dst).parent.mkdir(parents=True)
+        Path(a.dst).write_bytes(b"x")
+        self.queue.update(a, status=DONE)
+        from discrip.jobqueue import rename_job
+        rename_job(self.queue, a, "Aliens: Director's Cut (1986)")
+        new = self.dir / "m" / "Aliens - Director's Cut (1986)" / "Aliens - Director's Cut (1986).mkv"
+        self.assertTrue(new.is_file())
+        self.assertEqual((Path(a.dst), a.label), (new, "Aliens - Director's Cut (1986)"))
+        self.assertFalse((self.dir / "m" / "Alien (1979)").exists())
+        self.assertTrue(self.queue.remove(a))
+        self.assertTrue(new.is_file())                         # removing from the list keeps the file
 
     def test_broken_queue_file_is_moved_aside(self):
         p = self.cfg.state_dir / "queue.json"
@@ -249,6 +275,46 @@ class SeriesPipelineTests(Base):
 
         self.run_worker()
         self.assertEqual(len(list((self.dir / "tv" / "Matador" / "Season 01").glob("*.mkv"))), 8)
+
+    def test_active_session_is_confirmed_and_can_be_replaced(self):
+        self.store.start("Southpark17", 17)
+        ui = ScriptedUI(keep_session=False, text={"Show name": "South Park", "Season number": "17",
+                                                  "First episode on this disc": "1"})
+        res = self.rip(ui)
+        self.assertTrue(any(q.startswith("Continue the series session 'Southpark17' season 17")
+                            for kind, q in ui.asked if kind == "confirm"))
+        self.assertEqual(self.store.active().show, "South Park")
+        self.assertEqual(Path(res.jobs[0].dst).parent, self.dir / "tv" / "South Park" / "Season 17")
+
+    def test_rename_session_moves_queued_and_encoded_episodes(self):
+        self.store.start("Southpark17", 17)
+        res = self.rip(ScriptedUI())
+        self.run_worker()                                   # all four encoded
+        done = Path(res.jobs[0].dst)
+        self.assertTrue(done.is_file())
+        for f in done.parent.glob("*.json"):            # the fake encoder's side files
+            f.unlink()
+        extra = self.queue.add(Job(src=str(self.dir / "gone.mkv"), dst=str(done.with_name("Southpark17 - S17E09.mkv")),
+                                   preset_file="p", preset_name="n", label="Southpark17 S17E09"))
+        self.queue.update(extra, status=FAILED)
+        sess = self.store.active()
+        msgs = pipeline.rename_session(self.cfg, self.queue, self.store, sess, "South Park", 17)
+        self.assertTrue(msgs[0].startswith("Session is now 'South Park'"))
+        self.assertEqual(self.store.active().show, "South Park")
+        self.assertEqual(self.store.active().next_episode, 5)          # progress is kept
+        self.assertFalse((self.store.dir / "Southpark17-S17.json").exists())
+        new_dir = self.dir / "tv" / "South Park" / "Season 17"
+        self.assertEqual(sorted(p.name for p in new_dir.glob("*.mkv")),
+                         [f"South Park - S17E0{n}.mkv" for n in range(1, 5)])
+        self.assertFalse((self.dir / "tv" / "Southpark17").exists())  # old empty folders removed
+        self.assertTrue((self.dir / "tv").is_dir())                    # ...but never the TV folder itself
+        self.assertEqual(Path(self.queue.get(extra.id).dst), new_dir / "South Park - S17E09.mkv")
+        self.assertEqual(self.queue.get(extra.id).label, "South Park S17E09")
+        # a new season number renames S17E.. too
+        pipeline.rename_session(self.cfg, self.queue, self.store, self.store.active(), "South Park", 18)
+        self.assertTrue((self.dir / "tv" / "South Park" / "Season 18" / "South Park - S18E01.mkv").is_file())
+        with self.assertRaises(ValueError):
+            pipeline.rename_session(self.cfg, self.queue, self.store, self.store.active(), "  ", 18)
 
     def test_review_edits_are_used(self):
         self.store.start("Matador", 1)

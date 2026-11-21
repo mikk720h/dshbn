@@ -64,6 +64,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("queue", help="show the encode queue")
     s.add_argument("--retry", action="store_true", help="re-queue failed jobs")
     s.add_argument("--clear", action="store_true", help="remove finished jobs from the list")
+    s.add_argument("--clear-failed", action="store_true",
+                   help="remove failed jobs from the list (their raw files are kept)")
     s.add_argument("--run", action="store_true", help="encode everything pending now")
 
     s = sub.add_parser("series", help="TV series season sessions (episode numbering across discs)")
@@ -75,6 +77,9 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("--year", type=int, help="first-air year (helps the TMDB lookup)")
     ssub.add_parser("status", help="show the active session")
     ssub.add_parser("end", help="end the active session")
+    rn = ssub.add_parser("rename", help="change the show name (and/or season) of the active session")
+    rn.add_argument("show", help="new show name")
+    rn.add_argument("--season", type=int, help="new season number (default: keep)")
     ssub.add_parser("review", help="name the episodes of discs ripped unattended")
 
     sub.add_parser("gui", help="start the desktop GUI")
@@ -392,6 +397,8 @@ def cmd_queue(cfg, args) -> int:
         log.info("Re-queued %d failed job(s).", queue.retry_failed())
     if args.clear:
         log.info("Removed %d finished job(s).", queue.clear_done())
+    if args.clear_failed:
+        log.info("Removed %d failed job(s).", queue.clear_failed())
     if not queue.jobs:
         log.info("The encode queue is empty.")
     for j in queue.jobs:
@@ -440,6 +447,21 @@ def cmd_series(cfg, args) -> int:
         return 0
     if args.series_cmd == "review":
         return _series_review(cfg, store)
+    if args.series_cmd == "rename":
+        from discrip import pipeline
+        sess = store.active()
+        if not sess:
+            log.error("No active series session to rename.")
+            return 1
+        try:
+            msgs = pipeline.rename_session(cfg, _queue(cfg), store, sess, args.show,
+                                           sess.season if args.season is None else args.season)
+        except ValueError as exc:
+            log.error("%s", exc)
+            return 1
+        for m in msgs or ["Nothing to change."]:
+            log.info("%s", m)
+        return 0
     return 2
 
 

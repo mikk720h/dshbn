@@ -136,12 +136,78 @@ class EncodeQueue:
             self._changed.notify_all()
             return len(failed)
 
+    def clear_failed(self) -> int:
+        """Forget failed jobs. Their raw files (if any are left) stay on disk."""
+        with self._lock:
+            before = len(self.jobs)
+            self.jobs = [j for j in self.jobs if j.status != FAILED]
+            self.save()
+            return before - len(self.jobs)
+
+    def remove(self, job: Job) -> bool:
+        with self._lock:
+            if job.status == RUNNING or job not in self.jobs:
+                return False
+            self.jobs.remove(job)
+            self.save()
+            self._changed.notify_all()
+            return True
+
     def clear_done(self) -> int:
         with self._lock:
             before = len(self.jobs)
             self.jobs = [j for j in self.jobs if j.status != DONE]
             self.save()
             return before - len(self.jobs)
+
+
+def move_output(queue: EncodeQueue, job: Job, new_dst: Path, label: str | None = None,
+                cleanup_levels: int = 1) -> str:
+    """Point a job at a new output file; an already encoded file is moved there. Returns a message.
+    Afterwards up to `cleanup_levels` now-empty folders above the old file are removed (never more)."""
+    new_dst = Path(new_dst)
+    if job.status == RUNNING:
+        return f"{job.label}: still encoding, rename it when it's done"
+    old = Path(job.dst)
+    if new_dst == old:
+        if label is not None and label != job.label:
+            queue.update(job, label=label)
+        return f"{job.label}: unchanged"
+    if job.status == DONE and old.is_file():
+        if new_dst.exists():
+            return f"{job.label}: {new_dst} already exists, not moved"
+        new_dst.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(old, new_dst)
+        _remove_empty_dirs(old.parent, cleanup_levels)
+    queue.update(job, dst=str(new_dst), **({"label": label} if label is not None else {}))
+    return f"{label or job.label}: {new_dst}"
+
+
+def rename_job(queue: EncodeQueue, job: Job, new_name: str) -> str:
+    """New file name (without extension) for one job. A movie's own folder ("Alien (1979)/") is renamed too."""
+    from discrip.naming import safe_name
+    new_name = safe_name(new_name.strip())
+    if not new_name:
+        raise ValueError("The name can't be empty")
+    old = Path(job.dst)
+    folder = old.parent
+    own_folder = job.kind == "movie" and folder.name == old.stem
+    if own_folder:
+        folder = folder.parent / new_name
+    return move_output(queue, job, folder / f"{new_name}{old.suffix}", label=new_name,
+                       cleanup_levels=1 if own_folder else 0)
+
+
+def _remove_empty_dirs(path: Path, levels: int) -> None:
+    for _ in range(levels):
+        try:
+            if path.is_dir() and not any(path.iterdir()):
+                path.rmdir()
+                path = path.parent
+                continue
+        except OSError:
+            pass
+        return
 
 
 # --------------------------------------------------------------------------- running jobs

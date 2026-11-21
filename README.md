@@ -108,8 +108,8 @@ For episode titles that TheDiscDB doesn't have, get a free API key at
 | `discrip rip [--name "Jagten (2012)"] [--title 3] [--mode movie\|series] [--no-encode]` | One disc |
 | `discrip watch` | Unattended: rip, eject, and encode in the background; Ctrl+C stops (encodes resume next time) |
 | `discrip encode <file or folder> [--name ...] [--delete]` | Encode existing MKVs (sources are kept unless `--delete`) |
-| `discrip queue [--retry] [--clear] [--run]` | Show/retry the encode queue |
-| `discrip series start "Show" --season 1 [--episode 5]` / `status` / `end` / `review` | TV seasons across discs |
+| `discrip queue [--retry] [--clear] [--clear-failed] [--run]` | Show/retry the encode queue |
+| `discrip series start "Show" --season 1 [--episode 5]` / `status` / `rename "New name" [--season N]` / `end` / `review` | TV seasons across discs |
 | `discrip gui` | Desktop GUI |
 
 Results: `D:/Movies/Alien (1979)/Alien (1979).mkv`, `D:/TV/Matador/Season 01/Matador - S01E03 - Title.mkv`.
@@ -119,10 +119,13 @@ tracks). If verification fails, the encode is kept as `*.CHECK-ME.mkv` and the r
 ### Desktop GUI
 `discrip-gui` (or `discrip gui`) does everything the commands do:
 * **Main window:** drive status, a *Detect / Movie / Series* switch, **Rip disc** and **Watch**, rip and encode
-  progress with ETA, and the encode queue (retry failed, clear finished).
+  progress with ETA, and the encode queue: retry failed, clear failed, clear finished, and **Rename…** /
+  **Remove** for the selected entry (also on right-click). Renaming a finished movie renames its file and
+  folder. Removing an entry never deletes files.
 * When DiscRip can't decide, it opens the **title picker** (the same table as the CLI) or the **episode review**
   (drag to reorder, tick/untick, edit numbers and titles).
-* **Series** tab: start or end a season session, see the discs done, and review unattended discs.
+* **Series** tab: start, **rename** or end a season session, see the discs done, and review unattended discs.
+  Renaming changes the show name and/or season and moves the episodes that are queued or already encoded.
 * **File → Settings** edits `config.toml`. Your comments in the file are kept, and nothing is saved if a value
   is invalid.
 * **Log** tab, tray icon, and notifications ("Rip done — insert next disc", "Encode finished").
@@ -156,6 +159,10 @@ discrip rip        # disc 1 -> S01E01-E04, you review the list first
 discrip rip        # disc 2 continues at E05
 discrip series end
 ```
+A session stays active until you end it, also after closing DiscRip. When you rip with a session active,
+DiscRip asks *"Continue the series session 'Matador' season 1?"*. Answer **No** to end it and type a new show
+name. (In `watch` mode nobody is asked, so the session continues.) Typed the wrong name? Use
+`discrip series rename "Right Name"` or **Rename…** in the Series tab.
 Before ripping you always get a review list where you can untick titles, reorder them, renumber them and type
 titles. Play-all titles, duplicates and extras are detected and skipped (`rip_extras = true` puts extras in
 `Season 01/Extras/`). In `watch` mode, a disc without a TheDiscDB match is ripped completely, but its final

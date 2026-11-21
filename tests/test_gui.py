@@ -111,15 +111,50 @@ poll_interval_seconds = 2
             dlg_self._accept()
             return QDialog.Accepted
 
-        with mock.patch("discrip.gui.dialogs.EpisodeReviewDialog.exec", auto_review):
+        from PySide6.QtWidgets import QMessageBox
+        with mock.patch("discrip.gui.dialogs.EpisodeReviewDialog.exec", auto_review), \
+                mock.patch("discrip.gui.mainwindow.QMessageBox.question", return_value=QMessageBox.Yes) as q:
             self.win.mode_group.button(2).setChecked(True)
             self.win.start_rip()
             self.wait(lambda: self.win.rip_thread is None)
+        self.assertIn("Continue the series session 'Matador'", q.call_args[0][2])
         self.assertGreaterEqual(seen["rows"], 4)
         self.wait(lambda: sum(j.status == "done" for j in self.win.queue.jobs) == 3)
         season = self.dir / "tv" / "Matador" / "Season 01"
         self.assertEqual(sorted(x.name for x in season.glob("*.mkv")), [f"Matador - S01E0{n}.mkv" for n in (1, 2, 3)])
         self.assertIn("episode <b>4</b>", self.win.session_label.text())
+
+        # Rename the session: the encoded episodes move along
+        from discrip.gui.dialogs import StartSessionDialog
+
+        def rename_exec(dlg):
+            self.assertFalse(dlg.episode.isVisible())
+            dlg.show_edit.setText("Matador (1978)")
+            return QDialog.Accepted
+        with mock.patch.object(StartSessionDialog, "exec", rename_exec):
+            self.win.rename_session()
+        self.assertIn("Matador (1978)", self.win.session_label.text())
+        new = self.dir / "tv" / "Matador (1978)" / "Season 01"
+        self.assertEqual(sorted(x.name for x in new.glob("*.mkv")),
+                         [f"Matador (1978) - S01E0{n}.mkv" for n in (1, 2, 3)])
+
+    def test_queue_buttons(self):
+        from discrip.jobqueue import FAILED, Job
+        q = self.win.queue
+        a = q.add(Job(src="a.mkv", dst=str(self.dir / "a.mkv"), preset_file="p", preset_name="n", label="A"))
+        b = q.add(Job(src="b.mkv", dst=str(self.dir / "b.mkv"), preset_file="p", preset_name="n", label="B"))
+        q.update(a, status=FAILED, error="raw file is gone")
+        q.update(b, status=FAILED, error="raw file is gone")
+        self.win.refresh_queue()
+        self.assertTrue(self.win.clear_failed_btn.isEnabled())
+        self.win.queue_table.selectRow(1)
+        self.assertIs(self.win.selected_job(), b)
+        with mock.patch("discrip.gui.mainwindow.QInputDialog.getText", return_value=("Bee", True)):
+            self.win.rename_job()
+        self.assertEqual((Path(b.dst).name, b.label), ("Bee.mkv", "Bee"))
+        self.win.clear_failed()
+        self.assertEqual(q.jobs, [])
+        self.assertFalse(self.win.clear_failed_btn.isEnabled())
 
     def test_title_picker_and_settings_dialogs(self):
         from discrip.gui.dialogs import SettingsDialog, TitlePickerDialog

@@ -222,14 +222,16 @@ class EpisodeReviewDialog(QDialog):
 # --------------------------------------------------------------------------- series session
 
 class StartSessionDialog(QDialog):
-    def __init__(self, parent=None, show: str = ""):
+    """Start a session, or (rename=True) give the active one a new show name / season."""
+
+    def __init__(self, parent=None, show: str = "", season: int = 1, rename: bool = False):
         super().__init__(parent)
-        self.setWindowTitle("Start series session")
+        self.setWindowTitle("Rename series session" if rename else "Start series session")
         form = QFormLayout(self)
         self.show_edit = QLineEdit(show)
         self.season = QSpinBox()
         self.season.setRange(0, 999)
-        self.season.setValue(1)
+        self.season.setValue(season)
         self.episode = QSpinBox()
         self.episode.setRange(0, 9999)
         self.episode.setSpecialValueText("continue")
@@ -240,6 +242,10 @@ class StartSessionDialog(QDialog):
         form.addRow("Season", self.season)
         form.addRow("Next disc starts at episode", self.episode)
         form.addRow("First aired (helps TMDB)", self.year)
+        if rename:
+            form.setRowVisible(self.episode, False)
+            form.setRowVisible(self.year, False)
+            form.addRow(QLabel("Queued and finished episodes are renamed and moved too."))
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)

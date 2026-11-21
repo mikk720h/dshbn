@@ -126,6 +126,22 @@ class SessionStore:
         (self.dir / "active.json").unlink(missing_ok=True)
         return s
 
+    def rename(self, session: Session, show: str, season: int) -> Session:
+        """Give a session a new show name and/or season (moves its file, keeps it active)."""
+        was_active = (a := self.active()) is not None and a.file_name == session.file_name
+        old_file = self.dir / session.file_name
+        new_file = self.dir / Session(show, season).file_name
+        if new_file != old_file and new_file.exists():
+            raise ValueError(f"A session for {show} season {season} already exists; end this one and start "
+                             f"that one instead")
+        session.show, session.season = show, season
+        self.save(session)
+        if old_file != new_file:
+            old_file.unlink(missing_ok=True)
+        if was_active:
+            self._write(self.dir / "active.json", {"file": session.file_name})
+        return session
+
     def all(self) -> list[Session]:
         return [s for p in sorted(self.dir.glob("*-S*.json")) if (s := self.load(p.name))]
 

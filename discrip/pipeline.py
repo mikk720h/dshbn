@@ -6,6 +6,7 @@ terminal implementation, `watch` passes NonInteractiveUI, the GUI passes dialogs
 
 from __future__ import annotations
 
+import re
 import time
 from collections import Counter
 from dataclasses import dataclass, field
@@ -13,7 +14,7 @@ from pathlib import Path
 
 from discrip import identify, makemkv, series, tracks
 from discrip.config import Config
-from discrip.jobqueue import HELD, EncodeQueue, Job
+from discrip.jobqueue import HELD, EncodeQueue, Job, move_output
 from discrip.logsetup import log
 from discrip.naming import clean_label, edition_label, long_path, movie_name, plan_movie_outputs, safe_name
 from discrip.thediscdb import TheDiscDB
@@ -168,7 +169,12 @@ def _disc_key(sc) -> str:
 def _series_session(cfg, ui, sc, store, session):
     """Active session, or one started from TheDiscDB / by asking. Returns (session, provisional)."""
     if session:
-        return session, False
+        keep = ui.confirm(f"Continue the series session '{session.show}' season {session.season} "
+                          f"(next episode {session.next_episode})? No = start a new session")
+        if keep is not False:          # yes, or nobody to ask (watch mode)
+            return session, False
+        store.end()
+        log.info("Ended the session '%s' season %d; starting a new one.", session.show, session.season)
     db = sc.db
     if db and db.media_type.lower() == "series":
         seasons = Counter(t.season for t in db.titles if t.item_type.lower() == "episode" and t.season)
@@ -342,4 +348,49 @@ def apply_review(cfg: Config, queue: EncodeQueue, session: series.Session, entry
     return messages
 
 
-__all__ = ["UI", "NonInteractiveUI", "RipOptions", "RipResult", "rip_disc", "apply_review", "HELD"]
+# --------------------------------------------------------------------------- rename a session
+
+def _renamed(text: str, old_show: str, old_season: int, new_show: str, new_season: int) -> str:
+    if text.startswith(old_show):
+        text = new_show + text[len(old_show):]
+    return re.sub(rf"\bS{old_season:02d}E", f"S{new_season:02d}E", text, count=1)
+
+
+def rename_session(cfg: Config, queue: EncodeQueue | None, store: series.SessionStore, session: series.Session,
+                   show: str, season: int) -> list[str]:
+    """New show name and/or season for a session, and for its queued/encoded episodes."""
+    old_show, old_season = session.show, session.season
+    show = show.strip()
+    if not show:
+        raise ValueError("The show name can't be empty")
+    if (show, season) == (old_show, old_season):
+        return []
+    store.rename(session, show, season)
+    messages = [f"Session is now '{show}' season {season}"]
+    root = Path(cfg.paths.series_dir) / safe_name(old_show)
+    old_season_dir = f"Season {old_season:02d}"
+    for job in list(queue.jobs if queue else []):
+        try:
+            rel = Path(job.dst).relative_to(root)
+        except ValueError:
+            continue
+        parts = list(rel.parts)
+        if len(parts) < 2 or parts[0] != old_season_dir:
+            continue
+        parts[0] = f"Season {season:02d}"
+        parts[-1] = _renamed(parts[-1], safe_name(old_show), old_season, safe_name(show), season)
+        new_dst = Path(cfg.paths.series_dir) / safe_name(show) / Path(*parts)
+        label = _renamed(job.label, old_show, old_season, show, season)
+        # .pending-review/<disc>/ sits two levels deeper than Season NN/
+        depth = len(parts) - 1
+        messages.append(move_output(queue, job, new_dst, label, cleanup_levels=depth + 1))
+    for entry in session.pending_review:
+        for e in entry.get("plans", []):
+            if e.get("season") == old_season:
+                e["season"] = season
+    store.save(session)
+    return messages
+
+
+__all__ = ["UI", "NonInteractiveUI", "RipOptions", "RipResult", "rip_disc", "apply_review", "rename_session",
+           "HELD"]

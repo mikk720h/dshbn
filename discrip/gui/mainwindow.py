@@ -175,9 +175,16 @@ class MainWindow(QMainWindow):
         ql.addWidget(self.queue_table)
         qb = QHBoxLayout()
         self.retry_btn = QPushButton("Retry failed")
+        self.clear_failed_btn = QPushButton("Clear failed")
+        self.clear_failed_btn.setToolTip("Remove failed encodes from the list (raw files that are left stay on disk)")
         self.clear_btn = QPushButton("Clear finished")
-        qb.addWidget(self.retry_btn)
-        qb.addWidget(self.clear_btn)
+        self.rename_job_btn = QPushButton("Rename…")
+        self.rename_job_btn.setToolTip("Change the file name of the selected encode")
+        self.remove_job_btn = QPushButton("Remove")
+        self.remove_job_btn.setToolTip("Remove the selected encode from the list (no files are deleted)")
+        for b in (self.retry_btn, self.clear_failed_btn, self.clear_btn, self.rename_job_btn, self.remove_job_btn):
+            qb.addWidget(b)
+        self.queue_table.setContextMenuPolicy(Qt.CustomContextMenu)
         qb.addStretch()
         ql.addLayout(qb)
         self.tabs.addTab(qw, "Encode queue")
@@ -191,8 +198,10 @@ class MainWindow(QMainWindow):
         sb = QHBoxLayout()
         self.start_session_btn = QPushButton("Start session…")
         self.end_session_btn = QPushButton("End session")
+        self.rename_session_btn = QPushButton("Rename…")
+        self.rename_session_btn.setToolTip("Change the show name or season of this session")
         self.review_btn = QPushButton("Review unattended discs…")
-        for b in (self.start_session_btn, self.end_session_btn, self.review_btn):
+        for b in (self.start_session_btn, self.rename_session_btn, self.end_session_btn, self.review_btn):
             sb.addWidget(b)
         sb.addStretch()
         sl.addLayout(sb)
@@ -243,6 +252,12 @@ class MainWindow(QMainWindow):
         self.cancel_btn.clicked.connect(self.cancel)
         self.retry_btn.clicked.connect(lambda: (self.queue.retry_failed(), self.refresh_queue()))
         self.clear_btn.clicked.connect(lambda: (self.queue.clear_done(), self.refresh_queue()))
+        self.clear_failed_btn.clicked.connect(self.clear_failed)
+        self.rename_job_btn.clicked.connect(lambda: self.rename_job())
+        self.remove_job_btn.clicked.connect(lambda: self.remove_job())
+        self.queue_table.customContextMenuRequested.connect(self.queue_menu)
+        self.queue_table.itemSelectionChanged.connect(self._update_queue_buttons)
+        self.rename_session_btn.clicked.connect(self.rename_session)
         self.start_session_btn.clicked.connect(self.start_session)
         self.end_session_btn.clicked.connect(self.end_session)
         self.review_btn.clicked.connect(self.review_pending)
@@ -501,6 +516,65 @@ class MainWindow(QMainWindow):
         self.enc_bar.setFormat(f"{fraction * 100:.1f}%")
         self.enc_label.setText(f"Encoding {label}  —  ETA {fmt_duration(eta)}" + (f"  ({status})" if status else ""))
 
+    def selected_job(self):
+        rows = {i.row() for i in self.queue_table.selectedIndexes()}
+        if len(rows) != 1:
+            return None
+        item = self.queue_table.item(rows.pop(), 0)
+        return self.queue.get(item.data(Qt.UserRole)) if item else None
+
+    def _update_queue_buttons(self):
+        job = self.selected_job()
+        ok = job is not None and job.status != RUNNING
+        self.rename_job_btn.setEnabled(ok)
+        self.remove_job_btn.setEnabled(ok)
+        self.clear_failed_btn.setEnabled(any(j.status == FAILED for j in self.queue.jobs))
+        self.retry_btn.setEnabled(any(j.status == FAILED for j in self.queue.jobs))
+
+    def queue_menu(self, pos):
+        job = self.selected_job()
+        if job is None:
+            return
+        menu = QMenu(self)
+        ren = menu.addAction("Rename…")
+        rem = menu.addAction("Remove from list")
+        retry = menu.addAction("Retry") if job.status == FAILED else None
+        for a in (ren, rem):
+            a.setEnabled(job.status != RUNNING)
+        chosen = menu.exec(self.queue_table.viewport().mapToGlobal(pos))
+        if chosen is ren:
+            self.rename_job(job)
+        elif chosen is rem:
+            self.remove_job(job)
+        elif retry is not None and chosen is retry:
+            self.queue.update(job, status=PENDING, error="")
+            self.refresh_queue()
+
+    def rename_job(self, job=None):
+        from discrip.jobqueue import rename_job
+        job = job or self.selected_job()
+        if job is None or job.status == RUNNING:
+            return
+        text, ok = QInputDialog.getText(self, "Rename", "New name (without .mkv):", text=Path(job.dst).stem)
+        if not ok or not text.strip():
+            return
+        try:
+            log.info("%s", rename_job(self.queue, job, text))
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "Not renamed", str(exc))
+        self.refresh_queue()
+
+    def remove_job(self, job=None):
+        job = job or self.selected_job()
+        if job is not None and self.queue.remove(job):
+            log.info("Removed %s from the queue (files are left as they are).", job.label)
+        self.refresh_queue()
+
+    def clear_failed(self):
+        n = self.queue.clear_failed()
+        log.info("Removed %d failed encode(s) from the list.", n)
+        self.refresh_queue()
+
     def refresh_queue(self):
         jobs = list(self.queue.jobs)
         self.queue_table.setRowCount(len(jobs))
@@ -510,7 +584,9 @@ class MainWindow(QMainWindow):
                 it = QTableWidgetItem(v)
                 if c == 0:
                     it.setForeground(QColor(STATUS_COLORS.get(j.status, "#000")))
+                    it.setData(Qt.UserRole, j.id)
                 self.queue_table.setItem(r, c, it)
+        self._update_queue_buttons()
         if not any(j.status == RUNNING for j in jobs):
             pending = sum(j.status == PENDING for j in jobs)
             self.enc_label.setText(f"Encoding: idle" + (f" ({pending} waiting)" if pending else ""))
@@ -528,6 +604,7 @@ class MainWindow(QMainWindow):
             self.session_label.setText("<b>No series session.</b><br>Start one before ripping a season, so episode "
                                        "numbers continue from disc to disc.")
             self.end_session_btn.setEnabled(False)
+            self.rename_session_btn.setEnabled(False)
             self.review_btn.setEnabled(False)
             return
         rows = "".join(f"<tr><td>{d.get('when', '')}</td><td>{d.get('label', k)}</td><td>"
@@ -539,6 +616,7 @@ class MainWindow(QMainWindow):
             f"{pending}<table cellspacing=6><tr><th align=left>When</th><th align=left>Disc</th>"
             f"<th align=left>Episodes</th></tr>{rows}</table>")
         self.end_session_btn.setEnabled(True)
+        self.rename_session_btn.setEnabled(True)
         self.review_btn.setEnabled(bool(s.pending_review))
 
     def start_session(self):
@@ -554,6 +632,23 @@ class MainWindow(QMainWindow):
             self._store().save(s)
         self.mode_group.button(2).setChecked(True)
         self.refresh_session()
+
+    def rename_session(self):
+        store = self._store()
+        s = store.active()
+        if not s:
+            return
+        d = StartSessionDialog(self, show=s.show, season=s.season, rename=True)
+        if d.exec() != QDialog.Accepted:
+            return
+        show, season, _, _ = d.values()
+        try:
+            for m in pipeline.rename_session(self.cfg, self.queue, store, s, show, season):
+                log.info("%s", m)
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "Not renamed", str(exc))
+        self.refresh_session()
+        self.refresh_queue()
 
     def end_session(self):
         self._store().end()
