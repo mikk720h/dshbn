@@ -351,23 +351,35 @@ def episode_path(cfg: Config, show: str, plan: EpisodePlan, ext: str) -> Path:
 TMDB_API = "https://api.themoviedb.org/3"
 
 
+def is_tmdb_token(key: str) -> bool:
+    """TMDB's "API Read Access Token" (a long eyJ... token) rather than the 32-character "API Key"."""
+    return key.count(".") == 2 and len(key) > 60
+
+
 def tmdb_fill_titles(session: Session, api_key: str, fetch: Callable | None = None) -> bool:
     """Look the show up once per session and cache this season's episode titles in it."""
     if not api_key or session.episode_titles:
         return bool(session.episode_titles)
     fetch = fetch or _urllib_fetch
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    api_key = api_key.strip()
+    if is_tmdb_token(api_key):          # the long "API Read Access Token": sent as a header
+        headers["Authorization"] = f"Bearer {api_key}"
+        key_param = {}
+    else:                               # the short "API Key": sent in the address
+        key_param = {"api_key": api_key}
     try:
         if session.tmdb_id is None:
-            q = urllib.parse.urlencode({"api_key": api_key, "query": session.show,
+            q = urllib.parse.urlencode({**key_param, "query": session.show,
                                         **({"first_air_date_year": session.year} if session.year else {})})
             results = json.loads(fetch(f"{TMDB_API}/search/tv?{q}", None, headers, 10)).get("results") or []
             if not results:
                 log.info("TMDB: no show called %r", session.show)
                 return False
             session.tmdb_id = int(results[0]["id"])
-        q = urllib.parse.urlencode({"api_key": api_key})
-        season = json.loads(fetch(f"{TMDB_API}/tv/{session.tmdb_id}/season/{session.season}?{q}", None, headers, 10))
+        q = urllib.parse.urlencode(key_param)
+        url = f"{TMDB_API}/tv/{session.tmdb_id}/season/{session.season}" + (f"?{q}" if q else "")
+        season = json.loads(fetch(url, None, headers, 10))
     except Exception as exc:  # noqa: BLE001 - optional feature, never fatal
         log.warning("TMDB lookup failed: %s", exc)
         return False

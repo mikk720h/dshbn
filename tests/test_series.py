@@ -165,6 +165,25 @@ class TMDBTests(unittest.TestCase):
         self.assertEqual([(p.title.id, p.episode_title) for p in series.included_episodes(plans)][:2],
                          [(2, "Title 1"), (0, "Title 2")])
 
+    def test_api_key_or_read_access_token(self):
+        seen = []
+
+        def fetch(url, data, headers, timeout):
+            seen.append((url, headers.get("Authorization")))
+            if "/search/tv" in url:
+                return json.dumps({"results": [{"id": 7}]}).encode()
+            return json.dumps({"episodes": [{"episode_number": 1, "name": "One"}]}).encode()
+
+        token = "eyJhbGciOiJIUzI1NiJ9." + "a" * 80 + ".signature_part_xyz"         # made up, shaped like TMDB's
+        self.assertTrue(series.is_tmdb_token(token))
+        self.assertFalse(series.is_tmdb_token("0123456789abcdef0123456789abcdef"))
+        self.assertTrue(tmdb_fill_titles(Session("Show", 1), f" {token} ", fetch))
+        self.assertTrue(all(auth == f"Bearer {token}" and "api_key" not in url and token not in url
+                            for url, auth in seen), seen)                          # never in the address
+        seen.clear()
+        self.assertTrue(tmdb_fill_titles(Session("Show", 1), "0123456789abcdef0123456789abcdef", fetch))
+        self.assertTrue(all(auth is None and "api_key=0123456789abcdef" in url for url, auth in seen), seen)
+
     def test_failure_is_not_fatal(self):
         def fetch(*a):
             raise OSError("down")
