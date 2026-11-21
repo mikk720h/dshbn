@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from discrip import proc
@@ -38,6 +38,7 @@ class Track:
 class Probe:
     tracks: list[Track]
     duration: float | None    # seconds
+    warnings: list[str] = field(default_factory=list)
 
 
 class VerifyError(Exception):
@@ -129,6 +130,13 @@ def verify_file(path: Path, langs: LanguagesConfig, mkvmerge: Tool | None, ffpro
                 stage: str, expected_duration: int | None = None, tolerance: float = 5.0) -> list[str] | None:
     """Probe + check + log. Raises VerifyError on real problems; returns the warnings,
     or None if the file couldn't be probed (no mkvmerge/ffprobe)."""
+    p = verify_probe(path, langs, mkvmerge, ffprobe, stage, expected_duration, tolerance)
+    return None if p is None else p.warnings
+
+
+def verify_probe(path: Path, langs: LanguagesConfig, mkvmerge: Tool | None, ffprobe: Tool | None,
+                 stage: str, expected_duration: int | None = None, tolerance: float = 5.0) -> Probe | None:
+    """Like verify_file, but returns the Probe (with .warnings set); None if it couldn't be probed."""
     p = probe(path, mkvmerge, ffprobe)
     if p is None:
         log.info("%s: track verification skipped (install mkvmerge or ffprobe to enable it)", stage)
@@ -142,4 +150,5 @@ def verify_file(path: Path, langs: LanguagesConfig, mkvmerge: Tool | None, ffpro
         log.warning("%s", w)
     if errors:
         raise VerifyError("; ".join(errors))
-    return warnings
+    p.warnings = warnings
+    return p

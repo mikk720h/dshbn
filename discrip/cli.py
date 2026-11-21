@@ -110,6 +110,11 @@ class TerminalUI(UI):
         self.finish()
         return cliui.review_episodes(plans, show, naming, first_episode, session)
 
+    def ask_tracks(self, title, groups):
+        from discrip import cliui
+        self.finish()
+        return cliui.ask_tracks(title, groups)
+
     def rip_started(self, label, index, total):
         self.finish()
         self.bar = ProgressBar(f"Ripping {index}/{total}" if total > 1 else "Ripping")

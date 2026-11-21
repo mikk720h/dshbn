@@ -11,7 +11,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from discrip import identify, makemkv, series
+from discrip import identify, makemkv, series, tracks
 from discrip.config import Config
 from discrip.jobqueue import HELD, EncodeQueue, Job
 from discrip.logsetup import log
@@ -19,7 +19,7 @@ from discrip.naming import clean_label, edition_label, long_path, movie_name, pl
 from discrip.thediscdb import TheDiscDB
 from discrip.titlepick import KnownDiscs, find_by_source, match_db_titles, remember
 from discrip.tools import Toolset
-from discrip.verify import verify_file
+from discrip.verify import verify_probe
 
 
 class UI:
@@ -35,6 +35,10 @@ class UI:
         return None
 
     def review_episodes(self, plans, show: str, naming: str, first_episode: int, session) -> bool | None:
+        return None
+
+    def ask_tracks(self, title, groups) -> dict[int, list[int]] | None:
+        """groups: tracks.TrackGroup list. Return {group index: track numbers to keep}."""
         return None
 
     def rip_progress(self, fraction: float, status: str) -> None:
@@ -81,12 +85,20 @@ def _raw_dir(cfg: Config, label: str) -> Path:
     raise FileExistsError(base)
 
 
-def _rip_and_verify(cfg: Config, tools: Toolset, sc, title, raw_dir: Path, extra: list[str], ui: UI) -> Path:
+def _rip_and_verify(cfg: Config, tools: Toolset, sc, title, raw_dir: Path, extra: list[str], ui: UI,
+                    choice: tracks.TrackChoice | None = None) -> tuple[Path, tracks.TrackChoice | None]:
     makemkv.log_track_plan(title, cfg)
     raw = makemkv.rip_title(tools.makemkvcon, sc.source, title, raw_dir, 0, extra, on_progress=ui.rip_progress)
     # stop before encoding if the rip is wrong (VerifyError propagates)
-    verify_file(raw, cfg.languages, tools.mkvmerge, tools.ffprobe, f"rip of title {title.id}", title.duration)
-    return raw
+    p = verify_probe(raw, cfg.languages, tools.mkvmerge, tools.ffprobe, f"rip of title {title.id}", title.duration)
+    return raw, tracks.check_against_file(choice, p.tracks if p else None)
+
+
+def _track_fields(choice: tracks.TrackChoice | None) -> dict:
+    if choice is None:
+        return {}
+    log.info("Encode will keep %s", choice.summary())
+    return {"audio_tracks": choice.audio, "subtitle_tracks": choice.subtitles}
 
 
 def rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipOptions, ui: UI,
@@ -125,16 +137,18 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
             editions[tid] = edition_label(dt.item_title, db.media_title, db.year)
     outputs = plan_movie_outputs(cfg.paths.output_dir, display, cfg.handbrake.output_ext, pick.titles, editions)
     result = RipResult(sc.label, "movie", flagged=pick.flagged)
+    chooser = tracks.TrackChooser(cfg.languages, ui.ask_tracks)
+    choices = {title.id: chooser.choose(title) for title, _ in outputs}   # ask before ripping starts
     raw_dir = _raw_dir(cfg, sc.label)
     log.info("Name: %s", display)
     for i, (title, dst) in enumerate(outputs, 1):
         ui.rip_started(f"{display} (title {title.id})", i, len(outputs))
-        raw = _rip_and_verify(cfg, tools, sc, title, raw_dir, extra, ui)
+        raw, choice = _rip_and_verify(cfg, tools, sc, title, raw_dir, extra, ui, choices[title.id])
         result.ripped.append(raw)
         job = Job(src=str(raw), dst=str(dst), preset_file=str(cfg.handbrake.preset_file),
                   preset_name=cfg.handbrake.preset_name, expected_duration=title.duration,
                   delete_raw=cfg.behavior.delete_raw_after_encode, label=dst.stem, kind="movie",
-                  flag=pick.flagged)
+                  flag=pick.flagged, **_track_fields(choice))
         if queue is not None and opts.encode:
             result.jobs.append(queue.add(job))
     if pick.source in ("ask", "thediscdb", "score", "override"):
@@ -237,6 +251,8 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session) -> RipRe
     preset_file = cfg.handbrake.series_preset_file or cfg.handbrake.preset_file
     preset_name = cfg.handbrake.series_preset_name if cfg.handbrake.series_preset_file else cfg.handbrake.preset_name
     todo = [p for p in plans if p.include]
+    chooser = tracks.TrackChooser(cfg.languages, ui.ask_tracks)
+    choices = {p.title.id: chooser.choose(p.title) for p in todo}   # same layout on every episode: asks once
     pending_entry = {"disc_key": key, "label": sc.label, "plans": []}
     staging = Path(cfg.paths.series_dir) / safe_name(session.show) / f"Season {session.season:02d}" / \
         ".pending-review" / safe_name(sc.label or key)
@@ -244,12 +260,12 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session) -> RipRe
         final = series.episode_path(cfg, session.show, plan, cfg.handbrake.output_ext)
         dst = staging / final.name if hold else final
         ui.rip_started(f"{session.show} {plan.code}", i, len(todo))
-        raw = _rip_and_verify(cfg, tools, sc, plan.title, raw_dir, extra, ui)
+        raw, choice = _rip_and_verify(cfg, tools, sc, plan.title, raw_dir, extra, ui, choices[plan.title.id])
         result.ripped.append(raw)
         job = Job(src=str(raw), dst=str(dst), preset_file=str(preset_file), preset_name=preset_name,
                   expected_duration=plan.title.duration, delete_raw=cfg.behavior.delete_raw_after_encode,
                   label=f"{session.show} {plan.code}" + (f" {plan.episode_title}" if plan.episode_title else ""),
-                  kind=plan.kind, review=key if hold else "")
+                  kind=plan.kind, review=key if hold else "", **_track_fields(choice))
         if queue is not None and opts.encode:
             queue.add(job)
             result.jobs.append(job)

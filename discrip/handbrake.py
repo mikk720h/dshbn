@@ -118,6 +118,70 @@ def language_args(langs: LanguagesConfig) -> list[str]:
     return args
 
 
+def _num(v) -> str:
+    return str(int(v)) if isinstance(v, (int, float)) and float(v).is_integer() else str(v)
+
+
+def audio_track_args(preset: dict, numbers: list[int]) -> list[str]:
+    """--audio 1,3 plus the preset's own audio settings for each track.
+
+    With --audio, HandBrakeCLI stops applying the preset's AudioList and falls back to its own
+    defaults (e.g. MP3), so every setting is passed per output track, read from the preset: each
+    selected track gets every AudioList entry, or only the first one for secondary tracks when
+    the preset says so (AudioSecondaryEncoderMode, HandBrake's default).
+    """
+    entries = [e for e in (preset.get("AudioList") or []) if isinstance(e, dict)]
+    if not numbers:
+        return ["--audio", "none"]
+    if not entries:
+        return ["--audio", ",".join(map(str, numbers))]
+    first_only = preset.get("AudioSecondaryEncoderMode", True)
+    cols = {k: [] for k in ("-a", "-E", "-B", "-Q", "-6", "-R", "-D", "--gain", "--normalize-mix")}
+    quality_any = False
+    for i, n in enumerate(numbers):
+        for e in (entries if i == 0 or not first_only else entries[:1]):
+            quality = bool(e.get("AudioTrackQualityEnable"))
+            quality_any |= quality
+            cols["-a"].append(str(n))
+            cols["-E"].append(str(e.get("AudioEncoder", "av_aac")))
+            cols["-B"].append("" if quality else _num(e.get("AudioBitrate", "")))
+            cols["-Q"].append(_num(e.get("AudioTrackQuality", "")) if quality else "")
+            cols["-6"].append(str(e.get("AudioMixdown", "")))
+            cols["-R"].append(str(e.get("AudioSamplerate", "auto")) or "auto")
+            cols["-D"].append(_num(e.get("AudioTrackDRCSlider", 0.0)))
+            cols["--gain"].append(_num(e.get("AudioTrackGainSlider", 0.0)))
+            cols["--normalize-mix"].append("1" if e.get("AudioNormalizeMixLevel") else "0")
+    if not quality_any:
+        del cols["-Q"]
+    out = []
+    for flag, vals in cols.items():
+        if any(vals):
+            out += [flag, ",".join(vals)]
+    return out
+
+
+def track_args(extra: list[str], audio: list[int] | None, subtitles: list[int] | None,
+               preset: dict | None = None) -> list[str]:
+    """Exact track numbers (--audio 1,3 / --subtitle 1,2) replace the language selection for that kind."""
+    out, skip = [], {}
+    if audio is not None:
+        skip.update({"--audio-lang-list": 1, "--all-audio": 0})
+    if subtitles is not None:
+        skip.update({"--subtitle-lang-list": 1, "--all-subtitles": 0})
+    it = iter(extra)
+    for a in it:
+        if a in skip:
+            for _ in range(skip[a]):
+                next(it, None)
+            continue
+        out.append(a)
+    if audio is not None:
+        out += audio_track_args(preset or {}, audio)
+    if subtitles is not None:
+        out += ["--subtitle", ",".join(map(str, subtitles)) if subtitles else "none"]
+    return out
+
+
 def build_command(tool: Tool, preset_file: Path, preset_name: str, src: Path, dst: Path,
                   extra: list[str] | None = None) -> list[str]:
     return tool.cmd("--preset-import-file", preset_file, "-Z", preset_name, "-i", src, "-o", dst, *(extra or []))

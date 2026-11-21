@@ -204,7 +204,21 @@ class Stream:
             bits.append("core")
         if self.forced:
             bits.append("forced")
+        if self.commentary:
+            bits.append("commentary")
+        if self.flags & FLAG_VISUALLY_IMPAIRED:
+            bits.append("audio description")
+        if self.flags & FLAG_SECONDARY_AUDIO:
+            bits.append("secondary")
+        name = self.attrs.get(AP_NAME, "").strip()
+        if name and name.lower() not in " / ".join(bits).lower():
+            bits.append(f'"{name}"')
         return " / ".join(bits)
+
+    @property
+    def commentary(self) -> bool:
+        return bool(self.flags & (FLAG_DIRECTORS_COMMENTS | FLAG_ALT_DIRECTORS_COMMENTS)) or \
+            "comment" in self.attrs.get(AP_NAME, "").lower()
 
 
 @dataclass

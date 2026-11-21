@@ -60,6 +60,44 @@ class TitlePickerDialog(QDialog):
         return [self.candidates[r].title.id for r in rows]
 
 
+# --------------------------------------------------------------------------- duplicate tracks
+
+class TrackPickerDialog(QDialog):
+    """Several tracks in one language: tick the ones to keep (at least one per group)."""
+
+    def __init__(self, title, groups, parent=None):
+        super().__init__(parent)
+        self.groups = groups
+        self.setWindowTitle("Which tracks should be kept?")
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel(f"Title {title.id} ({fmt_duration(title.duration)}) has more than one track in the "
+                             "same language.<br>Tick the ones to keep. Cancel keeps the first of each."))
+        self.boxes: list[list[tuple[int, QCheckBox]]] = []
+        for g in groups:
+            box = QGroupBox(g.label)
+            bl = QVBoxLayout(box)
+            row = []
+            for i, (n, s) in enumerate(zip(g.numbers, g.streams)):
+                c = QCheckBox(f"{n}.  {s.describe()}")
+                c.setChecked(i == 0)
+                c.toggled.connect(self._update)
+                bl.addWidget(c)
+                row.append((n, c))
+            self.boxes.append(row)
+            lay.addWidget(box)
+        self.bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        self.bb.accepted.connect(self.accept)
+        self.bb.rejected.connect(self.reject)
+        lay.addWidget(self.bb)
+
+    def _update(self):
+        ok = all(any(c.isChecked() for _, c in row) for row in self.boxes)
+        self.bb.button(QDialogButtonBox.Ok).setEnabled(ok)
+
+    def selection(self) -> dict[int, list[int]]:
+        return {gi: [n for n, c in row if c.isChecked()] for gi, row in enumerate(self.boxes)}
+
+
 # --------------------------------------------------------------------------- episode review
 
 class EpisodeReviewDialog(QDialog):
@@ -313,6 +351,8 @@ class SettingsDialog(QDialog):
             ("Subtitle languages", langs("languages", "subtitles", ["dan", "eng"])),
             ("Keep untagged tracks", check("languages", "keep_untagged", True)),
             ("Preferred language", line("languages", "preferred", "dan")),
+            ("Same-language audio tracks", combo("languages", "duplicate_audio", "all", ["all", "first", "ask"])),
+            ("Same-language subtitles", combo("languages", "duplicate_subtitles", "all", ["all", "first", "ask"])),
             ("Minimum movie length (s)", spin("makemkv", "min_length_seconds", 3600, 0, 36000)),
             ("Title choice", combo("makemkv", "title_mode", "longest", ["longest", "all", "ask"])),
             ("Drive", line("makemkv", "drive", "disc:0")),

@@ -31,7 +31,7 @@ class Bridge(QObject):
 
 @dataclass
 class Request:
-    kind: str                     # titles | confirm | text | review
+    kind: str                     # titles | confirm | text | review | tracks
     args: tuple
     result: object = None
     done: threading.Event = field(default_factory=threading.Event)
@@ -64,6 +64,9 @@ class GuiUI(UI):
 
     def review_episodes(self, plans, show, naming, first_episode, session):
         return self._ask("review", plans, show, naming, first_episode, session)
+
+    def ask_tracks(self, title, groups):
+        return self._ask("tracks", title, groups)
 
     def rip_started(self, label, index, total):
         self.bridge.rip_label.emit(f"Ripping {label}" + (f"  ({index}/{total})" if total > 1 else ""))

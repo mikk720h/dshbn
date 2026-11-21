@@ -12,6 +12,7 @@ from pathlib import Path
 
 CONFIG_NAME = "config.toml"
 LANG_RE = re.compile(r"^[a-z]{3}$")
+DUPLICATE_MODES = ("all", "first", "ask")
 TITLE_MODES = ("longest", "auto", "all", "ask")  # longest/auto = automatic pick
 CUTS = ("ask", "theatrical", "extended")
 SELECTION_METHODS = ("settings", "profile", "auto")
@@ -49,6 +50,10 @@ class LanguagesConfig:
     subtitles: list[str] = field(default_factory=lambda: ["dan", "eng"])
     keep_untagged: bool = True
     preferred: str = "dan"
+    # Two or more tracks of the same kind + language (e.g. English and English commentary):
+    # "all" keeps them all, "first" keeps the first, "ask" asks which (first when nobody can answer).
+    duplicate_audio: str = "all"
+    duplicate_subtitles: str = "all"
 
 
 @dataclass
@@ -289,6 +294,8 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         subtitles=s.langs("subtitles", ["dan", "eng"]),
         keep_untagged=s.bool("keep_untagged", True),
         preferred=s.str("preferred", "dan").strip().lower(),
+        duplicate_audio=s.choice("duplicate_audio", "all", DUPLICATE_MODES),
+        duplicate_subtitles=s.choice("duplicate_subtitles", "all", DUPLICATE_MODES),
     )
     if not langs.audio:
         errors.append("[languages] audio must list at least one language")

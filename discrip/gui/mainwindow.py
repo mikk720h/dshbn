@@ -17,7 +17,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QDial
 from discrip import discplatform, makemkv, pipeline, proc, series
 from discrip.config import Config, load_config
 from discrip.gui.bridge import Bridge, GuiUI, QtLogHandler, Request
-from discrip.gui.dialogs import EpisodeReviewDialog, SettingsDialog, StartSessionDialog, TitlePickerDialog
+from discrip.gui.dialogs import (EpisodeReviewDialog, SettingsDialog, StartSessionDialog, TitlePickerDialog,
+                                 TrackPickerDialog)
 from discrip.jobqueue import DONE, FAILED, PENDING, RUNNING, EncodeQueue, EncodeWorker
 from discrip.logsetup import log
 from discrip.progress import fmt_duration
@@ -469,6 +470,9 @@ class MainWindow(QMainWindow):
                 plans, show, naming, first, session = req.args
                 d = EpisodeReviewDialog(plans, show, naming, first, session, parent=self)
                 req.result = d.exec() == QDialog.Accepted
+            elif req.kind == "tracks":
+                d = TrackPickerDialog(*req.args, parent=self)
+                req.result = d.selection() if d.exec() == QDialog.Accepted else None
         finally:
             req.done.set()
 

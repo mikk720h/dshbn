@@ -36,6 +36,8 @@ class Job:
     kind: str = "movie"           # movie | episode | extra
     flag: str = ""                # e.g. "several cuts ripped, check which is right"
     review: str = ""              # series disc key while the final naming waits for review
+    audio_tracks: list[int] | None = None      # HandBrake track numbers to keep; None = all
+    subtitle_tracks: list[int] | None = None
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     status: str = PENDING
     error: str = ""
@@ -155,6 +157,9 @@ def run_job(job: Job, cfg: Config, tools: Toolset, on_progress: EncodeProgressFn
     tools.require("handbrake")
     extra = handbrake.prepare(Path(job.preset_file), job.preset_name, cfg.languages, cfg.handbrake.output_ext,
                               cfg.handbrake.force_language_override)
+    if job.audio_tracks is not None or job.subtitle_tracks is not None:
+        preset = handbrake.load_preset(Path(job.preset_file), job.preset_name)
+        extra = handbrake.track_args(extra, job.audio_tracks, job.subtitle_tracks, preset)
     target = unique_path(dst)
     if target != dst:
         log.warning("%s already exists; writing %s instead", dst.name, target.name)

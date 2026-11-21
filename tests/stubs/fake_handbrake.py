@@ -73,11 +73,26 @@ def main(argv):
         return 1
 
     tracks = info["tracks"]
-    if "--all-audio" in argv:
-        audio = select(tracks, "audio", arg(argv, "--audio-lang-list", "-a", default="").split(","), "all")
+
+    def by_number(kind, spec):
+        ts = [t for t in tracks if t["type"] == kind]
+        if spec == "none":
+            return []
+        nums = [int(n) for n in spec.split(",")]
+        if any(n < 1 or n > len(ts) for n in nums):
+            print(f"ERROR: invalid {kind} track {spec}", file=sys.stderr)
+            sys.exit(1)
+        return [ts[n - 1] for n in nums]
+
+    if arg(argv, "-a", "--audio"):
+        audio = by_number("audio", arg(argv, "-a", "--audio"))
+    elif "--all-audio" in argv:
+        audio = select(tracks, "audio", arg(argv, "--audio-lang-list", default="").split(","), "all")
     else:
         audio = select(tracks, "audio", preset.get("AudioLanguageList"), preset.get("AudioTrackSelectionBehavior", "first"))
-    if "--all-subtitles" in argv:
+    if arg(argv, "-s", "--subtitle"):
+        subs = by_number("subtitles", arg(argv, "-s", "--subtitle"))
+    elif "--all-subtitles" in argv:
         subs = select(tracks, "subtitles", arg(argv, "--subtitle-lang-list", default="").split(","), "all")
     else:
         subs = select(tracks, "subtitles", preset.get("SubtitleLanguageList"),

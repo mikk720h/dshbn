@@ -43,6 +43,38 @@ def ask_titles(cands: list[Candidate], why: str) -> list[int] | None:
         print(f"Choose from: {', '.join(map(str, sorted(valid)))}")
 
 
+def ask_tracks(title, groups) -> dict[int, list[int]] | None:
+    """Which of several same-language tracks to keep. None when nobody can answer."""
+    if not sys.stdin or not sys.stdin.isatty():
+        return None
+    print(f"\nTitle {title.id} has more than one track in the same language. Which ones should be kept?")
+    out = {}
+    for gi, g in enumerate(groups):
+        print(f"\n  {g.label}:")
+        for n, s in zip(g.numbers, g.streams):
+            print(f"    {n}  {s.describe()}")
+        while True:
+            try:
+                answer = input(f"  Keep which {g.kind} track(s)? Number(s), 'all', Enter = {g.numbers[0]}: ").strip()
+            except EOFError:
+                return None
+            if not answer:
+                out[gi] = g.numbers[:1]
+                break
+            if answer.lower() == "all":
+                out[gi] = list(g.numbers)
+                break
+            try:
+                nums = [int(x) for x in answer.replace(" ", "").split(",") if x]
+            except ValueError:
+                nums = []
+            if nums and all(n in g.numbers for n in nums):
+                out[gi] = nums
+                break
+            print(f"  Choose from: {', '.join(map(str, g.numbers))}")
+    return out
+
+
 # --------------------------------------------------------------------------- series
 
 REVIEW_HELP = """Commands:

@@ -34,6 +34,12 @@ audio         = ["dan", "eng"]     # ISO 639-2 codes
 subtitles     = ["dan", "eng"]
 keep_untagged = true               # keep tracks with no language tag
 preferred     = "dan"
+# When a disc has two or more tracks in the same language (e.g. English + English commentary,
+# or two English subtitle tracks): "all" keeps them all, "first" keeps only the first one,
+# "ask" asks which ones to keep before ripping (in watch mode nobody is asked: the first is kept).
+# Forced subtitles count as their own group, so "first" never throws away the full subtitles.
+duplicate_audio     = "all"
+duplicate_subtitles = "all"
 
 [handbrake]
 preset_file = "my-preset.json"     # exported from HandBrake GUI: Presets -> Export

@@ -55,6 +55,8 @@ series_dir = "D:/TV"
 audio     = ["dan", "eng"]  # ISO 639-2 codes; add more later, e.g. "swe"
 subtitles = ["dan", "eng"]
 keep_untagged = true        # keep tracks without a language tag
+duplicate_audio     = "all" # two+ tracks in one language: "all", "first" or "ask"
+duplicate_subtitles = "all"
 
 [handbrake]
 preset_file = "my-preset.json"
@@ -75,6 +77,23 @@ DiscRip never hard-codes encoder settings. It reads the preset and **warns** if 
 drop Danish/English tracks. In that case it adds `--audio-lang-list dan,eng --all-audio --subtitle-lang-list
 dan,eng --all-subtitles` for you (`force_language_override = true` always adds them). For a separate series
 preset, set `series_preset_file` and `series_preset_name`.
+
+### Several tracks in the same language
+Many discs have two English audio tracks (the movie and a commentary) or two subtitle tracks in one language.
+`duplicate_audio` and `duplicate_subtitles` in `[languages]` (also in **Settings → Languages**) decide what
+happens:
+
+* `all` (default): keep them all.
+* `first`: keep only the first track of each language. That is normally the main track.
+* `ask`: before ripping, DiscRip lists the tracks (codec, channels, *commentary*, ...) and you tick the ones
+  to keep. On a series disc you're asked once, not for every episode. In `watch` mode nobody is asked, so the
+  first one is kept.
+
+Forced subtitles are counted separately from the full subtitles in the same language, so `first` never
+throws the full ones away. The choice is applied at the HandBrake step with exact track numbers, and your
+preset's audio settings (encoder, bitrate, mixdown) are passed along for each track. If the ripped file
+doesn't contain the tracks the scan predicted, DiscRip keeps all of them and logs a warning instead of
+guessing.
 
 ### TMDB (optional)
 For episode titles that TheDiscDB doesn't have, get a free API key at

@@ -139,6 +139,27 @@ poll_interval_seconds = 2
         self.assertIn('audio = ["dan", "eng", "swe"]', text)
         self.assertIn("min_length_seconds = 2700", text)
 
+    def test_track_picker_and_duplicate_settings(self):
+        from PySide6.QtWidgets import QDialogButtonBox
+        from discrip import tracks
+        from discrip.config import LanguagesConfig
+        from discrip.gui.dialogs import SettingsDialog, TrackPickerDialog
+        from tests.test_tracks import title_with_dupes
+        t = title_with_dupes()
+        groups = tracks.duplicate_groups(t, LanguagesConfig())
+        d = TrackPickerDialog(t, groups)
+        self.assertEqual(d.selection(), {0: [1], 1: [1]})          # first of each ticked by default
+        d.boxes[0][0][1].setChecked(False)
+        self.assertFalse(d.bb.button(QDialogButtonBox.Ok).isEnabled())   # must keep at least one
+        d.boxes[0][1][1].setChecked(True)
+        d.boxes[1][1][1].setChecked(True)
+        self.assertEqual(d.selection(), {0: [3], 1: [1, 2]})
+
+        s = SettingsDialog(self.cfg.source)
+        s.fields[("languages", "duplicate_audio")].setCurrentText("ask")
+        s._save()
+        self.assertIn('duplicate_audio = "ask"', self.cfg.source.read_text())
+
     def test_close_while_busy_asks(self):
         self.win.worker.current = object()   # pretend an encode is running
         with mock.patch("PySide6.QtWidgets.QMessageBox.exec") as ex, \
