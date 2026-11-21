@@ -98,6 +98,13 @@ def main(argv):
         subs = select(tracks, "subtitles", preset.get("SubtitleLanguageList"),
                       preset.get("SubtitleTrackSelectionBehavior", "none"))
     video = [t for t in tracks if t["type"] == "video"][:1]
+    # Like HandBrake: "burn in Blu-ray/DVD subtitles" burns the first picture subtitle even with
+    # SubtitleBurnBehavior "none"; a burned subtitle is no longer a track.
+    if subs and (preset.get("SubtitleBurnBehavior", "none") != "none"
+                 or (preset.get("SubtitleBurnBDSub") and subs[0].get("codec") == "PGS")
+                 or (preset.get("SubtitleBurnDVDSub") and subs[0].get("codec") == "VobSub")):
+        print("[00:00:01]  * subtitle track 1 -> Render/Burn-in", file=sys.stderr)
+        subs = subs[1:]
 
     slow = float(os.environ.get("FAKE_HB_SLOW", "0"))
     for pct in (0.0, 12.5, 45.2, 78.9, 100.0):

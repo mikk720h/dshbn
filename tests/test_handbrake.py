@@ -68,7 +68,7 @@ class PresetTests(unittest.TestCase):
         text = " ".join(c.problems)
         self.assertIn("AudioTrackSelectionBehavior", text)
         self.assertIn("lacks dan", text)
-        self.assertTrue(any("burned" in n for n in c.notes))
+        self.assertTrue(any("burn a subtitle" in n for n in c.notes))
 
     def test_any_language_is_fine(self):
         preset = {"AudioLanguageList": ["any"], "AudioTrackSelectionBehavior": "all",
@@ -149,6 +149,25 @@ class EncodeTests(unittest.TestCase):
                 handbrake.encode(self.hb, PRESET, "My Preset", self.src, self.dst, on_progress=lambda *a: None)
             self.assertFalse(self.dst.exists())
             self.assertFalse(any(p.suffix == ".mkv" for p in self.dst.parent.glob("*")))
+
+    def test_subtitles_are_never_burned_in(self):
+        import json
+        data = json.loads(PRESET.read_text())
+        preset = handbrake._walk(data["PresetList"])[0]
+        preset.update(SubtitleBurnBDSub=True, SubtitleBurnDVDSub=True)     # like HandBrake's own default presets
+        data["PresetList"] = [preset]
+        burning = self.dir / "burning.json"
+        burning.write_text(json.dumps(data))
+        self.assertEqual(handbrake.burn_settings(preset), ["SubtitleBurnBDSub = true", "SubtitleBurnDVDSub = true"])
+        self.assertTrue(any("burn" in n for n in handbrake.check_preset(preset, LANGS).notes))
+
+        def subs(path):
+            from discrip.verify import probe_tracks
+            return [t.lang for t in probe_tracks(path, self.mkvmerge, None) if t.type == "subtitle"]
+        out = handbrake.encode(self.hb, burning, "My Preset", self.src, self.dst, on_progress=lambda *a: None)
+        self.assertEqual(sorted(subs(out)), ["dan", "eng"])                 # nothing burned away
+        self.assertFalse(list(out.parent.glob(".*discrip-preset.json")))   # temporary copy cleaned up
+        self.assertIn("SubtitleBurnBDSub", burning.read_text())            # the user's file is untouched
 
     def test_wrong_preset_name_fails(self):
         with self.assertRaises(HandBrakeError):

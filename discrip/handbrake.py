@@ -97,16 +97,49 @@ def check_preset(preset: dict, langs: LanguagesConfig, output_ext: str = "mkv") 
         if lst and "any" not in lst and "und" not in lst:
             c.notes.append("keep_untagged = true, but AudioLanguageList has no 'und': HandBrake will drop audio "
                            "tracks without a language tag")
-    burn = preset.get("SubtitleBurnBehavior", "none")
-    if burn not in ("none", None):
-        c.notes.append(f'SubtitleBurnBehavior is "{burn}": a subtitle may be burned into the picture '
-                       f"(set Burn-In Behaviour to None in the preset)")
+    burning = burn_settings(preset)
+    if burning:
+        c.notes.append(f"the preset would burn a subtitle into the picture ({', '.join(burning)}); DiscRip turns "
+                       f"that off so every subtitle stays a track you can switch on and off")
     fmt = preset.get("FileFormat")
     if fmt in _FORMAT_EXT and _FORMAT_EXT[fmt] != output_ext:
         c.notes.append(f"preset container is {fmt} but output_ext is {output_ext!r}")
     if output_ext in ("mp4", "m4v") and langs.subtitles:
         c.notes.append("MP4 can't hold Blu-ray (PGS) subtitles; use output_ext = \"mkv\" to keep them")
     return c
+
+
+# Settings that make HandBrake burn a subtitle into the picture. SubtitleBurnBDSub/DVDSub
+# ("burn in Blu-ray/DVD subtitles") burn the first picture subtitle even when
+# SubtitleBurnBehavior is "none", and then that subtitle is no longer a track.
+NO_BURN = {"SubtitleBurnBehavior": "none", "SubtitleBurnBDSub": False, "SubtitleBurnDVDSub": False}
+
+
+def burn_settings(preset: dict) -> list[str]:
+    """The preset's settings that would burn subtitles in, e.g. ['SubtitleBurnBDSub = true']."""
+    out = []
+    for key, off in NO_BURN.items():
+        val = preset.get(key, off)
+        if val not in (off, None, ""):
+            out.append(f"{key} = {json.dumps(val)}")
+    return out
+
+
+def no_burn_preset_file(preset_file: Path, preset_name: str, folder: Path, stem: str) -> Path | None:
+    """If the preset would burn subtitles in, write a copy with burn-in off and return its path.
+    The copy goes next to the output (HandBrake can always read there, also as a Flatpak)."""
+    preset = load_preset(preset_file, preset_name)
+    if not burn_settings(preset):
+        return None
+    try:
+        data = json.loads(Path(preset_file).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    copy = {k: v for k, v in (data.items() if isinstance(data, dict) else []) if k.startswith("Version")}
+    copy["PresetList"] = [{**preset, **NO_BURN}]
+    path = Path(folder) / f".{stem}.discrip-preset.json"
+    path.write_text(json.dumps(copy, indent=2, ensure_ascii=False), encoding="utf-8")
+    return path
 
 
 def language_args(langs: LanguagesConfig) -> list[str]:
@@ -265,7 +298,11 @@ def encode(tool: Tool, preset_file: Path, preset_name: str, src: Path, dst: Path
             errors.append(line.strip())
         log.debug("HandBrake: %s", line)
 
-    cmd = build_command(tool, preset_file, preset_name, src, tmp, extra)
+    no_burn = no_burn_preset_file(preset_file, preset_name, dst.parent, dst.stem)
+    if no_burn:
+        log.info("Subtitle burn-in is switched off for this encode (the preset has it on); all subtitles "
+                 "stay separate tracks.")
+    cmd = build_command(tool, no_burn or preset_file, preset_name, src, tmp, extra)
     log.info("Encoding %s -> %s", src.name, dst)
     try:
         rc = proc.stream(cmd, on_line, split_cr=True, check=False, keep_tail=200)
@@ -275,6 +312,8 @@ def encode(tool: Tool, preset_file: Path, preset_name: str, src: Path, dst: Path
     finally:
         if bar:
             bar.done()
+        if no_burn:
+            no_burn.unlink(missing_ok=True)
     if rc != 0 or not tmp.is_file() or tmp.stat().st_size == 0:
         tmp.unlink(missing_ok=True)
         detail = "\n    ".join(errors[-6:])
