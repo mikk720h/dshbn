@@ -32,7 +32,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=f"discrip {__version__}")
     p.add_argument("-c", "--config", help="path to config.toml")
     p.add_argument("-v", "--verbose", action="store_true", help="show debug output")
-    sub = p.add_subparsers(dest="command", required=True)
+    sub = p.add_subparsers(dest="command", metavar="command")
 
     sub.add_parser("check", help="validate config and show which tools were found")
 
@@ -491,7 +491,18 @@ def _install_signal_handlers() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command is None:
+        parser.print_help()
+        print("\nGetting started:\n"
+              "  discrip init     create config.toml (then edit paths + your HandBrake preset)\n"
+              "  discrip check    see which programs were found and whether the preset is OK\n"
+              "  discrip scan     insert a disc and see what would be ripped\n"
+              "  discrip rip      rip, encode and file one disc\n"
+              "  discrip gui      the desktop app\n\n"
+              "Run 'discrip <command> -h' for a command's options.")
+        return 0
     if args.command == "init":
         setup_logging(user_config_dir(), args.verbose)
         return cmd_init(args)
