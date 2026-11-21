@@ -1,0 +1,75 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from discrip.naming import (clean_label, edition_label, format_name, movie_name, movie_path,
+                            plan_movie_outputs, safe_name, unique_path)
+from tests.helpers import make_title
+
+
+class CleanLabelTests(unittest.TestCase):
+    def test_labels(self):
+        cases = {
+            "THE_MATRIX": "The Matrix",
+            "ALIEN_WW": "Alien",
+            "ROCKY_II_DISC1": "Rocky II",
+            "STAR_WARS_EPISODE_IV_BD": "Star Wars Episode IV",
+            "LORD_OF_THE_RINGS_D2": "Lord of the Rings",
+            "JAGTEN_NORDIC": "Jagten",
+            "Some Mixed Case": "Some Mixed Case",
+            "": "",
+        }
+        for label, want in cases.items():
+            self.assertEqual(clean_label(label), want, label)
+
+
+class SafeNameTests(unittest.TestCase):
+    def test_plan_cases(self):
+        self.assertEqual(safe_name("Mission: Impossible"), "Mission - Impossible")
+        self.assertEqual(safe_name("What If...?"), "What If")
+        self.assertEqual(safe_name("AC/DC"), "AC-DC")
+        self.assertEqual(safe_name("Name ending."), "Name ending")
+        self.assertEqual(safe_name("Trailing space "), "Trailing space")
+        self.assertEqual(safe_name("CON"), "_CON")
+        self.assertEqual(safe_name("nul.mkv"), "_nul.mkv")
+        self.assertEqual(safe_name('Say "Hi" <now> | ok*'), "Say 'Hi' now ok")
+        self.assertEqual(safe_name("..."), "Untitled")
+
+    def test_unicode_kept(self):
+        self.assertEqual(safe_name("Blinkende Lygter: Æblegrød på Ø"), "Blinkende Lygter - Æblegrød på Ø")
+
+
+class FormatTests(unittest.TestCase):
+    def test_year_dropped_when_unknown(self):
+        self.assertEqual(format_name("{title} ({year})", "Alien", 1979), "Alien (1979)")
+        self.assertEqual(format_name("{title} ({year})", "Alien", None), "Alien")
+        self.assertEqual(format_name("{title} [{year}]", "Alien", ""), "Alien")
+
+    def test_movie_name_priority(self):
+        t = "{title} ({year})"
+        self.assertEqual(movie_name(t, label="THE_MATRIX")[0], "The Matrix")
+        self.assertEqual(movie_name(t, db_name="Alien", db_year=1979, label="ALIEN_WW")[0], "Alien (1979)")
+        self.assertEqual(movie_name(t, override="Alien (1979)", db_name="X", db_year=2000)[0], "Alien (1979)")
+        self.assertEqual(movie_name(t, override="Jagten", db_name="X", db_year=2000)[0], "Jagten")
+        self.assertEqual(movie_name(t, override="Jagten", year_override=2012)[0], "Jagten (2012)")
+
+    def test_paths(self):
+        self.assertEqual(movie_path(Path("/m"), "Mission: Impossible (1996)", "mkv"),
+                         Path("/m/Mission - Impossible (1996)/Mission - Impossible (1996).mkv"))
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "X.mkv"
+            self.assertEqual(unique_path(p), p)
+            p.write_text("")
+            self.assertEqual(unique_path(p), Path(d) / "X - 2.mkv")
+
+    def test_editions(self):
+        self.assertEqual(edition_label("Alien 1979 Theatrical Release", "Alien", 1979), "Theatrical Release")
+        self.assertEqual(edition_label("Alien Director's Cut", "Alien", 1979), "Director's Cut")
+        t1, t2 = make_title(1, 7000), make_title(2, 6900)
+        out = plan_movie_outputs(Path("/m"), "Alien (1979)", "mkv", [t1, t2], {1: "Theatrical Release"})
+        self.assertEqual([p.name for _, p in out], ["Alien (1979) - Theatrical Release.mkv", "Alien (1979) - title 2.mkv"])
+        self.assertEqual({p.parent for _, p in out}, {Path("/m/Alien (1979)")})
+
+
+if __name__ == "__main__":
+    unittest.main()

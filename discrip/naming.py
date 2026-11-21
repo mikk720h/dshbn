@@ -92,3 +92,49 @@ def unique_path(path: Path) -> Path:
         if not cand.exists():
             return cand
     raise FileExistsError(path)
+
+
+# --------------------------------------------------------------------------- movie naming
+
+def edition_label(item_title: str, media_title: str, year: int | str | None) -> str:
+    """'Alien 1979 Theatrical Release' -> 'Theatrical Release', "Alien Director's Cut" -> "Director's Cut"."""
+    s = (item_title or "").strip()
+    if media_title and s.lower().startswith(media_title.lower()):
+        s = s[len(media_title):]
+    s = s.strip(" -:")
+    if year and s.startswith(str(year)):
+        s = s[len(str(year)):]
+    s = s.strip(" -:()")
+    return s
+
+
+def movie_name(template: str, *, override: str = "", year_override: int | None = None,
+               db_name: str = "", db_year: int | None = None, label: str = "") -> tuple[str, str, int | None]:
+    """Return (display name, title, year). Priority: --name > TheDiscDB / known disc > disc label."""
+    if override:
+        # The disc's year belongs to the disc's title, not to a name the user typed.
+        title, year = override.strip(), year_override
+        m = re.match(r"^(.*?)\s*\((\d{4})\)$", title)
+        if m and not year_override:          # --name "Alien (1979)"
+            title, year = m.group(1), int(m.group(2))
+    else:
+        title = db_name or clean_label(label) or "Unknown Disc"
+        year = year_override or db_year
+    return format_name(template, title, year), title, year
+
+
+def plan_movie_outputs(output_dir: Path, name: str, ext: str, titles: list, editions: dict[int, str]) -> list[tuple[object, Path]]:
+    """[(title, destination)] — one movie folder; several titles get ' - <edition>' suffixes."""
+    folder = Path(output_dir) / safe_name(name)
+    if len(titles) == 1:
+        return [(titles[0], folder / f"{safe_name(name)}.{ext}")]
+    out = []
+    used: set[str] = set()
+    for t in titles:
+        suffix = editions.get(t.id) or f"title {t.id}"
+        fname = safe_name(f"{name} - {suffix}")
+        while fname in used:
+            fname = safe_name(f"{fname} - {t.id}")
+        used.add(fname)
+        out.append((t, folder / f"{fname}.{ext}"))
+    return out
