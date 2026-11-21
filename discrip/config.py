@@ -12,7 +12,8 @@ from pathlib import Path
 
 CONFIG_NAME = "config.toml"
 LANG_RE = re.compile(r"^[a-z]{3}$")
-TITLE_MODES = ("longest", "all", "ask")
+TITLE_MODES = ("longest", "auto", "all", "ask")  # longest/auto = automatic pick
+CUTS = ("ask", "theatrical", "extended")
 SELECTION_METHODS = ("settings", "profile", "auto")
 
 
@@ -24,6 +25,7 @@ class ConfigError(Exception):
 class PathsConfig:
     rip_dir: Path
     output_dir: Path
+    series_dir: Path | None = None
     makemkvcon: str = ""
     handbrake: str = ""
     mkvmerge: str = ""
@@ -37,7 +39,8 @@ class MakeMKVConfig:
     title_mode: str = "longest"
     restore_makemkv_settings: bool = True
     selection_method: str = "settings"
-    settings_file: str = ""  # blank = OS default (~/.MakeMKV/settings.conf); ignored on Windows
+    settings_file: str = ""  # blank = OS default (~/.MakeMKV/settings.conf / registry)
+    selection_rule: str = ""  # blank = generated from [languages]
 
 
 @dataclass
@@ -54,6 +57,29 @@ class HandBrakeConfig:
     preset_name: str = ""
     output_ext: str = "mkv"
     force_language_override: bool = False
+    series_preset_file: Path | None = None   # None = use the movie preset
+    series_preset_name: str = ""
+
+
+@dataclass
+class SeriesConfig:
+    min_episode_seconds: int = 900
+    max_episode_seconds: int = 5400
+    naming: str = "{show} - S{season:02}E{episode:02} - {episode_title}"
+    rip_extras: bool = False
+
+
+@dataclass
+class TheDiscDBConfig:
+    enabled: bool = True
+    api_key: str = ""
+    api_key_header: str = "X-API-Key"   # unverified: TheDiscDB doesn't need a key today
+    preferred_cut: str = "ask"
+
+
+@dataclass
+class TMDBConfig:
+    api_key: str = ""
 
 
 @dataclass
@@ -71,11 +97,18 @@ class Config:
     languages: LanguagesConfig
     handbrake: HandBrakeConfig
     behavior: BehaviorConfig
+    series: SeriesConfig = field(default_factory=SeriesConfig)
+    thediscdb: TheDiscDBConfig = field(default_factory=TheDiscDBConfig)
+    tmdb: TMDBConfig = field(default_factory=TMDBConfig)
     source: Path | None = None  # the file this was loaded from
 
     @property
     def state_dir(self) -> Path:
         return user_config_dir()
+
+    @property
+    def cache_dir(self) -> Path:
+        return self.state_dir / "cache"
 
 
 # --------------------------------------------------------------------------- locations
@@ -208,7 +241,7 @@ def load_config(path: str | os.PathLike | None = None) -> tuple[Config, list[str
 def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
-    known = {"paths", "makemkv", "languages", "handbrake", "behavior"}
+    known = {"paths", "makemkv", "languages", "handbrake", "behavior", "series", "thediscdb", "tmdb"}
     for key in raw:
         if key not in known:
             warnings.append(f"unknown section [{key}] ignored")
@@ -216,6 +249,7 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
     s = _Section("paths", raw.get("paths", {}), errors)
     rip_dir = s.str("rip_dir")
     output_dir = s.str("output_dir")
+    series_dir = s.str("series_dir")
     if platform.system() != "Windows":
         for key, val in (("rip_dir", rip_dir), ("output_dir", output_dir)):
             if re.match(r"^[A-Za-z]:[/\\]", val):
@@ -227,6 +261,7 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
     paths = PathsConfig(
         rip_dir=_resolve(base_dir, rip_dir or "."),
         output_dir=_resolve(base_dir, output_dir or "."),
+        series_dir=_resolve(base_dir, series_dir) if series_dir else None,
         makemkvcon=s.str("makemkvcon"),
         handbrake=s.str("handbrake"),
         mkvmerge=s.str("mkvmerge"),
@@ -242,6 +277,7 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         restore_makemkv_settings=s.bool("restore_makemkv_settings", True),
         selection_method=s.choice("selection_method", "settings", SELECTION_METHODS),
         settings_file=s.str("settings_file"),
+        selection_rule=s.str("selection_rule").strip(),
     )
     if not re.match(r"^(disc:\d+|dev:.+|iso:.+|file:.+)$", mk.drive):
         errors.append(f"[makemkv] drive must look like disc:0, dev:/dev/sr0, iso:<file> or file:<folder>; got {mk.drive!r}")
@@ -262,12 +298,17 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
 
     s = _Section("handbrake", raw.get("handbrake", {}), errors)
     preset_file = s.str("preset_file")
+    series_preset = s.str("series_preset_file")
     hb = HandBrakeConfig(
         preset_file=_resolve(base_dir, preset_file) if preset_file else None,
         preset_name=s.str("preset_name"),
         output_ext=s.str("output_ext", "mkv").lstrip(".").lower(),
         force_language_override=s.bool("force_language_override", False),
+        series_preset_file=_resolve(base_dir, series_preset) if series_preset else None,
+        series_preset_name=s.str("series_preset_name"),
     )
+    if hb.series_preset_file and not hb.series_preset_name:
+        errors.append("[handbrake] series_preset_name is required when series_preset_file is set")
     if hb.output_ext not in ("mkv", "mp4", "m4v", "webm"):
         errors.append(f"[handbrake] output_ext must be mkv, mp4, m4v or webm; got {hb.output_ext!r}")
     if not hb.preset_file:
@@ -292,6 +333,37 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
             errors.append(f"[behavior] naming: only {{title}} and {{year}} are allowed ({exc})")
     s.warn_unknown(warnings)
 
+    s = _Section("series", raw.get("series", {}), errors)
+    se = SeriesConfig(
+        min_episode_seconds=s.int("min_episode_seconds", 900, minimum=0),
+        max_episode_seconds=s.int("max_episode_seconds", 5400, minimum=1),
+        naming=s.str("naming", "{show} - S{season:02}E{episode:02} - {episode_title}"),
+        rip_extras=s.bool("rip_extras", False),
+    )
+    if se.max_episode_seconds <= se.min_episode_seconds:
+        errors.append("[series] max_episode_seconds must be larger than min_episode_seconds")
+    try:
+        se.naming.format(show="x", season=1, episode=1, episode_title="t")
+    except (KeyError, IndexError, ValueError) as exc:
+        errors.append(f"[series] naming: only {{show}}, {{season}}, {{episode}}, {{episode_title}} are allowed ({exc})")
+    s.warn_unknown(warnings)
+
+    s = _Section("thediscdb", raw.get("thediscdb", {}), errors)
+    db = TheDiscDBConfig(
+        enabled=s.bool("enabled", True),
+        api_key=s.str("api_key"),
+        api_key_header=s.str("api_key_header", "X-API-Key"),
+        preferred_cut=s.choice("preferred_cut", "ask", CUTS),
+    )
+    s.warn_unknown(warnings)
+
+    s = _Section("tmdb", raw.get("tmdb", {}), errors)
+    tm = TMDBConfig(api_key=s.str("api_key"))
+    s.warn_unknown(warnings)
+
     if errors:
         raise ConfigError("Invalid configuration:\n  - " + "\n  - ".join(errors))
-    return Config(paths=paths, makemkv=mk, languages=langs, handbrake=hb, behavior=bh), warnings
+    if paths.series_dir is None:
+        paths.series_dir = paths.output_dir
+    return Config(paths=paths, makemkv=mk, languages=langs, handbrake=hb, behavior=bh,
+                  series=se, thediscdb=db, tmdb=tm), warnings

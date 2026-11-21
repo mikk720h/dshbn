@@ -1,0 +1,116 @@
+"""Scanning a disc and deciding what to rip (shared by the CLI and the GUI)."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from discrip import discid, makemkv
+from discrip.config import Config
+from discrip.logsetup import log
+from discrip.robot import DiscInfo, Drive
+from discrip.thediscdb import DbDisc, TheDiscDB
+from discrip.titlepick import AskFn, KnownDiscs, Pick, pick_titles
+from discrip.tools import Tool
+
+
+@dataclass
+class DiscScan:
+    source: str
+    info: DiscInfo
+    drive: Drive | None = None
+    mount: Path | None = None
+    content_hash: str | None = None
+    kind: str | None = None          # bluray | dvd
+    db: DbDisc | None = None
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def label(self) -> str:
+        return self.info.label or (self.drive.disc_name if self.drive else "")
+
+
+def resolve_drive(tool: Tool, source: str) -> Drive | None:
+    m = re.fullmatch(r"disc:(\d+)", source)
+    if not m:
+        return None
+    for d in makemkv.list_drives(tool):
+        if d.index == int(m.group(1)):
+            return d
+    return None
+
+
+def disc_root(source: str, drive: Drive | None) -> Path | None:
+    """The folder holding BDMV / VIDEO_TS for the ContentHash, if we can find it."""
+    if source.startswith("file:"):
+        return Path(source[5:])
+    if source.startswith("dev:"):
+        return discid.find_mount_point(source[4:])
+    if drive:
+        return discid.find_mount_point(drive.device)
+    return None
+
+
+def scan(cfg: Config, tool: Tool, source: str, extra: list[str], db_client: TheDiscDB | None = None) -> DiscScan:
+    """makemkvcon info (min length 0, so title ids match the rip) + ContentHash + TheDiscDB."""
+    drive = resolve_drive(tool, source)
+    if drive is not None and not drive.has_disc:
+        raise makemkv.MakeMKVError(f"No disc in {drive.drive_name or source}")
+    log.info("Scanning %s%s ...", source, f" ({drive.disc_name})" if drive and drive.disc_name else "")
+    info = makemkv.disc_info(tool, source, 0, extra)
+    sc = DiscScan(source, info, drive)
+    log.info("Disc '%s': %d titles (%s)", sc.label, len(info.titles), info.attrs.get(1, "disc"))
+
+    sc.mount = disc_root(source, drive)
+    if sc.mount and sc.mount.is_dir():
+        sc.content_hash, sc.kind = discid.hash_mounted_disc(sc.mount)
+    if sc.content_hash:
+        log.info("ContentHash %s (%s, %s)", sc.content_hash, sc.kind, sc.mount)
+    else:
+        sc.notes.append("disc not mounted: no ContentHash, TheDiscDB skipped")
+        log.info("Disc isn't mounted (or has no BDMV/VIDEO_TS): skipping TheDiscDB")
+
+    if sc.content_hash and cfg.thediscdb.enabled:
+        client = db_client or TheDiscDB(cfg.cache_dir / "thediscdb", cfg.thediscdb.api_key,
+                                        cfg.thediscdb.api_key_header)
+        sc.db = client.lookup(sc.content_hash, sc.label)
+        if sc.db:
+            log.info("TheDiscDB: %s (%s), %s — %s [%s]", sc.db.media_title, sc.db.year, sc.db.release,
+                     sc.db.disc_name, sc.db.source)
+        else:
+            save_contribution_log(cfg, sc)
+    return sc
+
+
+def save_contribution_log(cfg: Config, sc: DiscScan) -> Path | None:
+    """Keep the `makemkvcon -r --minlength=0 info` log TheDiscDB uses for new discs. Never uploaded."""
+    if not sc.content_hash:
+        return None
+    path = cfg.state_dir / "logs" / "makemkv" / f"{sc.content_hash}.txt"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lines = [_mask_drive(line) for line in sc.info.raw_lines]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except OSError as exc:
+        log.debug("could not save MakeMKV log: %s", exc)
+        return None
+    log.info("This disc isn't in TheDiscDB yet. Its MakeMKV log is saved at %s — you can submit it at "
+             "https://thediscdb.com/help/contributing if you like (nothing is uploaded automatically).", path)
+    return path
+
+
+def _mask_drive(line: str) -> str:
+    """DRV lines carry drive model/serial and device path; TheDiscDB's own logs mask them as ***."""
+    m = re.match(r'^DRV:(\d+),(\d+),(\d+),(\d+),', line)
+    if m and m.group(2) != "256":
+        return f'DRV:{m.group(1)},{m.group(2)},{m.group(3)},{m.group(4)},"***","***","***"'
+    return line
+
+
+def choose(cfg: Config, sc: DiscScan, *, override: list[int] | None = None, ask: AskFn | None = None) -> Pick:
+    known = KnownDiscs(cfg.state_dir / "known_discs.json")
+    mode = "longest" if cfg.makemkv.title_mode == "auto" else cfg.makemkv.title_mode
+    return pick_titles(sc.info, langs=cfg.languages, min_length=cfg.makemkv.min_length_seconds, mode=mode,
+                       content_hash=sc.content_hash, db=sc.db, known=known, override=override,
+                       preferred_cut=cfg.thediscdb.preferred_cut, ask=ask)

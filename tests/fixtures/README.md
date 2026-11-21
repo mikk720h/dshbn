@@ -1,0 +1,12 @@
+# Test fixtures
+
+- `odm/*.json` — official ContentHash test vectors from TheDiscDB's
+  [optical-disc-manifest](https://github.com/TheDiscDb/optical-disc-manifest) repo (`tests/valid/`, Apache-2.0).
+- `thediscdb/identify-*.json` — real responses of TheDiscDB's GraphQL API (Nov 2026) for the identify query
+  in `discrip/thediscdb.py`.
+- `thediscdb/alien-2013-blu-ray-disc01.json` — trimmed copy of
+  `data/movie/Alien (1979)/2013-blu-ray/disc01.json` from [TheDiscDb/data](https://github.com/TheDiscDb/data) (MIT):
+  all identified titles plus a few others, `Tracks` removed.
+- `thediscdb/tree-sample.json` — a few paths from that repo's git tree.
+- `makemkv-alien-1.18.4.txt` — trimmed `disc01.txt` (a real `makemkvcon -r --minlength=0 info` log from
+  MakeMKV 1.18.4) from the same data repo: all TINFO lines, SINFO for titles 1 and 2.

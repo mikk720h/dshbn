@@ -1,0 +1,72 @@
+"""A dependency-free one-line progress bar."""
+
+from __future__ import annotations
+
+import shutil
+import sys
+import threading
+import time
+
+
+def fmt_duration(seconds: float | None) -> str:
+    if seconds is None or seconds < 0:
+        return "--:--"
+    seconds = int(seconds)
+    h, rem = divmod(seconds, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+
+class ProgressBar:
+    """Redraws one line on stderr. Only draws when stderr is a terminal; thread-safe."""
+
+    def __init__(self, label: str, stream=None, min_interval: float = 0.2):
+        self.label = label
+        self.stream = stream or sys.stderr
+        self.enabled = hasattr(self.stream, "isatty") and self.stream.isatty()
+        self.min_interval = min_interval
+        self.start = time.monotonic()
+        self._last_draw = 0.0
+        self._lock = threading.Lock()
+        self.fraction = 0.0
+        self.suffix = ""
+        self._visible = False
+
+    def update(self, fraction: float, suffix: str = "", eta: float | None = None) -> None:
+        fraction = max(0.0, min(1.0, fraction))
+        self.fraction, self.suffix = fraction, suffix
+        if not self.enabled:
+            return
+        now = time.monotonic()
+        if now - self._last_draw < self.min_interval and fraction < 1.0:
+            return
+        self._last_draw = now
+        if eta is None and fraction > 0.01:
+            elapsed = now - self.start
+            eta = elapsed / fraction - elapsed
+        width = shutil.get_terminal_size((80, 20)).columns
+        info = f" {fraction * 100:5.1f}%  ETA {fmt_duration(eta)} {suffix}".rstrip()
+        bar_w = max(10, width - len(self.label) - len(info) - 4)
+        filled = int(bar_w * fraction)
+        line = f"{self.label} [{'#' * filled}{'-' * (bar_w - filled)}]{info}"
+        with self._lock:
+            self.stream.write("\r" + line[: width - 1])
+            self.stream.flush()
+            self._visible = True
+
+    def clear(self) -> None:
+        """Erase the bar (call before logging so messages don't mix with it)."""
+        if self.enabled and self._visible:
+            with self._lock:
+                width = shutil.get_terminal_size((80, 20)).columns
+                self.stream.write("\r" + " " * (width - 1) + "\r")
+                self.stream.flush()
+                self._visible = False
+
+    def done(self) -> None:
+        if self.enabled and self._visible:
+            self.update(1.0, self.suffix)
+            with self._lock:
+                self.stream.write("\n")
+                self.stream.flush()
+                self._visible = False

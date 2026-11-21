@@ -11,7 +11,11 @@ from discrip import __version__
 from discrip.config import (CONFIG_NAME, ConfigError, load_config, program_dir,
                             user_config_dir)
 from discrip.logsetup import log, setup_logging
+from discrip.makemkv import MakeMKVError
+from discrip.proc import ProcessError
+from discrip.titlepick import TitlePickError
 from discrip.tools import ToolNotFound, detect_tools
+from discrip.verify import VerifyError
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -22,6 +26,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", required=True)
 
     sub.add_parser("check", help="validate config and show which tools were found")
+
+    s = sub.add_parser("scan", help="scan the disc and show which title(s) would be ripped (dry run)")
+    s.add_argument("--drive", help="MakeMKV source, e.g. disc:1 or file:/path/to/folder (default from config)")
+    s.add_argument("--title", type=int, action="append", help="force a title id (repeatable)")
 
     s = sub.add_parser("init", help="create a config.toml from the example")
     s.add_argument("--here", action="store_true", help="write to the current folder instead of the user config folder")
@@ -69,7 +77,28 @@ def cmd_check(cfg, args) -> int:
     return 0 if ok else 1
 
 
-COMMANDS = {"check": cmd_check}
+def cmd_scan(cfg, args) -> int:
+    from discrip import cliui, identify, makemkv
+    tools = detect_tools(cfg)
+    tools.require("makemkvcon")
+    source = args.drive or cfg.makemkv.drive
+    with makemkv.language_rule(cfg, tools.makemkvcon) as extra:
+        sc = identify.scan(cfg, tools.makemkvcon, source, extra)
+    pick = identify.choose(cfg, sc, override=args.title, ask=None)
+    print(flush=True)
+    print(cliui.candidate_table(pick.candidates), flush=True)
+    print(flush=True)
+    for t in pick.titles:
+        makemkv.log_track_plan(t, cfg)
+    name = pick.name or "(from disc label)"
+    log.info("Would rip: %s  [decided by: %s]  name: %s%s", ", ".join(f"{t.id} ({t.source_file})" for t in pick.titles),
+             pick.source, name, f" ({pick.year})" if pick.year else "")
+    if pick.flagged:
+        log.warning("Undecided: %s — 'discrip rip' will ask you (or rip all of them in watch mode).", pick.flagged)
+    return 0
+
+
+COMMANDS = {"check": cmd_check, "scan": cmd_scan}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -94,6 +123,9 @@ def main(argv: list[str] | None = None) -> int:
     except (ToolNotFound, ConfigError) as exc:
         log.error("%s", exc)
         return 2
+    except (MakeMKVError, VerifyError, TitlePickError, ProcessError) as exc:
+        log.error("%s", exc)
+        return 1
     except KeyboardInterrupt:
         log.warning("Interrupted.")
         return 130

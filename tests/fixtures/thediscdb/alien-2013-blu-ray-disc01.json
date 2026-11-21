@@ -1,0 +1,106 @@
+{
+ "Index": 1,
+ "Slug": "disc-1",
+ "Name": "Disc 1",
+ "Format": "Blu-ray",
+ "ContentHash": "394AD63181B2C0A626214D317EA984F8",
+ "GlobalDiscId": "ADC483E2D07151D4B7A309E7589C82F1CAF6A962",
+ "Titles": [
+  {
+   "Index": 0,
+   "Comment": "Alien_t00.mkv",
+   "SourceFile": "00142.mpls",
+   "SegmentMap": "1110",
+   "Duration": "0:00:10",
+   "Size": 436224,
+   "DisplaySize": "0.4 MB"
+  },
+  {
+   "Index": 1,
+   "Comment": "Alien_t01.mkv",
+   "SourceFile": "00800.mpls",
+   "SegmentMap": "983,985,984,986,987,990,988,991,989,994,992,995,993,997,996,998,999,1001,1000,1003,1002,1004,1005,1007,1006,1008,1009,1011,1010,1013,1012",
+   "Duration": "1:56:37",
+   "Size": 32532436992,
+   "DisplaySize": "30.2 GB",
+   "Item": {
+    "Title": "Alien 1979 Theatrical Release",
+    "Type": "MainMovie",
+    "Chapters": []
+   }
+  },
+  {
+   "Index": 2,
+   "Comment": "Alien_t02.mkv",
+   "SourceFile": "00801.mpls",
+   "SegmentMap": "983,1014,984,1015,987,1016,988,1017,989,1018,992,1019,993,1020,996,1021,999,1022,1000,1023,1002,1024,1005,1025,1006,1026,1009,1027,1010,1028,1012",
+   "Duration": "1:55:49",
+   "Size": 32131178496,
+   "DisplaySize": "29.9 GB",
+   "Item": {
+    "Title": "Alien Director's Cut",
+    "Type": "MainMovie",
+    "Chapters": []
+   }
+  },
+  {
+   "Index": 3,
+   "Comment": "Alien_t03.mkv",
+   "SourceFile": "00503.mpls",
+   "SegmentMap": "987,990,988",
+   "Duration": "0:12:32",
+   "Size": 3559870464,
+   "DisplaySize": "3.3 GB"
+  },
+  {
+   "Index": 4,
+   "Comment": "Alien_t04.mkv",
+   "SourceFile": "00508.mpls",
+   "SegmentMap": "991,989",
+   "Duration": "0:14:12",
+   "Size": 3985145856,
+   "DisplaySize": "3.7 GB"
+  },
+  {
+   "Index": 5,
+   "Comment": "Alien_t05.mkv",
+   "SourceFile": "00509.mpls",
+   "SegmentMap": "989,994,992",
+   "Duration": "0:07:35",
+   "Size": 2090342400,
+   "DisplaySize": "1.9 GB"
+  },
+  {
+   "Index": 6,
+   "Comment": "Alien_t06.mkv",
+   "SourceFile": "00510.mpls",
+   "SegmentMap": "992,995",
+   "Duration": "0:08:35",
+   "Size": 2392768512,
+   "DisplaySize": "2.2 GB"
+  },
+  {
+   "Index": 7,
+   "Comment": "Alien_t07.mkv",
+   "SourceFile": "00511.mpls",
+   "SegmentMap": "995,993",
+   "Duration": "0:07:49",
+   "Size": 2192836608,
+   "DisplaySize": "2.0 GB"
+  },
+  {
+   "Index": 71,
+   "Comment": "Alien_t71.mkv",
+   "SourceFile": "01113.m2ts",
+   "SegmentMap": "1113",
+   "Duration": "0:00:57",
+   "Size": 45600768,
+   "DisplaySize": "43.4 MB",
+   "Item": {
+    "Title": "Ridley Scott Intro Director's Cut",
+    "Type": "Other",
+    "Chapters": []
+   }
+  }
+ ]
+}

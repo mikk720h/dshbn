@@ -4,8 +4,9 @@
 # Relative paths are relative to this file. Use forward slashes, even on Windows.
 
 [paths]
-rip_dir     = "D:/Rips/raw"        # temporary MKV output from MakeMKV
-output_dir  = "D:/Movies"          # final compressed files
+rip_dir     = "D:/Rips"            # temp MKV output (keep short — Windows path limits)
+output_dir  = "D:/Movies"          # final compressed movies
+series_dir  = "D:/TV"              # final compressed series (blank = output_dir)
 makemkvcon  = ""                   # blank = auto-detect
 handbrake   = ""                   # blank = auto-detect (HandBrakeCLI, also the Flatpak)
 mkvmerge    = ""                   # optional, used to verify tracks after ripping
@@ -14,7 +15,9 @@ ffprobe     = ""                   # optional, fallback verifier
 [makemkv]
 min_length_seconds = 3600          # skip extras/trailers
 drive = "disc:0"                   # or dev:/dev/sr0, or iso:/path/to/image.iso for testing
-title_mode = "longest"             # "longest" | "all" | "ask"
+# "longest" = pick automatically (known discs -> TheDiscDB -> scoring -> ask when unsure)
+# "all"     = rip every candidate,  "ask" = always show the title table
+title_mode = "longest"
 restore_makemkv_settings = true    # put back your own MakeMKV settings afterwards
 # How the language rule is given to MakeMKV:
 #   "settings" - temporarily edit MakeMKV's settings (settings.conf / registry). Reliable.
@@ -22,6 +25,9 @@ restore_makemkv_settings = true    # put back your own MakeMKV settings afterwar
 #                not verified on every MakeMKV version, check the post-rip report)
 #   "auto"     - "profile" if makemkvcon accepts --profile, else "settings"
 selection_method = "settings"
+# Leave blank to generate the rule from [languages]. Only set this if your MakeMKV version
+# rejects the generated rule (discrip stops and tells you if it does).
+selection_rule = ""
 
 [languages]
 audio         = ["dan", "eng"]     # ISO 639-2 codes
@@ -34,6 +40,22 @@ preset_file = "my-preset.json"     # exported from HandBrake GUI: Presets -> Exp
 preset_name = "My Preset Name"
 output_ext  = "mkv"
 force_language_override = false    # pass language flags on the CLI even if the preset has them
+series_preset_file = ""            # blank = use the movie preset
+series_preset_name = ""
+
+[series]
+min_episode_seconds = 900          # 15 min — shorter titles are treated as extras
+max_episode_seconds = 5400         # 90 min — longer titles are likely "play all"
+naming = "{show} - S{season:02}E{episode:02} - {episode_title}"
+rip_extras = false
+
+[thediscdb]
+enabled = true
+api_key = ""                       # not required today
+preferred_cut = "ask"              # "ask" | "theatrical" | "extended"
+
+[tmdb]
+api_key = ""                       # optional, for episode titles when TheDiscDB has none
 
 [behavior]
 delete_raw_after_encode = true

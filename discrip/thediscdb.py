@@ -1,0 +1,309 @@
+"""TheDiscDB (thediscdb.com) lookups: which title on a disc is the main movie, plus name + year.
+
+Flow for a ContentHash (see discid.py):
+  1. cache/thediscdb/<hash>.json              (results, including "not in the database")
+  2. GraphQL identify query                   -> media title/year + release slug + disc index
+  3. that disc's JSON from the data repo      -> titles (source playlist, duration, item type)
+     (falls back to a GraphQL titles query if the file can't be located)
+  4. API down: search the data repo's file tree (cached, refreshed at most daily) for folders
+     matching the disc label, fetch only those disc files and compare their ContentHash.
+
+Politeness: User-Agent "DiscRip/1.0", one request per step, no retry loops, results cached.
+Live measurements (Nov 2026): identify takes 0.5 s for an unknown hash but up to ~20 s for a
+match, and the GraphQL titles query ~30 s, so timeouts are longer than the 10 s first planned.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from discrip.logsetup import log
+from discrip.robot import parse_duration
+
+API_URL = "https://thediscdb.com/graphql"
+TREE_URL = "https://api.github.com/repos/TheDiscDb/data/git/trees/main?recursive=1"
+RAW_URL = "https://raw.githubusercontent.com/TheDiscDb/data/main/"
+USER_AGENT = "DiscRip/1.0"
+IDENTIFY_TIMEOUT = 30
+TITLES_TIMEOUT = 60
+FETCH_TIMEOUT = 15
+TREE_MAX_AGE = 24 * 3600
+NEGATIVE_MAX_AGE = 7 * 24 * 3600   # re-ask about unknown discs after a week
+MAX_FALLBACK_FILES = 12
+
+IDENTIFY_QUERY = """query Identify($h: String!) {
+  mediaItems(first: 5, where: { releases: { some: { discs: { some: { contentHash: { eq: $h } } } } } }) {
+    nodes { title year type slug releases { slug title year discs { index slug name format contentHash } } }
+  }
+}"""
+
+TITLES_QUERY = """query Titles($h: String!) {
+  mediaItems(first: 1, where: { releases: { some: { discs: { some: { contentHash: { eq: $h } } } } } }) {
+    nodes { releases { slug discs { contentHash titles { index sourceFile duration size item { title type } } } } }
+  }
+}"""
+
+
+class LookupError_(Exception):
+    """Network/API failure (as opposed to 'not in the database')."""
+
+
+Fetcher = Callable[[str, bytes | None, dict, float], bytes]
+
+
+def _urllib_fetch(url: str, data: bytes | None, headers: dict, timeout: float) -> bytes:
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data else "GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+# --------------------------------------------------------------------------- data
+
+@dataclass
+class DbTitle:
+    index: int
+    source_file: str          # e.g. "00800.mpls" - matches makemkvcon TINFO attribute 16
+    duration: int             # seconds
+    size: int
+    item_title: str = ""      # e.g. "Alien Director's Cut"
+    item_type: str = ""       # MainMovie | Extra | Episode | Other | ...
+    segment_map: str = ""
+
+
+@dataclass
+class DbDisc:
+    content_hash: str
+    media_title: str
+    year: int | None
+    media_type: str = ""      # Movie | Series
+    release: str = ""
+    disc_name: str = ""
+    disc_format: str = ""
+    titles: list[DbTitle] = field(default_factory=list)
+    source: str = "api"       # api | repo | cache
+
+    @property
+    def main_features(self) -> list[DbTitle]:
+        return [t for t in self.titles if t.item_type.lower() == "mainmovie"]
+
+    def to_json(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_json(cls, d: dict) -> "DbDisc":
+        d = dict(d)
+        d["titles"] = [DbTitle(**t) for t in d.get("titles", [])]
+        return cls(**d)
+
+
+def parse_repo_disc(data: dict) -> list[DbTitle]:
+    """Titles from a data-repo discNN.json (PascalCase keys)."""
+    out = []
+    for t in data.get("Titles", []):
+        item = t.get("Item") or {}
+        out.append(DbTitle(
+            index=int(t.get("Index", 0)),
+            source_file=t.get("SourceFile", "") or "",
+            duration=parse_duration(t.get("Duration", "") or ""),
+            size=int(t.get("Size") or 0),
+            item_title=item.get("Title", "") or "",
+            item_type=item.get("Type", "") or "",
+            segment_map=t.get("SegmentMap", "") or "",
+        ))
+    return out
+
+
+def parse_api_titles(titles: list[dict]) -> list[DbTitle]:
+    out = []
+    for t in titles:
+        item = t.get("item") or {}
+        out.append(DbTitle(
+            index=int(t.get("index") or 0),
+            source_file=t.get("sourceFile") or "",
+            duration=parse_duration(t.get("duration") or ""),
+            size=int(t.get("size") or 0),
+            item_title=item.get("title") or "",
+            item_type=item.get("type") or "",
+            segment_map=t.get("segmentMap") or "",
+        ))
+    return out
+
+
+def _norm(s: str) -> str:
+    s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode().lower()
+    s = re.sub(r"^(the|a|an)\s+", "", re.sub(r"[^a-z0-9]+", " ", s).strip())
+    return s.replace(" ", "")
+
+
+# --------------------------------------------------------------------------- client
+
+class TheDiscDB:
+    def __init__(self, cache_dir: Path, api_key: str = "", api_key_header: str = "X-API-Key",
+                 fetch: Fetcher | None = None, now: Callable[[], float] = time.time):
+        self.cache_dir = Path(cache_dir)
+        self.api_key = api_key
+        self.api_key_header = api_key_header
+        self._fetch = fetch or _urllib_fetch
+        self.now = now
+
+    # -- http
+    def _headers(self, json_body: bool = False) -> dict:
+        h = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+        if json_body:
+            h["Content-Type"] = "application/json"
+        return h
+
+    def _get(self, url: str, timeout: float = FETCH_TIMEOUT) -> bytes:
+        try:
+            return self._fetch(url, None, self._headers(), timeout)
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise LookupError_(f"{urllib.parse.urlsplit(url).netloc}: {exc}") from exc
+
+    def _graphql(self, query: str, variables: dict, timeout: float) -> dict:
+        headers = self._headers(json_body=True)
+        if self.api_key:
+            headers[self.api_key_header] = self.api_key
+        body = json.dumps({"query": query, "variables": variables}).encode()
+        try:
+            raw = self._fetch(API_URL, body, headers, timeout)
+            data = json.loads(raw)
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+            raise LookupError_(f"TheDiscDB API: {exc}") from exc
+        if data.get("errors"):
+            raise LookupError_(f"TheDiscDB API error: {data['errors'][0].get('message', data['errors'])}")
+        return data.get("data") or {}
+
+    # -- cache
+    def _cache_file(self, content_hash: str) -> Path:
+        return self.cache_dir / f"{content_hash}.json"
+
+    def _read_cache(self, content_hash: str) -> tuple[bool, DbDisc | None]:
+        p = self._cache_file(content_hash)
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False, None
+        if data.get("found"):
+            disc = DbDisc.from_json(data["disc"])
+            disc.source = "cache"
+            return True, disc
+        if self.now() - data.get("checked", 0) < NEGATIVE_MAX_AGE:
+            return True, None
+        return False, None
+
+    def _write_cache(self, content_hash: str, disc: DbDisc | None) -> None:
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        payload = {"found": disc is not None, "checked": int(self.now())}
+        if disc:
+            payload["disc"] = disc.to_json()
+        self._cache_file(content_hash).write_text(json.dumps(payload, indent=1), encoding="utf-8")
+
+    # -- public
+    def lookup(self, content_hash: str, label: str = "") -> DbDisc | None:
+        """Return the disc, or None if TheDiscDB doesn't know it / can't be reached."""
+        content_hash = content_hash.upper()
+        hit, disc = self._read_cache(content_hash)
+        if hit:
+            log.debug("TheDiscDB: cached result for %s", content_hash)
+            return disc
+        try:
+            disc = self._lookup_api(content_hash)
+        except LookupError_ as exc:
+            log.warning("TheDiscDB API unavailable (%s); trying the data repository", exc)
+            try:
+                disc = self._lookup_repo_by_label(content_hash, label)
+            except LookupError_ as exc2:
+                log.warning("TheDiscDB data repository unavailable too (%s)", exc2)
+                return None  # don't cache: it was a network problem, not an answer
+            if disc is None:
+                return None  # label search can miss; don't record "unknown" from it
+        self._write_cache(content_hash, disc)
+        return disc
+
+    def _lookup_api(self, content_hash: str) -> DbDisc | None:
+        data = self._graphql(IDENTIFY_QUERY, {"h": content_hash}, IDENTIFY_TIMEOUT)
+        nodes = (data.get("mediaItems") or {}).get("nodes") or []
+        for media in nodes:
+            for rel in media.get("releases") or []:
+                for d in rel.get("discs") or []:
+                    if (d.get("contentHash") or "").upper() != content_hash:
+                        continue
+                    disc = DbDisc(content_hash=content_hash, media_title=media.get("title") or "",
+                                  year=media.get("year"), media_type=media.get("type") or "",
+                                  release=rel.get("title") or "", disc_name=d.get("name") or "",
+                                  disc_format=d.get("format") or "", source="api")
+                    disc.titles = self._titles_for(disc, rel.get("slug") or "", int(d.get("index") or 1))
+                    return disc
+        return None
+
+    def _titles_for(self, disc: DbDisc, release_slug: str, disc_index: int) -> list[DbTitle]:
+        kind = "series" if disc.media_type.lower() == "series" else "movie"
+        folder = f"data/{kind}/{disc.media_title} ({disc.year})/{release_slug}"
+        url = RAW_URL + urllib.parse.quote(f"{folder}/disc{disc_index:02d}.json")
+        try:
+            data = json.loads(self._get(url))
+            if (data.get("ContentHash") or "").upper() == disc.content_hash:
+                return parse_repo_disc(data)
+            log.debug("TheDiscDB: %s has a different ContentHash", url)
+        except (LookupError_, ValueError) as exc:
+            log.debug("TheDiscDB: disc file %s not usable: %s", url, exc)
+        data = self._graphql(TITLES_QUERY, {"h": disc.content_hash}, TITLES_TIMEOUT)
+        for media in (data.get("mediaItems") or {}).get("nodes") or []:
+            for rel in media.get("releases") or []:
+                for d in rel.get("discs") or []:
+                    if (d.get("contentHash") or "").upper() == disc.content_hash:
+                        return parse_api_titles(d.get("titles") or [])
+        return []
+
+    # -- data-repo fallback
+    def _tree(self) -> list[str]:
+        """Paths of every discNN.json in the data repo; cached, refreshed at most daily."""
+        p = self.cache_dir / "_repo-tree.json"
+        try:
+            cached = json.loads(p.read_text(encoding="utf-8"))
+            if self.now() - cached.get("fetched", 0) < TREE_MAX_AGE:
+                return cached["paths"]
+        except (OSError, ValueError, KeyError):
+            cached = None
+        try:
+            data = json.loads(self._get(TREE_URL, timeout=30))
+        except (LookupError_, ValueError):
+            if cached:
+                return cached["paths"]  # stale is better than nothing
+            raise
+        paths = [e["path"] for e in data.get("tree", [])
+                 if e.get("type") == "blob" and re.search(r"/disc\d+\.json$", e["path"])]
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({"fetched": int(self.now()), "paths": paths}), encoding="utf-8")
+        return paths
+
+    def _lookup_repo_by_label(self, content_hash: str, label: str) -> DbDisc | None:
+        from discrip.naming import clean_label  # local import: naming imports nothing from here
+        want = _norm(clean_label(label)) if label else ""
+        if not want:
+            return None
+        candidates = []
+        for path in self._tree():
+            m = re.match(r"^data/(movie|series)/(.+) \((\d{4})\)/([^/]+)/disc(\d+)\.json$", path)
+            if m and _norm(m.group(2)) == want:
+                candidates.append((path, m))
+        for path, m in candidates[:MAX_FALLBACK_FILES]:
+            try:
+                data = json.loads(self._get(RAW_URL + urllib.parse.quote(path)))
+            except (LookupError_, ValueError):
+                continue
+            if (data.get("ContentHash") or "").upper() == content_hash:
+                return DbDisc(content_hash=content_hash, media_title=m.group(2), year=int(m.group(3)),
+                              media_type="Series" if m.group(1) == "series" else "Movie",
+                              release=m.group(4), disc_name=data.get("Name") or "",
+                              disc_format=data.get("Format") or "", titles=parse_repo_disc(data), source="repo")
+        return None
