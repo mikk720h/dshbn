@@ -71,6 +71,7 @@ class Session:
     episode_titles: dict = field(default_factory=dict)   # "3" -> "Episode title" (TMDB)
     tmdb_id: int | None = None
     pending_review: list = field(default_factory=list)   # discs ripped in watch mode, naming not final
+    track_choices: dict = field(default_factory=dict)    # track layout -> {"audio": [...], "subtitles": [...]}
 
     @property
     def file_name(self) -> str:
@@ -231,8 +232,12 @@ def _plan_titles(info: DiscInfo, sc: SeriesConfig, season: int, first_episode: i
                 continue
             kind = dt.item_type.lower()
             if kind == "episode":
-                plans.append(EpisodePlan(t, True, dt.season or season, dt.episode, dt.item_title, "episode",
-                                         "TheDiscDB", "thediscdb" if dt.item_title else ""))
+                # a title holding several episodes ("8-14"): names joined with " / " so that
+                # _expand_parts can hand one to each piece
+                names = dt.episode_names() if dt.episode_count > 1 else []
+                title = " / ".join(names) if names else dt.item_title
+                plans.append(EpisodePlan(t, True, dt.season or season, dt.episode, title, "episode",
+                                         "TheDiscDB", "thediscdb" if title else ""))
             elif kind in ("extra", "other", "deletedscene", "trailer"):
                 plans.append(EpisodePlan(t, sc.rip_extras, dt.season or season, None, dt.item_title, "extra",
                                          "TheDiscDB extra", "thediscdb"))

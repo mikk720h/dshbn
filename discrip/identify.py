@@ -62,6 +62,23 @@ def kind_from_info(info: DiscInfo) -> str | None:
     return None
 
 
+def thediscdb_client(cfg: Config) -> TheDiscDB:
+    return TheDiscDB(cfg.cache_dir / "thediscdb", cfg.thediscdb.api_key, cfg.thediscdb.api_key_header)
+
+
+def first_episode_from_db(cfg: Config, sc: "DiscScan", db_client: TheDiscDB | None = None) -> int | None:
+    """Where this disc's episodes start, counted from the release's earlier discs on TheDiscDB
+    (disc 2 after a 7-episode disc 1 -> 8). None when TheDiscDB can't tell."""
+    if not sc.db or not cfg.thediscdb.enabled or sc.db.media_type.lower() != "series":
+        return None
+    before = (db_client or thediscdb_client(cfg)).episodes_before(sc.db)
+    if before is None:
+        return None
+    log.info("TheDiscDB: %s is disc %d of %s; its episodes start at %d", sc.label, sc.db.disc_index,
+             sc.db.release or sc.db.media_title, before + 1)
+    return before + 1
+
+
 def scan(cfg: Config, tool: Tool, source: str, extra: list[str], db_client: TheDiscDB | None = None) -> DiscScan:
     """makemkvcon info (min length 0, so title ids match the rip) + ContentHash + TheDiscDB."""
     drive = resolve_drive(tool, source)
@@ -84,8 +101,7 @@ def scan(cfg: Config, tool: Tool, source: str, extra: list[str], db_client: TheD
         log.info("Disc isn't mounted (or has no BDMV/VIDEO_TS): skipping TheDiscDB")
 
     if sc.content_hash and cfg.thediscdb.enabled:
-        client = db_client or TheDiscDB(cfg.cache_dir / "thediscdb", cfg.thediscdb.api_key,
-                                        cfg.thediscdb.api_key_header)
+        client = db_client or thediscdb_client(cfg)
         sc.db = client.lookup(sc.content_hash, sc.label)
         if sc.db:
             log.info("TheDiscDB: %s (%s), %s — %s [%s]", sc.db.media_title, sc.db.year, sc.db.release,

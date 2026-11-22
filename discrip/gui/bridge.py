@@ -43,6 +43,9 @@ class GuiUI(UI):
     def __init__(self, bridge: Bridge, stop: threading.Event, interactive: bool = True):
         self.bridge, self.stop, self.interactive = bridge, stop, interactive
 
+    def cancelled(self) -> bool:
+        return self.stop.is_set()
+
     def _ask(self, kind: str, *args):
         if not self.interactive or self.stop.is_set():
             return None

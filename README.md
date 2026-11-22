@@ -198,7 +198,7 @@ variable:
 ## Development
 ```
 python -m unittest discover -s tests -t .      # or: pytest
-python build.py                                # PyInstaller build into dist/
+python build.py                                # PyInstaller build: Windows dist/windows/DiscRip/, Linux dist/
                                                # (pip install pyinstaller, + PySide6 for discrip-gui)
 ```
 The tests use fake `makemkvcon`, `HandBrakeCLI` and `mkvmerge` programs (`tests/stubs/`) and need no disc

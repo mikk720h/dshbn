@@ -109,6 +109,7 @@ class TrackDecision:
     stream: Stream
     keep: bool
     reason: str
+    merged: bool = False      # kept, but inside the track before it (no track of its own in the file)
 
 
 def predict_tracks(title: Title, langs: LanguagesConfig) -> list[TrackDecision]:
@@ -135,4 +136,19 @@ def predict_tracks(title: Title, langs: LanguagesConfig) -> list[TrackDecision]:
             out.append(TrackDecision(s, True, "wanted language"))
         else:
             out.append(TrackDecision(s, False, "other language"))
+    _mark_merged_forced(out)
     return out
+
+
+def _mark_merged_forced(decisions: list[TrackDecision]) -> None:
+    """MakeMKV writes a forced-only subtitle stream into the full subtitle track right before it
+    (same language), not as a track of its own: a disc listing 'eng, eng forced, eng, eng forced'
+    gives a file with 2 subtitle tracks. A forced stream without such a track stays separate."""
+    prev = None
+    for d in decisions:
+        if d.stream.type != "subtitle" or not d.keep:
+            continue
+        if d.stream.forced and prev is not None and not prev.stream.forced                 and prev.stream.lang == d.stream.lang:
+            d.merged = True
+            d.reason = "forced part of the subtitle track before it"
+        prev = d

@@ -12,7 +12,8 @@ from tests.test_pipeline import PRESET, Base, ScriptedUI
 
 
 def title_with_dupes(tid=1):
-    # audio: eng, dan, eng commentary; subs: eng, eng, dan, dan forced
+    # audio: eng, dan, eng commentary; subs: eng, eng, dan, dan forced. MakeMKV writes the forced
+    # Danish stream into the Danish track before it, so the file has 3 subtitle tracks: eng, eng, dan.
     t = make_title(tid, 7000, audio=("eng", "dan", "eng"), subs=("eng", "eng", "dan", "dan"))
     t.streams[3].attrs[AP_STREAM_FLAGS] = str(FLAG_DIRECTORS_COMMENTS)
     t.streams[3].attrs[AP_NAME] = "Director's commentary"
@@ -20,8 +21,8 @@ def title_with_dupes(tid=1):
     return t
 
 
-def langs(audio="all", subs="all"):
-    return LanguagesConfig(duplicate_audio=audio, duplicate_subtitles=subs)
+def langs(audio="all", subs="all", forced=True):
+    return LanguagesConfig(duplicate_audio=audio, duplicate_subtitles=subs, keep_forced_subtitles=forced)
 
 
 class ChooserTests(unittest.TestCase):
@@ -38,7 +39,7 @@ class ChooserTests(unittest.TestCase):
     def test_first(self):
         c = tracks.TrackChooser(langs("first", "first"), None).choose(title_with_dupes())
         self.assertEqual(c.audio, [1, 2])
-        self.assertEqual(c.subtitles, [1, 3, 4])           # forced Danish is its own group: kept
+        self.assertEqual(c.subtitles, [1, 3])              # forced Danish lives inside track 3
 
     def test_first_for_audio_only(self):
         c = tracks.TrackChooser(langs("first", "all"), None).choose(title_with_dupes())
@@ -59,7 +60,7 @@ class ChooserTests(unittest.TestCase):
 
     def test_ask_with_nobody_to_ask_keeps_first(self):
         c = tracks.TrackChooser(langs("ask", "first"), lambda t, g: None).choose(title_with_dupes())
-        self.assertEqual((c.audio, c.subtitles), ([1, 2], [1, 3, 4]))
+        self.assertEqual((c.audio, c.subtitles), ([1, 2], [1, 3]))
 
     def test_mixed_ask_and_first_only_asks_the_ask_kind(self):
         seen = []
@@ -69,7 +70,7 @@ class ChooserTests(unittest.TestCase):
             return {0: [3]}
         c = tracks.TrackChooser(langs("ask", "first"), ask).choose(title_with_dupes())
         self.assertEqual(seen, ["audio"])
-        self.assertEqual((c.audio, c.subtitles), ([2, 3], [1, 3, 4]))
+        self.assertEqual((c.audio, c.subtitles), ([2, 3], [1, 3]))
 
     def test_no_duplicates_no_choice(self):
         t = make_title(1, 7000, audio=("eng", "dan"), subs=("eng", "dan"))
@@ -78,16 +79,87 @@ class ChooserTests(unittest.TestCase):
     def test_check_against_file(self):
         c = tracks.TrackChooser(langs("first", "first"), None).choose(title_with_dupes())
         good = [Track("video", ""), Track("audio", "eng"), Track("audio", "dan"), Track("audio", "eng"),
-                Track("subtitle", "eng"), Track("subtitle", "eng"), Track("subtitle", "dan"), Track("subtitle", "dan")]
+                Track("subtitle", "eng"), Track("subtitle", "eng"), Track("subtitle", "dan")]
         self.assertIs(tracks.check_against_file(c, good), c)
         bad = [t for t in good if not (t.type == "audio" and t.lang == "dan")]
         c2 = tracks.check_against_file(c, bad)
-        self.assertEqual((c2.audio, c2.subtitles), (None, [1, 3, 4]))
+        self.assertEqual((c2.audio, c2.subtitles), (None, [1, 3]))
         self.assertIs(tracks.check_against_file(c, None), c)          # no mkvmerge: trust the scan
+
+    def test_best_audio_picks_quality_not_position(self):
+        from discrip.robot import AP_AUDIO_CHANNELS, AP_BITRATE, AP_CHANNEL_LAYOUT, AP_CODEC_ID, AP_CODEC_SHORT
+        # English: DD 2.0 (first), commentary TrueHD 7.1, DTS-HD MA 5.1, DTS-HD MA 7.1; Danish: one DD 5.1
+        t = make_title(1, 7000, audio=("eng", "eng", "eng", "eng", "dan"), subs=())
+        spec = [("A_AC3", "DD", "2.0", "448 Kb/s"), ("A_TRUEHD", "TrueHD", "7.1", "4 Mb/s"),
+                ("A_DTS", "DTS-HD MA", "5.1", "3.5 Mb/s"), ("A_DTS", "DTS-HD MA", "7.1", "4.2 Mb/s"),
+                ("A_AC3", "DD", "5.1", "640 Kb/s")]
+        for st, (cid, short, layout, rate) in zip(t.streams[1:], spec):
+            st.attrs.update({AP_CODEC_ID: cid, AP_CODEC_SHORT: short, AP_CHANNEL_LAYOUT: layout, AP_BITRATE: rate})
+        t.streams[2].attrs[AP_STREAM_FLAGS] = str(FLAG_DIRECTORS_COMMENTS)       # the TrueHD is a commentary
+        c = tracks.TrackChooser(langs("best", "all"), None).choose(t)
+        self.assertEqual(c.audio, [4, 5])          # DTS-HD MA 7.1 English + the only Danish track
+        # channels decide between equal formats; MakeMKV's channel count wins over the layout text
+        t.streams[4].attrs[AP_AUDIO_CHANNELS] = "6"
+        t.streams[3].attrs[AP_AUDIO_CHANNELS] = "8"
+        self.assertEqual(tracks.TrackChooser(langs("best", "all"), None).choose(t).audio, [3, 5])
+        from discrip.robot import Stream
+        self.assertEqual([tracks._channels(Stream(0, {AP_CHANNEL_LAYOUT: lay}))
+                          for lay in ("5.1(side)", "7.1", "stereo", "mono", "")], [6, 8, 2, 1, 0])
+
+    def test_best_never_keeps_only_a_commentary_when_a_main_track_exists(self):
+        c = tracks.TrackChooser(langs("best", "best"), None).choose(title_with_dupes())
+        self.assertEqual(c.audio, [1, 2])                       # plain English over the commentary
+        self.assertEqual(c.subtitles, [1, 3])                   # first English sub + the Danish one
+
+    def test_best_subtitles_skip_a_commentary_track(self):
+        t = title_with_dupes()
+        t.streams[4].attrs[AP_NAME] = "Commentary subtitles"    # first English subtitle is a commentary
+        c = tracks.TrackChooser(langs("all", "best"), None).choose(t)
+        self.assertEqual((c.audio, c.subtitles), (None, [2, 3]))
+
+    def test_drop_forced_keeps_one_full_track_per_language(self):
+        # subs: eng, dan, eng forced. The forced English follows the Danish track, so MakeMKV writes it
+        # as a track of its own (3 tracks); with keep_forced_subtitles = false it goes.
+        t = make_title(1, 7000, audio=("eng",), subs=("eng", "dan", "eng"))
+        t.streams[4].attrs[AP_STREAM_FLAGS] = str(FLAG_FORCED_SUBTITLES)
+        c = tracks.TrackChooser(langs("all", "all", forced=False), None).choose(t)
+        self.assertEqual((c.audio, c.subtitles), (None, [1, 2]))
+        self.assertIsNone(tracks.TrackChooser(langs(), None).choose(t))               # default: keep it
+        # forced streams MakeMKV folds into the full track can't be dropped and aren't counted
+        self.assertIsNone(tracks.TrackChooser(langs("all", "all", forced=False), None).choose(title_with_dupes()))
+
+    def test_forced_stream_after_its_full_track_is_not_a_track(self):
+        # Evangelion: eng, eng forced, eng, eng forced, ... -> the file has half as many tracks
+        t = make_title(1, 7000, audio=("eng",), subs=("eng", "eng", "eng", "eng"))
+        for st in (t.streams[3], t.streams[5]):
+            st.attrs[AP_STREAM_FLAGS] = str(FLAG_FORCED_SUBTITLES)
+        self.assertEqual(len(tracks.kept_streams(t, langs())["subtitle"]), 2)
+        c = tracks.TrackChooser(langs("all", "best", forced=False), None).choose(t)
+        self.assertEqual(c.subtitles, [1])
+
+    def test_forced_track_is_kept_when_it_is_the_only_one_in_its_language(self):
+        t = make_title(1, 7000, audio=("eng",), subs=("eng", "dan"))
+        t.streams[3].attrs[AP_STREAM_FLAGS] = str(FLAG_FORCED_SUBTITLES)   # Danish exists only as forced
+        self.assertIsNone(tracks.TrackChooser(langs(forced=False), None).choose(t))
+
+    def test_ask_is_not_asked_about_forced_tracks_that_are_dropped(self):
+        t = make_title(1, 7000, audio=("eng",), subs=("eng", "eng", "eng"))
+        t.streams[3].attrs[AP_STREAM_FLAGS] = str(FLAG_FORCED_SUBTITLES)
+        t.streams[4].attrs[AP_STREAM_FLAGS] = str(FLAG_FORCED_SUBTITLES)
+        asked = []
+        c = tracks.TrackChooser(langs("all", "ask", forced=False),
+                                lambda title, groups: asked.append(groups) or {}).choose(t)
+        self.assertEqual(asked, [])
+        self.assertEqual(c.subtitles, [1])
 
     def test_config(self):
         cfg = make_config(Path("/tmp"), languages={"duplicate_audio": "ask"})
         self.assertEqual((cfg.languages.duplicate_audio, cfg.languages.duplicate_subtitles), ("ask", "all"))
+        self.assertEqual(make_config(Path("/tmp"), languages={"duplicate_audio": "best"}).languages.duplicate_audio,
+                         "best")
+        self.assertTrue(make_config(Path("/tmp")).languages.keep_forced_subtitles)
+        self.assertFalse(make_config(Path("/tmp"), languages={"keep_forced_subtitles": False})
+                         .languages.keep_forced_subtitles)
         with self.assertRaises(ConfigError) as cm:
             parse_config({"languages": {"duplicate_subtitles": "second"}}, Path("/tmp"))
         self.assertIn("duplicate_subtitles", str(cm.exception))
@@ -174,3 +246,55 @@ class PipelineTrackTests(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MostLinesTests(unittest.TestCase):
+    def evangelion(self):
+        t = make_title(1, 1400, audio=("eng", "jpn"), subs=("eng", "eng", "eng", "eng"))
+        return t
+
+    def test_most_waits_for_the_rip_then_keeps_the_busiest_track(self):
+        c = tracks.TrackChooser(langs("best", "most"), None).choose(self.evangelion())
+        self.assertEqual((c.subtitles, c.by_lines), (None, [[1, 2, 3, 4]]))     # all kept until counted
+        c = tracks.apply_line_counts(c, {1: 22, 2: 404, 3: 378, 4: 510})
+        self.assertEqual((c.subtitles, c.by_lines), ([4], []))
+
+    def test_most_without_counts_keeps_the_first(self):
+        c = tracks.TrackChooser(langs("all", "most"), None).choose(self.evangelion())
+        self.assertEqual(tracks.apply_line_counts(c, None).subtitles, [1])
+
+    def test_most_per_language_and_ties(self):
+        t = make_title(1, 1400, audio=("eng",), subs=("eng", "dan", "eng", "dan"))
+        c = tracks.TrackChooser(langs("all", "most"), None).choose(t)
+        c = tracks.apply_line_counts(c, {1: 300, 2: 50, 3: 300, 4: 60})
+        self.assertEqual(c.subtitles, [1, 4])          # tie -> first English; more lines -> Danish 4
+
+    def test_mismatched_file_keeps_everything(self):
+        c = tracks.TrackChooser(langs("all", "most"), None).choose(self.evangelion())
+        three = [Track("video", ""), Track("audio", "eng"), Track("audio", "jpn")] + [Track("subtitle", "eng")] * 3
+        self.assertIsNone(tracks.check_against_file(c, three))
+
+
+class MemoryTests(unittest.TestCase):
+    def test_counted_choice_is_reused_from_memory(self):
+        t = make_title(1, 1400, audio=("eng",), subs=("eng", "eng", "eng", "eng"))
+        c = tracks.TrackChooser(langs("all", "most"), None).choose(t)
+        c = tracks.apply_line_counts(c, {1: 22, 2: 404, 3: 378, 4: 510})
+        self.assertEqual((c.decided, c.subtitles), ("lines", [4]))
+        memory = {c.signature: {"audio": c.audio, "subtitles": c.subtitles}}
+        again = tracks.TrackChooser(langs("all", "most"), None, memory).choose(
+            make_title(7, 1500, audio=("eng",), subs=("eng", "eng", "eng", "eng")))   # same layout, next disc
+        self.assertEqual((again.decided, again.subtitles, again.by_lines), ("memory", [4], []))
+        other = tracks.TrackChooser(langs("all", "most"), None, memory).choose(
+            make_title(8, 1500, audio=("eng",), subs=("eng", "eng", "eng")))          # different layout
+        self.assertEqual(other.decided, "")
+
+    def test_asked_choice_is_marked_and_rules_are_not(self):
+        c = tracks.TrackChooser(langs("ask", "all"), lambda t, g: {0: [3]}).choose(title_with_dupes())
+        self.assertEqual(c.decided, "ask")
+        self.assertEqual(tracks.TrackChooser(langs("best", "best"), None).choose(title_with_dupes()).decided, "")
+
+    def test_a_choice_that_did_not_fit_is_not_remembered(self):
+        c = tracks.TrackChooser(langs("ask", "all"), lambda t, g: {0: [3]}).choose(title_with_dupes())
+        c = tracks.check_against_file(c, [Track("video", ""), Track("audio", "eng")])
+        self.assertIsNone(c)

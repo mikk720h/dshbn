@@ -241,6 +241,36 @@ poll_interval_seconds = 2
         s._save()
         self.assertEqual(load_config(self.cfg.source)[0].handbrake.dvd_preset_name, "")
 
+    def test_encode_label_while_a_disc_rips(self):
+        from discrip.jobqueue import Job
+        self.queue_job = self.win.queue.add(Job("a.mkv", "A.mkv", "p.json", "P", label="Show S01E01"))
+        with self.win.queue.ripping():
+            self.win.refresh_queue()
+            self.assertEqual(self.win.enc_label.text(), "Encoding starts when the disc is ripped")
+            self.win.worker.current = self.queue_job                   # an encode was running
+            self.win.refresh_queue()
+            self.assertIn("paused while the disc rips", self.win.enc_label.text())
+            self.win.worker.current = None
+
+    def test_subtitle_check_window(self):
+        from PySide6.QtWidgets import QDialogButtonBox
+        from discrip import subcheck
+        from discrip.gui.dialogs import SubtitleCheckDialog
+        from tests.stubs.pgs import make_sup
+        reports = [subcheck.TrackReport(n, n + 1, "eng", events=subcheck.parse_sup(make_sup(lines)))
+                   for n, lines in ((1, 3), (2, 12), (3, 9))]
+        moments = subcheck.sample_moments(reports, 4)
+        dlg = SubtitleCheckDialog(Path("ep.mkv"), reports, moments, "file")
+        self.assertEqual(dlg.picks(), [2])                       # the busiest track is ticked
+        ok = dlg.bb.button(QDialogButtonBox.Ok)
+        self.assertIn("Keep only", ok.text())
+        dlg.boxes[1].setChecked(False)
+        self.assertFalse(ok.isEnabled())                         # nothing ticked: nothing to keep
+        dlg.boxes[2].setChecked(True)
+        self.assertEqual(dlg.picks(), [3])
+        queue_dlg = SubtitleCheckDialog(Path("r.mkv"), reports, moments, "queue")
+        self.assertIn("this disc", queue_dlg.bb.button(QDialogButtonBox.Ok).text())
+
     def test_close_while_busy_asks(self):
         self.win.worker.current = object()   # pretend an encode is running
         with mock.patch("PySide6.QtWidgets.QMessageBox.exec") as ex, \

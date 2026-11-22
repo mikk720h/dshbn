@@ -266,11 +266,25 @@ def main(argv):
         with open(out, "wb") as fh:
             fh.write(b"\x1a\x45\xdf\xa3" + b"\0" * 4096)
         sel = apply_rule(rule, t["streams"], fav)
-        tracks = [{"type": {"Subtitles": "subtitles"}.get(s[0], s[0].lower()), "lang": s[1] or "und", "codec": s[4]}
-                  for s, keep in zip(t["streams"], sel) if keep]
+        tracks, prev_sub = [], None
+        for s, keep in zip(t["streams"], sel):
+            if not keep:
+                continue
+            if s[0] == "Subtitles":
+                # like MakeMKV: a forced-only stream goes into the full subtitle track right before it
+                if s[5] & 4096 and prev_sub is not None and not prev_sub[5] & 4096 and prev_sub[1] == s[1]:
+                    prev_sub = s
+                    continue
+                prev_sub = s
+            tracks.append({"type": {"Subtitles": "subtitles"}.get(s[0], s[0].lower()), "lang": s[1] or "und",
+                           "codec": s[4]})
+        sub_lines = iter(t.get("sub_lines", []))      # lines per written subtitle track (subtitle checks)
+        for tr in tracks:
+            if tr["type"] == "subtitles":
+                tr["lines"] = next(sub_lines, 3)
         duration = secs(t["duration"]) + float(os.environ.get("FAKE_MAKEMKV_DURATION_OFFSET", "0"))
         with open(out + ".tracks.json", "w") as fh:
-            json.dump({"duration": duration, "tracks": tracks}, fh)
+            json.dump({"duration": duration, "tracks": tracks, "chapters": t.get("chapter_times", [])}, fh)
         print(f'MSG:5036,0,1,"Copy complete. 1 titles saved.","Copy complete. %1 titles saved.","1"')
         return 0
 

@@ -61,6 +61,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--year", type=int)
     s.add_argument("--delete", action="store_true", help="delete the source file(s) after a verified encode")
 
+    s = sub.add_parser("subs", help="show what is in a file's subtitle tracks (lines + sample pictures)")
+    s.add_argument("path", help="an .mkv file (a rip or a finished encode)")
+    s.add_argument("--keep", help="keep only these subtitle tracks in the file, e.g. 4 or 2,4 (nothing re-encoded)")
+
+    s = sub.add_parser("names", help="name the audio tracks of finished .mkv files after what is in them")
+    s.add_argument("path", help="an .mkv file or a folder (searched with its subfolders)")
+
     s = sub.add_parser("queue", help="show the encode queue")
     s.add_argument("--retry", action="store_true", help="re-queue failed jobs")
     s.add_argument("--clear", action="store_true", help="remove finished jobs from the list")
@@ -294,11 +301,15 @@ def cmd_scan(cfg, args) -> int:
     guess = series.detect_mode(sc.info, sc.db, cfg.series, args.mode, session is not None)
     log.info("Looks like a %s (%s)%s", guess.mode, guess.reason, " — would ask to confirm" if guess.confirm else "")
     if guess.mode == "series":
-        s = session or series.Session(sc.db.media_title if sc.db else "Show", 1)
+        s = session or series.Session(sc.db.media_title if sc.db else "Show", sc.db.season if sc.db else 1,
+                                      year=sc.db.year if sc.db else None)
         from discrip.pipeline import episode_parts
-        plans, source_name = series.plan_episodes(sc.info, cfg.series, s.season, s.next_episode, sc.db,
+        first = identify.first_episode_from_db(cfg, sc) or s.next_episode
+        plans, source_name = series.plan_episodes(sc.info, cfg.series, s.season, first, sc.db,
                                                   parts=episode_parts(cfg, sc))
-        series.apply_known_titles(plans, session)
+        if cfg.tmdb.api_key:
+            series.tmdb_fill_titles(s, cfg.tmdb.api_key)     # a scan's own session isn't saved
+        series.apply_known_titles(plans, s)
         print(cliui.episode_table(plans, s.show, cfg.series.naming), flush=True)
         log.info("Episode numbers from: %s", source_name)
         return 0
@@ -333,6 +344,9 @@ def cmd_rip(cfg, args) -> int:
         ui.finish()
     if result.ripped and cfg.behavior.eject_when_done and not args.no_eject and not source.startswith(("iso:", "file:")):
         discplatform.eject(discplatform._drive_for(tools.makemkvcon, source), source)
+    if result.ripped:
+        from discrip import sounds
+        sounds.disc_done(cfg)                    # time for the next disc; encoding follows
     if args.no_encode:
         for p in result.ripped:
             log.info("Ripped: %s", p)
@@ -514,8 +528,62 @@ def cmd_gui(cfg, args) -> int:
     return run(cfg)
 
 
+def cmd_subs(cfg, args) -> int:
+    from discrip import subcheck
+    from discrip.naming import safe_name
+    path = Path(args.path).expanduser()
+    if not path.is_file():
+        log.error("No such file: %s", path)
+        return 1
+    tools = detect_tools(cfg)
+    if args.keep:
+        try:
+            keep = [int(x) for x in args.keep.replace(" ", "").split(",") if x]
+            subcheck.keep_subtitles(tools.mkvmerge, path, keep)
+        except (ValueError, subcheck.SubCheckError) as exc:
+            log.error("%s", exc)
+            return 1
+        log.info("%s now has subtitle track(s) %s only.", path.name, args.keep)
+        return 0
+    try:
+        reports = subcheck.check_file(tools.mkvmerge, path)
+    except subcheck.SubCheckError as exc:
+        log.error("%s", exc)
+        return 1
+    if not reports:
+        log.info("%s has no subtitle tracks.", path.name)
+        return 0
+    for r in reports:
+        log.info("  subtitle %d  %-4s %5d lines  %5.1f min on screen%s%s", r.number, r.language, r.lines,
+                 r.on_screen / 60, f"  \"{r.name}\"" if r.name else "", "  forced" if r.forced else "")
+    page = subcheck.write_page(path, reports, cfg.state_dir / "subcheck" / safe_name(path.stem))
+    log.info("Sample pictures, side by side: %s", page)
+    return 0
+
+
+def cmd_names(cfg, args) -> int:
+    from discrip import tracknames
+    path = Path(args.path).expanduser()
+    files = [path] if path.is_file() else sorted(p for p in path.rglob("*.mkv") if ".incomplete." not in p.name)
+    if not files:
+        log.error("No .mkv files in %s", path)
+        return 1
+    tools = detect_tools(cfg)
+    if tools.mkvmerge is None:
+        log.error("Naming tracks needs MKVToolNix (mkvmerge + mkvpropedit).")
+        return 1
+    failed = 0
+    for f in files:
+        names = tracknames.name_audio_tracks(tools.mkvmerge, f)
+        if names is None:
+            failed += 1
+        else:
+            log.info("%s: %s", f.name, "; ".join(names) or "no audio")
+    return 1 if failed else 0
+
+
 COMMANDS = {"check": cmd_check, "scan": cmd_scan, "rip": cmd_rip, "watch": cmd_watch, "encode": cmd_encode,
-            "queue": cmd_queue, "series": cmd_series, "gui": cmd_gui}
+            "queue": cmd_queue, "series": cmd_series, "gui": cmd_gui, "subs": cmd_subs, "names": cmd_names}
 
 
 # --------------------------------------------------------------------------- main

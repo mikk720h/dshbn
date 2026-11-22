@@ -18,9 +18,10 @@ from discrip.proc import ProcessError
 from discrip.robot import Drive
 from discrip.titlepick import TitlePickError
 from discrip.tools import Toolset
+from discrip.playlist import SplitError
 from discrip.verify import VerifyError
 
-DISC_ERRORS = (MakeMKVError, VerifyError, TitlePickError, ProcessError, HandBrakeError, OSError)
+DISC_ERRORS = (MakeMKVError, VerifyError, TitlePickError, ProcessError, HandBrakeError, SplitError, OSError)
 
 
 def watch_loop(cfg: Config, tools: Toolset, queue: EncodeQueue, source: str, stop: threading.Event, *,
@@ -44,6 +45,8 @@ def watch_loop(cfg: Config, tools: Toolset, queue: EncodeQueue, source: str, sto
             result = pipeline.rip_disc(cfg, tools, queue, pipeline.RipOptions(source=source, mode=mode), ui)
             if result.flagged:
                 log.warning("FLAGGED '%s': %s", result.label, result.flagged)
+        except pipeline.Cancelled:
+            break
         except DISC_ERRORS as exc:
             error = exc
             log.error("FLAGGED disc '%s': %s", drive.disc_name, exc)
@@ -52,6 +55,9 @@ def watch_loop(cfg: Config, tools: Toolset, queue: EncodeQueue, source: str, sto
             on_result(result, error)
         if cfg.behavior.eject_when_done:
             discplatform.eject(drive, source)
+        if result is not None or error is not None:
+            from discrip import sounds
+            sounds.disc_done(cfg, ok=error is None)
         discplatform.wait_for_removal(tools.makemkvcon, source, drive, interval, stop)
         pending = queue.counts().get("pending", 0)
         if pending:

@@ -12,7 +12,7 @@ from pathlib import Path
 
 CONFIG_NAME = "config.toml"
 LANG_RE = re.compile(r"^[a-z]{3}$")
-DUPLICATE_MODES = ("all", "first", "ask")
+DUPLICATE_MODES = ("all", "first", "best", "most", "ask")
 TITLE_MODES = ("longest", "auto", "all", "ask")  # longest/auto = automatic pick
 CUTS = ("ask", "theatrical", "extended")
 SELECTION_METHODS = ("settings", "profile", "auto")
@@ -52,9 +52,14 @@ class LanguagesConfig:
     keep_untagged: bool = True
     preferred: str = "dan"
     # Two or more tracks of the same kind + language (e.g. English and English commentary):
-    # "all" keeps them all, "first" keeps the first, "ask" asks which (first when nobody can answer).
+    # "all" keeps them all, "first" keeps the first, "best" keeps the best one (main track, best format,
+    # most channels), "most" (subtitles) keeps the one with the most lines, counted after the rip
+    # (on anime the English-dub captions), "ask" asks which (first when nobody can answer).
     duplicate_audio: str = "all"
     duplicate_subtitles: str = "all"
+    # Forced subtitles (only signs / foreign-language lines). False = drop them when the same
+    # language has a full subtitle track (a language with only a forced track keeps it).
+    keep_forced_subtitles: bool = True
 
     def with_extra(self, codes: list[str]) -> LanguagesConfig:
         """A copy that also keeps `codes` (audio and subtitles), e.g. German for one disc."""
@@ -109,6 +114,7 @@ class SeriesConfig:
     max_episode_seconds: int = 5400
     naming: str = "{show} - S{season:02}E{episode:02} - {episode_title}"
     rip_extras: bool = False
+    remember_tracks: bool = True   # reuse a track choice (counted or asked) on later discs of the show
 
 
 @dataclass
@@ -130,6 +136,8 @@ class BehaviorConfig:
     eject_when_done: bool = True
     naming: str = "{title} ({year})"
     poll_interval_seconds: int = 5
+    encode_while_ripping: bool = False   # False = rip the whole disc first, so it comes out sooner
+    sound_when_done: bool = True         # a sound when a disc is ripped (time to swap) or a rip fails
 
 
 @dataclass
@@ -352,6 +360,7 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         preferred=s.str("preferred", "dan").strip().lower(),
         duplicate_audio=s.choice("duplicate_audio", "all", DUPLICATE_MODES),
         duplicate_subtitles=s.choice("duplicate_subtitles", "all", DUPLICATE_MODES),
+        keep_forced_subtitles=s.bool("keep_forced_subtitles", True),
     )
     if not langs.audio:
         errors.append("[languages] audio must list at least one language")
@@ -401,6 +410,8 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         eject_when_done=s.bool("eject_when_done", True),
         naming=s.str("naming", "{title} ({year})"),
         poll_interval_seconds=s.int("poll_interval_seconds", 5, minimum=1),
+        encode_while_ripping=s.bool("encode_while_ripping", False),
+        sound_when_done=s.bool("sound_when_done", True),
     )
     if "{title}" not in bh.naming:
         errors.append("[behavior] naming must contain {title}")
@@ -417,6 +428,7 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         max_episode_seconds=s.int("max_episode_seconds", 5400, minimum=1),
         naming=s.str("naming", "{show} - S{season:02}E{episode:02} - {episode_title}"),
         rip_extras=s.bool("rip_extras", False),
+        remember_tracks=s.bool("remember_tracks", True),
     )
     if se.max_episode_seconds <= se.min_episode_seconds:
         errors.append("[series] max_episode_seconds must be larger than min_episode_seconds")

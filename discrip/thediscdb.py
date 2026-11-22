@@ -39,6 +39,7 @@ FETCH_TIMEOUT = 15
 TREE_MAX_AGE = 24 * 3600
 NEGATIVE_MAX_AGE = 7 * 24 * 3600   # re-ask about unknown discs after a week
 MAX_FALLBACK_FILES = 12
+CACHE_VERSION = 2          # 2: episode ranges ("8-14"), release slug and disc number kept
 
 IDENTIFY_QUERY = """query Identify($h: String!) {
   mediaItems(first: 5, where: { releases: { some: { discs: { some: { contentHash: { eq: $h } } } } } }) {
@@ -79,6 +80,25 @@ class DbTitle:
     segment_map: str = ""
     season: int | None = None   # series discs
     episode: int | None = None
+    episode_last: int | None = None   # a title holding several episodes: "8-14" -> episode 8, last 14
+
+    @property
+    def episode_count(self) -> int:
+        if self.episode is not None and self.episode_last is not None and self.episode_last >= self.episode:
+            return self.episode_last - self.episode + 1
+        return 1
+
+    def episode_names(self) -> list[str]:
+        """One name per episode for a title holding several, split on " / " or ", " but only when
+        that gives exactly the right number (episode names may contain commas themselves)."""
+        n = self.episode_count
+        if n < 2:
+            return [self.item_title] if self.item_title else []
+        for sep in (" / ", ", "):
+            names = [x.strip() for x in self.item_title.split(sep)]
+            if len(names) == n and all(names):
+                return names
+        return []
 
 
 @dataclass
@@ -92,6 +112,16 @@ class DbDisc:
     disc_format: str = ""
     titles: list[DbTitle] = field(default_factory=list)
     source: str = "api"       # api | repo | cache
+    release_slug: str = ""    # where the release lives in TheDiscDB's data (for its other discs)
+    disc_index: int = 0       # 1 = first disc of the release
+    episodes_before: int | None = None   # episodes of this season on the release's earlier discs
+
+    @property
+    def season(self) -> int:
+        """The season most of this disc's episodes belong to (1 when TheDiscDB doesn't say)."""
+        from collections import Counter
+        seasons = Counter(t.season for t in self.titles if t.item_type.lower() == "episode" and t.season)
+        return seasons.most_common(1)[0][0] if seasons else 1
 
     @property
     def main_features(self) -> list[DbTitle]:
@@ -104,7 +134,8 @@ class DbDisc:
     def from_json(cls, d: dict) -> "DbDisc":
         d = dict(d)
         d["titles"] = [DbTitle(**t) for t in d.get("titles", [])]
-        return cls(**d)
+        known = set(cls.__dataclass_fields__)
+        return cls(**{k: v for k, v in d.items() if k in known})
 
 
 def parse_repo_disc(data: dict) -> list[DbTitle]:
@@ -121,7 +152,8 @@ def parse_repo_disc(data: dict) -> list[DbTitle]:
             item_type=item.get("Type", "") or "",
             segment_map=t.get("SegmentMap", "") or "",
             season=_opt_int(item.get("Season")),
-            episode=_opt_int(item.get("Episode")),
+            episode=_episode_range(item.get("Episode"))[0],
+            episode_last=_episode_range(item.get("Episode"))[1],
         ))
     return out
 
@@ -139,9 +171,37 @@ def parse_api_titles(titles: list[dict]) -> list[DbTitle]:
             item_type=item.get("type") or "",
             segment_map=t.get("segmentMap") or "",
             season=_opt_int(item.get("season") or t.get("season")),
-            episode=_opt_int(item.get("episode") or t.get("episode")),
+            episode=_episode_range(item.get("episode") or t.get("episode"))[0],
+            episode_last=_episode_range(item.get("episode") or t.get("episode"))[1],
         ))
     return out
+
+
+def _episode_range(v) -> tuple[int | None, int | None]:
+    """'8' -> (8, None); '8-14' -> (8, 14); anything else -> (None, None)."""
+    m = re.fullmatch(r"\s*(\d+)\s*(?:[-–]\s*(\d+)\s*)?", str(v)) if v not in (None, "") else None
+    if not m:
+        return None, None
+    return int(m.group(1)), (int(m.group(2)) if m.group(2) else None)
+
+
+def _after_disc(titles: list[DbTitle], season: int, before: int) -> int:
+    """Last episode number of `season` after one more disc: its highest numbered episode when
+    TheDiscDB numbers them, else `before` plus the episodes on it (several names joined by " / " in
+    one title count separately; the same name twice counts once)."""
+    eps = [t for t in titles if t.item_type.lower() == "episode" and (t.season or season) == season]
+    numbers = [t.episode_last or t.episode for t in eps if t.episode]
+    if numbers:
+        return max(before, max(numbers))
+    names: set[str] = set()
+    unnamed = 0
+    for t in eps:
+        parts = [n.strip().lower() for n in t.item_title.split(" / ") if n.strip()]
+        if parts:
+            names.update(parts)
+        else:
+            unnamed += 1
+    return before + len(names) + unnamed
 
 
 def _opt_int(v) -> int | None:
@@ -205,6 +265,8 @@ class TheDiscDB:
             data = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return False, None
+        if data.get("found") and data.get("v", 1) < CACHE_VERSION:
+            return False, None                   # saved by an older DiscRip that missed some fields
         if data.get("found"):
             disc = DbDisc.from_json(data["disc"])
             disc.source = "cache"
@@ -215,7 +277,7 @@ class TheDiscDB:
 
     def _write_cache(self, content_hash: str, disc: DbDisc | None) -> None:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        payload = {"found": disc is not None, "checked": int(self.now())}
+        payload = {"found": disc is not None, "checked": int(self.now()), "v": CACHE_VERSION}
         if disc:
             payload["disc"] = disc.to_json()
         self._cache_file(content_hash).write_text(json.dumps(payload, indent=1), encoding="utf-8")
@@ -242,6 +304,37 @@ class TheDiscDB:
         self._write_cache(content_hash, disc)
         return disc
 
+    def episodes_before(self, disc: DbDisc) -> int | None:
+        """How many episodes of this disc's season are on the release's earlier discs, from
+        TheDiscDB's data (disc 2 of a box set whose disc 1 holds 7 episodes -> 7). None when it
+        can't be told (not a series, an earlier disc missing from the data, network down)."""
+        if disc.media_type.lower() != "series":
+            return None
+        if disc.episodes_before is not None:
+            return disc.episodes_before
+        if not disc.release_slug or not disc.disc_index:          # cached before DiscRip kept these
+            try:
+                fresh = self._lookup_api(disc.content_hash)
+            except LookupError_ as exc:
+                log.info("TheDiscDB: can't tell which disc of the set this is (%s)", exc)
+                return None
+            if not fresh or not fresh.release_slug or not fresh.disc_index:
+                return None
+            disc.release_slug, disc.disc_index = fresh.release_slug, fresh.disc_index
+        season, total = disc.season, 0
+        folder = f"data/series/{disc.media_title} ({disc.year})/{disc.release_slug}"
+        for n in range(1, disc.disc_index):
+            try:
+                data = json.loads(self._get(RAW_URL + urllib.parse.quote(f"{folder}/disc{n:02d}.json")))
+            except (LookupError_, ValueError) as exc:
+                log.info("TheDiscDB: disc %d of %s isn't available (%s); episode numbers not set from it",
+                         n, disc.release, exc)
+                return None
+            total = _after_disc(parse_repo_disc(data), season, total)
+        disc.episodes_before = total
+        self._write_cache(disc.content_hash, disc)
+        return total
+
     def _lookup_api(self, content_hash: str) -> DbDisc | None:
         data = self._graphql(IDENTIFY_QUERY, {"h": content_hash}, IDENTIFY_TIMEOUT)
         nodes = (data.get("mediaItems") or {}).get("nodes") or []
@@ -253,7 +346,8 @@ class TheDiscDB:
                     disc = DbDisc(content_hash=content_hash, media_title=media.get("title") or "",
                                   year=media.get("year"), media_type=media.get("type") or "",
                                   release=rel.get("title") or "", disc_name=d.get("name") or "",
-                                  disc_format=d.get("format") or "", source="api")
+                                  disc_format=d.get("format") or "", source="api",
+                                  release_slug=rel.get("slug") or "", disc_index=int(d.get("index") or 0))
                     disc.titles = self._titles_for(disc, rel.get("slug") or "", int(d.get("index") or 1))
                     return disc
         return None
@@ -318,5 +412,6 @@ class TheDiscDB:
                 return DbDisc(content_hash=content_hash, media_title=m.group(2), year=int(m.group(3)),
                               media_type="Series" if m.group(1) == "series" else "Movie",
                               release=m.group(4), disc_name=data.get("Name") or "",
-                              disc_format=data.get("Format") or "", titles=parse_repo_disc(data), source="repo")
+                              disc_format=data.get("Format") or "", titles=parse_repo_disc(data), source="repo",
+                              release_slug=m.group(4), disc_index=int(m.group(5)))
         return None

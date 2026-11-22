@@ -1,5 +1,6 @@
 # PyInstaller spec for DiscRip.  Build with:  python build.py   (or: pyinstaller packaging/discrip.spec)
-#   Windows: one-folder build  dist/discrip/  (discrip.exe [+ discrip-gui.exe]) - fewer antivirus false positives
+#   Windows: one-folder build  dist/windows/DiscRip/  (discrip.exe [+ discrip-gui.exe]) - starts faster
+#            and gets fewer antivirus false positives than a one-file exe
 #   Linux:   single-file builds dist/discrip [+ dist/discrip-gui]
 # The GUI exe is added automatically when PySide6 is installed and discrip/gui exists.
 import importlib.util
@@ -10,6 +11,8 @@ from pathlib import Path
 ROOT = Path(SPECPATH).parent
 WINDOWS = sys.platform == "win32"
 HAVE_GUI = (ROOT / "discrip" / "gui").is_dir() and importlib.util.find_spec("PySide6") is not None
+ICON = ROOT / "packaging" / "discrip.ico"          # made by build.py
+icon = [str(ICON)] if ICON.exists() else None
 
 datas = [(str(ROOT / "config.example.toml"), ".")]
 # Only the Qt parts the GUI uses; keeps the build far smaller than "all of PySide6".
@@ -18,9 +21,25 @@ gui_excludes = ["PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide
                 "PySide6.QtPdf", "PySide6.QtSql", "PySide6.QtBluetooth", "PySide6.QtPositioning"]
 
 
+# Qt files DiscRip never uses (it draws plain widgets, needs no OpenGL, QML, PDF or Qt networking;
+# its own HTTPS goes through Python's ssl, whose libcrypto/libssl stay). About 60 MB less.
+UNUSED = ("opengl32sw.dll", "qt6quick", "qt6qml", "qt6pdf", "qt6opengl", "qt6network", "qtnetwork.pyd",
+          "qt6virtualkeyboard", "qdirect2d", "plugins/tls/", "plugins/networkinformation/",
+          "plugins/platforminputcontexts/", "plugins/generic/", "qtiff", "qwebp", "qicns", "qtga", "qwbmp",
+          "qjpeg", "qpdf", "libcrypto-3-x64", "libssl-3-x64", "pyside6/translations/")
+
+
+def unused(path):
+    p = path.replace("\\", "/").lower()
+    return any(u in p for u in UNUSED)
+
+
 def analysis(script, gui):
-    return Analysis([str(ROOT / "packaging" / script)], pathex=[str(ROOT)], datas=datas,
-                    excludes=(gui_excludes if gui else ["PySide6", "tkinter"]), noarchive=False)
+    a = Analysis([str(ROOT / "packaging" / script)], pathex=[str(ROOT)], datas=datas,
+                 excludes=(gui_excludes if gui else ["PySide6", "tkinter"]), noarchive=False)
+    a.binaries = [b for b in a.binaries if not unused(b[0])]
+    a.datas = [d for d in a.datas if not unused(d[0])]
+    return a
 
 
 targets = [("discrip", "discrip_cli.py", False)]
@@ -32,7 +51,7 @@ for name, script, gui in targets:
     a = analysis(script, gui)
     pyz = PYZ(a.pure)
     if WINDOWS:
-        exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name=name, console=not gui, upx=False)
+        exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name=name, console=not gui, upx=False, icon=icon)
         built.append((exe, a))
     else:
         EXE(pyz, a.scripts, a.binaries, a.datas, [], name=name, console=not gui, upx=False,
@@ -42,4 +61,4 @@ if WINDOWS:
     parts = []
     for exe, a in built:
         parts += [exe, a.binaries, a.datas]
-    COLLECT(*parts, name="discrip", upx=False)
+    COLLECT(*parts, name="DiscRip", upx=False)

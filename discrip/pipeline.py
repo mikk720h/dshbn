@@ -6,15 +6,16 @@ terminal implementation, `watch` passes NonInteractiveUI, the GUI passes dialogs
 
 from __future__ import annotations
 
+import contextlib
 import re
 import time
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from discrip import handbrake, identify, makemkv, playlist, series, tracks
+from discrip import handbrake, identify, makemkv, playlist, proc, series, subcheck, tracks
 from discrip.config import Config
-from discrip.jobqueue import HELD, EncodeQueue, Job, move_output
+from discrip.jobqueue import DONE, FAILED, HELD, PENDING, EncodeQueue, Job, move_output
 from discrip.logsetup import log
 from discrip.naming import clean_label, edition_label, long_path, movie_name, plan_movie_outputs, safe_name
 from discrip.thediscdb import TheDiscDB
@@ -23,8 +24,15 @@ from discrip.tools import Toolset
 from discrip.verify import verify_probe
 
 
+class Cancelled(Exception):
+    """The user pressed Cancel; the rip stops before its next step (files ripped so far are kept)."""
+
+
 class UI:
     """Questions the pipeline may ask. Returning None means 'nobody to ask' (watch mode)."""
+
+    def cancelled(self) -> bool:
+        return False
 
     def ask_titles(self, candidates, why: str) -> list[int] | None:
         return None
@@ -87,17 +95,47 @@ def _raw_dir(cfg: Config, label: str) -> Path:
     raise FileExistsError(base)
 
 
+@contextlib.contextmanager
+def _rip_slot(queue: EncodeQueue | None, cfg: Config):
+    """While a disc rips (unless encode_while_ripping): no new encode starts, and one that is
+    already running is frozen in place, so MakeMKV gets the whole PC and the disc comes out
+    sooner. Afterwards the frozen encode carries on where it was and the queue continues."""
+    if queue is None:
+        yield
+        return
+    with queue.ripping():
+        paused = [] if cfg.behavior.encode_while_ripping else proc.pause_matching("handbrake")
+        if paused:
+            log.info("Paused the running encode while the disc rips; it carries on afterwards.")
+        try:
+            yield
+        finally:
+            if paused:
+                proc.resume(paused)
+                log.info("The paused encode carries on.")
+
+
+def check_cancel(ui: UI) -> None:
+    if ui.cancelled():
+        raise Cancelled("Cancelled")
+
+
 def _rip_and_verify(cfg: Config, tools: Toolset, sc, title, raw_dir: Path, extra: list[str], ui: UI,
                     choice: tracks.TrackChoice | None = None) -> tuple[Path, tracks.TrackChoice | None]:
+    check_cancel(ui)
     makemkv.log_track_plan(title, cfg)
     raw = makemkv.rip_title(tools.makemkvcon, sc.source, title, raw_dir, 0, extra, on_progress=ui.rip_progress)
     # stop before encoding if the rip is wrong (VerifyError propagates)
     p = verify_probe(raw, cfg.languages, tools.mkvmerge, tools.ffprobe, f"rip of title {title.id}", title.duration)
-    return raw, tracks.check_against_file(choice, p.tracks if p else None)
+    choice = tracks.check_against_file(choice, p.tracks if p else None)
+    if choice and choice.by_lines:
+        check_cancel(ui)
+        choice = tracks.apply_line_counts(choice, subcheck.line_counts(tools.mkvmerge, raw))
+    return raw, choice
 
 
 def _rip_piece(cfg: Config, tools: Toolset, sc, part, todo, raw_dir: Path, extra: list[str], ui: UI,
-               choice: tracks.TrackChoice | None, cut: dict) -> tuple[Path, tracks.TrackChoice | None]:
+               choice: tracks.TrackChoice | None, cut: dict, parts: dict | None = None)         -> tuple[Path, tracks.TrackChoice | None]:
     """A piece of a title that holds several episodes: the first piece rips the whole title once and
     cuts out every wanted piece; later pieces just pick up their file."""
     if part.parent_id not in cut:
@@ -107,14 +145,34 @@ def _rip_piece(cfg: Config, tools: Toolset, sc, part, todo, raw_dir: Path, extra
         log.info("Title %d holds %d wanted piece(s); ripping it once (%s), then cutting it apart", parent.id,
                  len(wanted), parent.source_file)
         makemkv.log_track_plan(parent, cfg)
+        check_cancel(ui)
         whole = makemkv.rip_title(tools.makemkvcon, sc.source, parent, raw_dir, 0, extra, on_progress=ui.rip_progress)
-        verify_probe(whole, cfg.languages, tools.mkvmerge, tools.ffprobe, f"rip of title {parent.id}", parent.duration)
-        cut[part.parent_id] = playlist.split_title(tools.mkvmerge, whole, wanted)
+        check_cancel(ui)
+        probe = verify_probe(whole, cfg.languages, tools.mkvmerge, tools.ffprobe, f"rip of title {parent.id}",
+                             parent.duration)
+        if choice and choice.by_lines:      # count once on the whole title; every piece has the same tracks
+            check_cancel(ui)
+            cut[("lines", part.parent_id)] = subcheck.line_counts(tools.mkvmerge, whole)
+        if part.by_chapters:          # DVD: find the real cut points in the rip's chapters
+            pieces = (parts or {}).get(part.parent_id) or wanted
+            total = probe.duration if probe and probe.duration else parent.duration
+            playlist.place_on_chapters(pieces, tools.mkvmerge, whole, total,
+                                       cfg.series.min_episode_seconds, cfg.series.max_episode_seconds)
+        try:
+            cut[part.parent_id] = playlist.split_title(tools.mkvmerge, whole, wanted)
+        except playlist.SplitError:
+            check_cancel(ui)          # Cancel stops mkvmerge too: say "cancelled", not "cut failed"
+            raise
+        check_cancel(ui)
         whole.unlink(missing_ok=True)       # every wanted piece is its own file now
+    check_cancel(ui)
     piece = cut[part.parent_id][part.id]
     p = verify_probe(piece, cfg.languages, tools.mkvmerge, tools.ffprobe,
                      f"piece {part.index + 1} of title {part.parent_id}", part.duration)
-    return piece, tracks.check_against_file(choice, p.tracks if p else None)
+    choice = tracks.check_against_file(choice, p.tracks if p else None)
+    if choice and choice.by_lines:
+        choice = tracks.apply_line_counts(choice, cut.get(("lines", part.parent_id)))
+    return piece, choice
 
 
 def _track_fields(choice: tracks.TrackChoice | None) -> dict:
@@ -134,7 +192,7 @@ def rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipOp
         if cfg.makemkv.selection_rule:
             log.warning("[makemkv] selection_rule is set by hand, so MakeMKV won't pick up %s; only the encode "
                         "will. Clear selection_rule to rip them too.", ", ".join(opts.extra_languages))
-    with makemkv.language_rule(cfg, tools.makemkvcon) as extra:
+    with _rip_slot(queue, cfg), makemkv.language_rule(cfg, tools.makemkvcon) as extra:
         sc = identify.scan(cfg, tools.makemkvcon, source, extra, db_client)
         store = series.SessionStore(cfg.state_dir)
         session = store.active()
@@ -148,7 +206,7 @@ def rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipOp
                 mode = other
         log.info("Ripping '%s' as a %s (%s)", sc.label, mode, guess.reason)
         if mode == "series":
-            return _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session)
+            return _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_client)
         return _rip_movie(cfg, tools, queue, opts, ui, sc, extra)
 
 
@@ -156,6 +214,15 @@ def rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipOp
 
 def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
     pick = identify.choose(cfg, sc, override=opts.titles, ask=ui.ask_titles)
+    done = ripped_before(queue, _disc_key(sc))
+    already = [t for t in pick.titles if title_key(t) in done]
+    if already and len(already) < len(pick.titles):
+        answer = ui.confirm(f"{len(already)} of {len(pick.titles)} titles of '{sc.label}' are already ripped "
+                            f"(was the rip interrupted?). Rip only the missing ones?")
+        if answer is not False:
+            log.info("Resuming '%s': skipping title(s) %s, already ripped", sc.label,
+                     ", ".join(str(t.id) for t in already))
+            pick.titles = [t for t in pick.titles if title_key(t) not in done]
     db = sc.db
     display, title_name, year = movie_name(cfg.behavior.naming, override=opts.name, year_override=opts.year,
                                            db_name=pick.name or (db.media_title if db else ""),
@@ -178,7 +245,8 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
         ui.rip_started(f"{display} (title {title.id})", i, len(outputs))
         raw, choice = _rip_and_verify(cfg, tools, sc, title, raw_dir, extra, ui, choices[title.id])
         result.ripped.append(raw)
-        job = Job(src=str(raw), dst=str(dst), preset_file=str(preset_file),
+        job = Job(src=str(raw), dst=str(dst), preset_file=str(preset_file), disc_key=_disc_key(sc),
+                  title_key=title_key(title), layout=tracks.layout_key(title, cfg.languages),
                   preset_name=preset_name, expected_duration=title.duration,
                   delete_raw=cfg.behavior.delete_raw_after_encode, label=dst.stem, kind="movie",
                   flag=pick.flagged, extra_languages=list(opts.extra_languages), **_track_fields(choice))
@@ -192,10 +260,45 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
     return result
 
 
+# --------------------------------------------------------------------------- a subtitle picked by hand
+
+def use_subtitles_for_disc(cfg: Config, queue: EncodeQueue, job: Job, picks: list[int]) -> int:
+    """Subtitle tracks picked in the check window for a waiting encode: used for every waiting
+    encode from the same disc (same tracks), and remembered for the show's later discs.
+    Returns how many encodes were changed."""
+    changed = 0
+    for j in list(queue.jobs):
+        same_disc = j is job or (job.disc_key and j.disc_key == job.disc_key and j.layout == job.layout)
+        if same_disc and j.status in (PENDING, HELD):
+            queue.update(j, subtitle_tracks=list(picks))
+            changed += 1
+    if job.kind != "movie" and job.layout and cfg.series.remember_tracks:
+        store = series.SessionStore(cfg.state_dir)
+        session = store.active()
+        if session is not None:
+            session.track_choices[job.layout] = {"audio": job.audio_tracks, "subtitles": list(picks)}
+            store.save(session)
+            log.info("Remembered subtitle %s for later discs of %s", ", ".join(map(str, picks)), session.show)
+    return changed
+
+
 # --------------------------------------------------------------------------- series
 
 def _disc_key(sc) -> str:
     return sc.content_hash or f"label:{sc.label}"
+
+
+def title_key(title) -> str:
+    return f"{title.source_file}|{title.duration}"
+
+
+def ripped_before(queue: EncodeQueue | None, key: str) -> set[str]:
+    """Titles of this disc already in the queue with something to show for it (encoded, or a raw
+    file still waiting): ripping them again would only repeat work."""
+    if queue is None:
+        return set()
+    return {j.title_key for j in queue.jobs if j.disc_key == key and j.title_key
+            and (j.status == DONE or (j.status != FAILED and Path(j.src).exists()))}
 
 
 def _series_session(cfg, ui, sc, store, session):
@@ -228,11 +331,22 @@ def _series_session(cfg, ui, sc, store, session):
 
 
 def episode_parts(cfg: Config, sc) -> dict:
-    """{title id: [playlist.TitlePart]} for Blu-ray titles that hold several episodes in one playlist."""
-    if sc.kind not in (None, "bluray") or sc.mount is None:
-        return {}
-    return playlist.splittable(sc.info, playlist.disc_clips(sc.mount, sc.info),
-                               cfg.series.min_episode_seconds, cfg.series.max_episode_seconds)
+    """{title id: [playlist.TitlePart]} for titles that hold several episodes: Blu-ray playlists
+    whose clips are the episodes, and titles TheDiscDB says hold several episodes (DVDs, or a
+    Blu-ray whose playlist can't be read), which are cut at chapter marks after the rip."""
+    parts = {}
+    if sc.kind in (None, "bluray") and sc.mount is not None:
+        parts = playlist.splittable(sc.info, playlist.disc_clips(sc.mount, sc.info),
+                                    cfg.series.min_episode_seconds, cfg.series.max_episode_seconds)
+    if sc.db and sc.db.media_type.lower() == "series":
+        for tid, dt in match_db_titles(sc.info, sc.db).items():
+            count = dt.episode_count if dt.item_type.lower() == "episode" else 1
+            title = sc.info.title(tid)
+            if count >= 2 and tid not in parts and title.chapters >= count:
+                log.info("%s holds episodes %d-%d (TheDiscDB); it is cut at chapter marks after the rip",
+                         title.source_file or f"title {tid}", dt.episode, dt.episode_last)
+                parts[tid] = playlist.chapter_parts(title, count)
+    return parts
 
 
 def _find_piece(parts: dict, source_file: str):
@@ -254,7 +368,7 @@ def _known_episode_plans(cfg, sc, parts: dict | None = None) -> list | None:
     return plans
 
 
-def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session) -> RipResult:
+def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_client=None) -> RipResult:
     session, provisional = _series_session(cfg, ui, sc, store, session)
     key = _disc_key(sc)
     result = RipResult(sc.label, "series")
@@ -272,8 +386,10 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session) -> RipRe
     if known:
         plans, source = known, "known"
     else:
-        plans, source = series.plan_episodes(sc.info, cfg.series, session.season, session.next_episode, sc.db,
-                                             parts=parts)
+        # TheDiscDB knows which disc of the set this is: number from there, not from the session
+        # (right even when disc 3 is ripped before disc 2)
+        first = identify.first_episode_from_db(cfg, sc, db_client) or session.next_episode
+        plans, source = series.plan_episodes(sc.info, cfg.series, session.season, first, sc.db, parts=parts)
     if cfg.tmdb.api_key:
         series.tmdb_fill_titles(session, cfg.tmdb.api_key)
     series.apply_known_titles(plans, session)
@@ -286,6 +402,13 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session) -> RipRe
                 by_id[tid].include, by_id[tid].kind = True, "episode"
         series.renumber(plans, series.first_number(plans, session.next_episode))
 
+    done = ripped_before(queue, key)
+    resumed = [p for p in plans if p.include and title_key(p.title) in done]
+    if resumed and len(resumed) < len([p for p in plans if p.include]):
+        for p in resumed:
+            p.include, p.note = False, "already ripped (resuming)"
+        log.info("Resuming '%s': %s already ripped, ripping the rest", sc.label,
+                 ", ".join(p.code for p in resumed))
     accepted = ui.review_episodes(plans, session.show, cfg.series.naming, session.next_episode, session)
     if accepted is False:
         result.skipped = "cancelled in review"
@@ -306,7 +429,8 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session) -> RipRe
     log.info("HandBrake preset for this %s series: %r (.%s)", {"dvd": "DVD", "bluray": "Blu-ray"}.get(sc.kind, "disc"),
              preset_name, ext)
     todo = [p for p in plans if p.include]
-    chooser = tracks.TrackChooser(cfg.languages, ui.ask_tracks)
+    memory = session.track_choices if cfg.series.remember_tracks else None
+    chooser = tracks.TrackChooser(cfg.languages, ui.ask_tracks, memory)
     choices = {p.title.id: chooser.choose(p.title) for p in todo}   # same layout on every episode: asks once
     pending_entry = {"disc_key": key, "label": sc.label, "plans": []}
     staging = Path(cfg.paths.series_dir) / safe_name(session.show) / f"Season {session.season:02d}" / \
@@ -321,11 +445,15 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session) -> RipRe
         dst = staging / final.name if hold else final
         ui.rip_started(f"{session.show} {plan.code}", i, len(todo))
         if isinstance(plan.title, playlist.TitlePart):
-            raw, choice = _rip_piece(cfg, tools, sc, plan.title, todo, raw_dir, extra, ui, choices[plan.title.id], cut)
+            raw, choice = _rip_piece(cfg, tools, sc, plan.title, todo, raw_dir, extra, ui, choices[plan.title.id],
+                                     cut, parts)
         else:
             raw, choice = _rip_and_verify(cfg, tools, sc, plan.title, raw_dir, extra, ui, choices[plan.title.id])
+        if memory is not None and choice and choice.decided in ("lines", "ask") and choice.signature:
+            memory[choice.signature] = {"audio": choice.audio, "subtitles": choice.subtitles}
         result.ripped.append(raw)
         job = Job(src=str(raw), dst=str(dst), preset_file=str(preset_file), preset_name=preset_name,
+                  disc_key=key, title_key=title_key(plan.title), layout=tracks.layout_key(plan.title, cfg.languages),
                   expected_duration=plan.title.duration, delete_raw=cfg.behavior.delete_raw_after_encode,
                   label=f"{session.show} {plan.code}" + (f" {plan.episode_title}" if plan.episode_title else ""),
                   kind=plan.kind, review=key if hold else "", extra_languages=list(opts.extra_languages),

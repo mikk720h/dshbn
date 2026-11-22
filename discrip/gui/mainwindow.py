@@ -14,10 +14,10 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QDial
                                QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QSystemTrayIcon,
                                QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
-from discrip import discplatform, makemkv, pipeline, proc, series
+from discrip import discplatform, makemkv, pipeline, proc, series, sounds
 from discrip.config import Config, load_config
 from discrip.gui.bridge import Bridge, GuiUI, QtLogHandler, Request
-from discrip.gui.dialogs import (EpisodeReviewDialog, ExtraLanguageDialog, SettingsDialog, StartSessionDialog, TitlePickerDialog,
+from discrip.gui.dialogs import (EpisodeReviewDialog, ExtraLanguageDialog, SettingsDialog, SubtitleCheckDialog, StartSessionDialog, TitlePickerDialog,
                                  TrackPickerDialog)
 from discrip.jobqueue import DONE, FAILED, PENDING, RUNNING, EncodeQueue, EncodeWorker
 from discrip.logsetup import log
@@ -228,6 +228,9 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
 
         menu = self.menuBar().addMenu("&File")
+        act = QAction("Check &subtitles in a file…", self)
+        act.triggered.connect(lambda: self.check_subtitles())
+        menu.addAction(act)
         act = QAction("&Settings…", self)
         act.triggered.connect(self.open_settings)
         menu.addAction(act)
@@ -441,6 +444,7 @@ class MainWindow(QMainWindow):
                 self.rip_label.setText("Ripping: cancelled")
                 return
             self.rip_label.setText("Ripping: failed")
+            sounds.disc_done(self.cfg, ok=False)
             log.error("%s", error)
             QMessageBox.warning(self, "Rip failed", str(error))
             return
@@ -449,6 +453,8 @@ class MainWindow(QMainWindow):
             return
         self.rip_bar.setValue(1000)
         self.rip_label.setText(f"Ripped {len(result.ripped)} title(s) from {result.label}")
+        if result.ripped:
+            sounds.disc_done(self.cfg)
         if self.extra_languages and result.ripped:
             log.info("Extra language %s was for that disc only; back to %s.", ", ".join(self.extra_languages),
                      ", ".join(self.cfg.languages.audio))
@@ -505,6 +511,7 @@ class MainWindow(QMainWindow):
         """Stop the rip/watch: kills makemkvcon; MakeMKV settings are restored by the rip thread."""
         self.stop.set()
         proc.terminate_matching("makemkvcon")   # encodes keep running; they're in the queue
+        proc.terminate_matching("mkvmerge")     # cutting a title into episodes
         log.warning("Cancelling…")
 
     # ------------------------------------------------------------------ dialogs requested by the core
@@ -581,6 +588,8 @@ class MainWindow(QMainWindow):
         ren = menu.addAction("Rename…")
         rem = menu.addAction("Remove from list")
         retry = menu.addAction("Retry") if job.status == FAILED else None
+        subs = menu.addAction("Check subtitles…")
+        subs.setEnabled(job.status != RUNNING and (Path(job.src).is_file() or Path(job.dst).is_file()))
         for a in (ren, rem):
             a.setEnabled(job.status != RUNNING)
         chosen = menu.exec(self.queue_table.viewport().mapToGlobal(pos))
@@ -588,9 +597,101 @@ class MainWindow(QMainWindow):
             self.rename_job(job)
         elif chosen is rem:
             self.remove_job(job)
+        elif chosen is subs:
+            self.check_subtitles(job)
         elif retry is not None and chosen is retry:
             self.queue.update(job, status=PENDING, error="")
             self.refresh_queue()
+
+    # ------------------------------------------------------------------ check subtitles
+    def check_subtitles(self, job=None):
+        """Open the subtitle check for a queue entry (its waiting rip, or its finished file) or for a
+        file picked by hand. Reading the tracks runs in the background."""
+        from PySide6.QtWidgets import QFileDialog
+        from discrip.jobqueue import HELD
+        if job is not None and job.status in (PENDING, HELD) and Path(job.src).is_file():
+            path, mode = Path(job.src), "queue"
+        elif job is not None and Path(job.dst).is_file():
+            path, mode = Path(job.dst), "file"
+        else:
+            start = str(self.cfg.paths.series_dir or self.cfg.paths.output_dir)
+            name, _ = QFileDialog.getOpenFileName(self, "Check subtitles in…", start, "Matroska video (*.mkv)")
+            if not name:
+                return
+            path, mode = Path(name), "file"
+        tools = self.tools
+        self._background(f"Reading the subtitles of {path.name}…", lambda: self._read_subtitles(tools, path),
+                         lambda result: self._show_subtitles(path, mode, job, result))
+
+    @staticmethod
+    def _read_subtitles(tools, path):
+        from discrip import subcheck
+        reports = subcheck.check_file(tools.mkvmerge, path)
+        moments = subcheck.sample_moments(reports)
+        for r in reports:                       # decode the sample pictures here, not in the window
+            for t in moments:
+                e = subcheck.shown_at(r, t)
+                if e is not None:
+                    e.render()
+        return reports, moments
+
+    def _show_subtitles(self, path, mode, job, result):
+        if isinstance(result, Exception):
+            QMessageBox.warning(self, "Check subtitles", str(result))
+            return
+        reports, moments = result
+        if not reports:
+            QMessageBox.information(self, "Check subtitles", f"{path.name} has no subtitle tracks.")
+            return
+        dlg = SubtitleCheckDialog(path, reports, moments, mode, self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        picks = dlg.picks()
+        if mode == "queue":
+            n = pipeline.use_subtitles_for_disc(self.cfg, self.queue, job, picks)
+            self.refresh_queue()
+            QMessageBox.information(self, "Check subtitles",
+                                    f"Subtitle {', '.join(map(str, picks))} will be kept in {n} waiting encode(s)"
+                                    + (" and on later discs of this show." if job.kind != "movie" else "."))
+            return
+        if len(picks) == len(reports):
+            return                                  # everything ticked: nothing to remove
+        from discrip import subcheck
+        tools = self.tools
+        self._background(f"Removing the other subtitle tracks from {path.name}…",
+                         lambda: subcheck.keep_subtitles(tools.mkvmerge, path, picks),
+                         lambda r: QMessageBox.warning(self, "Check subtitles", str(r)) if isinstance(r, Exception)
+                         else QMessageBox.information(self, "Check subtitles",
+                                                      f"{path.name} now keeps subtitle {', '.join(map(str, picks))}."))
+
+    def _background(self, text, work, done):
+        """Run work() in a thread while a busy indicator shows; then done(result or exception)."""
+        from PySide6.QtWidgets import QProgressDialog
+        box = QProgressDialog(text, None, 0, 0, self)
+        box.setWindowTitle("DiscRip")
+        box.setMinimumDuration(0)
+        box.setWindowModality(Qt.WindowModal)
+        box.show()
+        result = {}
+
+        def run():
+            try:
+                result["value"] = work()
+            except Exception as exc:  # noqa: BLE001 - shown to the user
+                result["value"] = exc
+
+        t = threading.Thread(target=run, name="background", daemon=True)
+        t.start()
+        timer = QTimer(self)
+
+        def poll():
+            if t.is_alive():
+                return
+            timer.stop()
+            box.close()
+            done(result.get("value"))
+        timer.timeout.connect(poll)
+        timer.start(150)
 
     def rename_job(self, job=None):
         from discrip.jobqueue import rename_job
@@ -635,6 +736,13 @@ class MainWindow(QMainWindow):
             if self.enc_bar.value() >= 1000 or not pending:
                 self.enc_bar.setValue(0)
                 self.enc_bar.setFormat("")
+        # last: while a disc rips, say why encoding stands still
+        if self.queue.is_ripping and not self.cfg.behavior.encode_while_ripping:
+            current = self.worker.current if self.worker else None
+            if current is not None:
+                self.enc_label.setText(f"Encoding {current.label}  —  paused while the disc rips")
+            elif any(j.status == PENDING for j in jobs):
+                self.enc_label.setText("Encoding starts when the disc is ripped")
 
     # ------------------------------------------------------------------ series
     def _store(self):

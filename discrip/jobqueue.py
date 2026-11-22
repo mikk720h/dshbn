@@ -12,10 +12,11 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from discrip import handbrake, verify
+from discrip import handbrake, tracknames, verify
 from discrip.config import Config
 from discrip.logsetup import log
 from discrip.naming import unique_path
@@ -39,6 +40,9 @@ class Job:
     audio_tracks: list[int] | None = None      # HandBrake track numbers to keep; None = all
     subtitle_tracks: list[int] | None = None
     extra_languages: list[str] = field(default_factory=list)   # one-time languages kept on top of [languages]
+    disc_key: str = ""            # which disc (ContentHash) and title this came from, so an
+    title_key: str = ""           # interrupted disc can be resumed with only the missing titles
+    layout: str = ""              # the title's track layout (tracks.layout_key), for per-show memory
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     status: str = PENDING
     error: str = ""
@@ -53,6 +57,7 @@ class EncodeQueue:
         self.path = Path(path)
         self._lock = threading.RLock()
         self._changed = threading.Condition(self._lock)
+        self._ripping = 0
         self.jobs: list[Job] = []
         self._load()
 
@@ -118,8 +123,24 @@ class EncodeQueue:
 
     def wait_for_work(self, timeout: float) -> None:
         with self._changed:
-            if not any(j.status == PENDING for j in self.jobs):
+            if not any(j.status == PENDING for j in self.jobs) or self._ripping:
                 self._changed.wait(timeout)
+
+    # -- a disc is being ripped: new encodes wait, so the disc rips at full speed and comes out sooner
+    @contextmanager
+    def ripping(self):
+        with self._changed:
+            self._ripping += 1
+        try:
+            yield
+        finally:
+            with self._changed:
+                self._ripping -= 1
+                self._changed.notify_all()
+
+    @property
+    def is_ripping(self) -> bool:
+        return self._ripping > 0
 
     def counts(self) -> dict[str, int]:
         with self._lock:
@@ -246,6 +267,7 @@ def run_job(job: Job, cfg: Config, tools: Toolset, on_progress: EncodeProgressFn
         bad = out.with_name(out.stem + ".CHECK-ME" + out.suffix)
         os.replace(out, bad)
         raise
+    tracknames.name_audio_tracks(tools.mkvmerge, out)     # "English AAC 2.0", not the disc's "Surround 5.1"
     if job.delete_raw:
         _delete_raw(src)
     return out
@@ -285,7 +307,15 @@ class EncodeWorker(threading.Thread):
         return self._stop.is_set()
 
     def run(self) -> None:
+        told = False
         while not self._stop.is_set():
+            if self.queue.is_ripping and not self.cfg.behavior.encode_while_ripping:
+                if not told and self.queue.next_pending():
+                    log.info("Encoding starts when the disc is ripped (so it comes out sooner).")
+                    told = True
+                self.queue.wait_for_work(timeout=2.0)
+                continue
+            told = False
             job = self.queue.next_pending()
             if job is None:
                 if self.exit_when_idle:

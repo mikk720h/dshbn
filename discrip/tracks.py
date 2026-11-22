@@ -1,5 +1,5 @@
 """Several kept tracks in the same language (English + English commentary, two Danish subtitle
-tracks, ...): keep them all, keep the first, or ask which.
+tracks, ...): keep them all, keep the first, keep the best one, or ask which.
 
 The choice is made before ripping, from MakeMKV's scan, and stored as track numbers in the
 ripped file (HandBrake's numbering: audio 1..n, subtitles 1..n in file order). After the rip the
@@ -8,12 +8,15 @@ numbers are checked against the real file; if they don't line up, all tracks are
 
 from __future__ import annotations
 
+import hashlib
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from discrip.config import LanguagesConfig
 from discrip.logsetup import log
-from discrip.robot import Stream, Title
+from discrip.robot import (AP_AUDIO_CHANNELS, AP_BITRATE, AP_CHANNEL_LAYOUT, AP_CODEC_ID, FLAG_DERIVED,
+                           FLAG_SECONDARY_AUDIO, FLAG_VISUALLY_IMPAIRED, Stream, Title)
 from discrip.selection import predict_tracks
 from discrip.verify import Track, norm_lang
 
@@ -46,6 +49,10 @@ class TrackChoice:
     subtitles: list[int] | None = None
     # languages of all kept tracks per kind, as predicted from the scan (to check the real file)
     expected: dict[str, list[str]] = field(default_factory=dict)
+    # "most": subtitle groups still to be decided by counting lines in the ripped file
+    by_lines: list[list[int]] = field(default_factory=list)
+    signature: str = ""       # the title's track layout (same layout on every disc of a box set)
+    decided: str = ""         # "lines" / "ask" (worth remembering for the show), "memory", "" (rules)
 
     def get(self, kind: str) -> list[int] | None:
         return self.audio if kind == "audio" else self.subtitles
@@ -70,10 +77,11 @@ def _lang(s: Stream) -> str:
 
 
 def kept_streams(title: Title, langs: LanguagesConfig) -> dict[str, list[Stream]]:
-    """Audio/subtitle streams that survive the MakeMKV rule, in file order."""
+    """Audio/subtitle tracks the ripped file will have, in file order (a forced subtitle stream
+    MakeMKV writes into the track before it is not a track of its own)."""
     out: dict[str, list[Stream]] = {k: [] for k in KINDS}
     for d in predict_tracks(title, langs):
-        if d.keep and d.stream.type in out:
+        if d.keep and not d.merged and d.stream.type in out:
             out[d.stream.type].append(d.stream)
     return out
 
@@ -92,6 +100,63 @@ def duplicate_groups(title: Title, langs: LanguagesConfig, kinds=KINDS) -> list[
     return groups
 
 
+# --------------------------------------------------------------------------- "best" track per language
+
+def _audio_format_rank(s: Stream) -> int:
+    """4 lossless, 3 high-bitrate lossy, 2 DTS, 1 Dolby Digital, 0 anything else."""
+    text = f"{s.codec} {s.attrs.get(AP_CODEC_ID, '')}".upper()
+    if any(k in text for k in ("TRUEHD", "DTS-HD MA", "DTSHD MA", "MLP", "LPCM", "A_PCM", "FLAC")):
+        return 4
+    if any(k in text for k in ("DTS-HD", "DTSHD", "DD+", "E-AC3", "EAC3")):
+        return 3
+    if "DTS" in text:
+        return 2
+    if any(k in text for k in ("AC3", "DD", "DOLBY")):
+        return 1
+    return 0
+
+
+def _channels(s: Stream) -> int:
+    n = s.attrs.get(AP_AUDIO_CHANNELS, "")
+    if n.isdigit():
+        return int(n)
+    layout = s.attrs.get(AP_CHANNEL_LAYOUT, "").strip()       # "7.1", "5.1(side)", "stereo", "mono"
+    m = re.match(r"(\d+)\.(\d+)", layout)
+    if m:
+        return int(m.group(1)) + int(m.group(2))
+    return {"mono": 1, "stereo": 2}.get(layout.lower(), 0)
+
+
+def _bitrate(s: Stream) -> float:
+    """Bits per second from MakeMKV's text, e.g. "448 Kb/s" or "1.5 Mb/s"."""
+    m = re.match(r"\s*([\d.,]+)\s*([kmg]?)", s.attrs.get(AP_BITRATE, ""), re.I)
+    if not m:
+        return 0.0
+    try:
+        value = float(m.group(1).replace(",", "."))
+    except ValueError:
+        return 0.0
+    return value * {"": 1, "k": 1e3, "m": 1e6, "g": 1e9}[m.group(2).lower()]
+
+
+def _is_extra(s: Stream) -> bool:
+    """Commentary, audio description, secondary or derived track: not the main one."""
+    return s.commentary or bool(s.flags & (FLAG_VISUALLY_IMPAIRED | FLAG_SECONDARY_AUDIO | FLAG_DERIVED))
+
+
+def best_track(group: TrackGroup) -> int:
+    """The number of the best track in a same-language group. Audio: main track, then lossless >
+    high-bitrate > DTS > Dolby Digital, then channels, then bitrate. Subtitles: the first track that is
+    not a commentary. Ties go to the track that comes first."""
+    def key(item):
+        pos, s = item
+        if group.kind == "audio":
+            return (not _is_extra(s), not s.is_core, _audio_format_rank(s), _channels(s), _bitrate(s), -pos)
+        return (not _is_extra(s), -pos)
+    pos, _ = max(enumerate(group.streams), key=key)
+    return group.numbers[pos]
+
+
 def _mode(langs: LanguagesConfig, kind: str) -> str:
     return langs.duplicate_audio if kind == "audio" else langs.duplicate_subtitles
 
@@ -101,22 +166,58 @@ def _signature(title: Title, langs: LanguagesConfig) -> tuple:
     return tuple((k, s.describe()) for k in KINDS for s in kept[k])
 
 
-class TrackChooser:
-    """Chooses per title; remembers answers per track layout so a series disc asks once."""
+def layout_key(title: Title, langs: LanguagesConfig) -> str:
+    """A short key for a title's kept-track layout: equal on every disc of a box set."""
+    return hashlib.sha1(repr(_signature(title, langs)).encode()).hexdigest()[:16]
 
-    def __init__(self, langs: LanguagesConfig, ask: AskTracks | None):
-        self.langs, self.ask = langs, ask
+
+class TrackChooser:
+    """Chooses per title; remembers answers per track layout so a series disc asks once.
+
+    `memory` (a series session's track_choices) carries decisions made by counting lines or by
+    asking over to later discs of the same show: same layout -> same tracks, nothing asked."""
+
+    def __init__(self, langs: LanguagesConfig, ask: AskTracks | None, memory: dict | None = None):
+        self.langs, self.ask, self.memory = langs, ask, memory
         self._answers: dict[tuple, dict[int, list[int]]] = {}
 
+    def _from_memory(self, title: Title, key: str) -> TrackChoice | None:
+        m = self.memory[key]
+        kept = kept_streams(title, self.langs)
+        choice = TrackChoice(audio=m.get("audio"), subtitles=m.get("subtitles"),
+                             expected={k: [_lang(s) for s in kept[k]] for k in KINDS}, signature=key,
+                             decided="memory")
+        log.info("Title %d: same tracks as on an earlier disc of this show: keeping %s", title.id, choice.summary())
+        return choice if (choice.audio is not None or choice.subtitles is not None) else None
+
+    def _forced_to_drop(self, title: Title) -> set[int]:
+        """Forced subtitle numbers to drop: only with keep_forced_subtitles = false, and only where the
+        same language also has a full subtitle track."""
+        if self.langs.keep_forced_subtitles:
+            return set()
+        subs = kept_streams(title, self.langs)["subtitle"]
+        full = {_lang(s) for s in subs if not s.forced}
+        return {n for n, s in enumerate(subs, 1) if s.forced and _lang(s) in full}
+
     def choose(self, title: Title) -> TrackChoice | None:
+        key = layout_key(title, self.langs)
+        if self.memory is not None and key in self.memory:
+            return self._from_memory(title, key)
         kinds = [k for k in KINDS if _mode(self.langs, k) != "all"]
-        if not kinds:
+        forced_drop = self._forced_to_drop(title)
+        groups = duplicate_groups(title, self.langs, kinds) if kinds else []
+        # forced groups that are dropped entirely need no choice (and no question)
+        groups = [g for g in groups if not (g.kind == "subtitle" and set(g.numbers) <= forced_drop)]
+        if not groups and not forced_drop:
             return None
-        groups = duplicate_groups(title, self.langs, kinds)
-        if not groups:
-            return None
-        picks = {i: g.numbers[:1] for i, g in enumerate(groups)}      # "first"
+        def first_pick(g):
+            mode = _mode(self.langs, g.kind)
+            if mode == "most" and g.kind == "subtitle":
+                return list(g.numbers)        # decided after the rip, from the line counts
+            return [best_track(g)] if mode in ("best", "most") else g.numbers[:1]
+        picks = {i: first_pick(g) for i, g in enumerate(groups)}      # "best"/"first"/"most" ("ask": default)
         to_ask = [i for i, g in enumerate(groups) if _mode(self.langs, g.kind) == "ask"]
+        asked = False
         if to_ask:
             sig = _signature(title, self.langs)
             answer = self._answers.get(sig)
@@ -131,10 +232,16 @@ class TrackChooser:
                 log.info("Nobody to ask which duplicate tracks to keep: keeping the first of each.")
             else:
                 picks.update(answer)
+                asked = True
         kept = kept_streams(title, self.langs)
-        choice = TrackChoice(expected={k: [_lang(s) for s in kept[k]] for k in KINDS})
+        choice = TrackChoice(expected={k: [_lang(s) for s in kept[k]] for k in KINDS},
+                             by_lines=[list(g.numbers) for g in groups
+                                       if g.kind == "subtitle" and _mode(self.langs, g.kind) == "most"],
+                             signature=key, decided="ask" if asked else "")
         for kind in KINDS:
             drop = {n for i, g in enumerate(groups) if g.kind == kind for n in g.numbers if n not in picks[i]}
+            if kind == "subtitle":
+                drop |= forced_drop
             if drop:
                 choice.set(kind, [n for n in range(1, len(kept[kind]) + 1) if n not in drop])
         for i, g in enumerate(groups):
@@ -142,7 +249,37 @@ class TrackChooser:
             if dropped:
                 log.info("Title %d, %s: keeping track %s, dropping %s", title.id, g.label,
                          ", ".join(map(str, picks[i])), "; ".join(dropped))
-        return choice if (choice.audio is not None or choice.subtitles is not None) else None
+        if forced_drop:
+            subs = kept["subtitle"]
+            log.info("Title %d: dropping forced subtitles (keep_forced_subtitles = false): %s", title.id,
+                     "; ".join(subs[n - 1].describe() for n in sorted(forced_drop)))
+        if choice.by_lines:
+            log.info("Title %d: the subtitle with the most lines is chosen after the rip (%s)", title.id,
+                     "; ".join(f"tracks {', '.join(map(str, g))}" for g in choice.by_lines))
+        return choice if (choice.audio is not None or choice.subtitles is not None or choice.by_lines) else None
+
+
+def apply_line_counts(choice: TrackChoice | None, counts: dict[int, int] | None) -> TrackChoice | None:
+    """"most": keep, per group, the subtitle track with the most lines (ties: the first). Without
+    counts (no MKVToolNix), the first of each group is kept."""
+    if choice is None or not choice.by_lines:
+        return choice
+    total = len(choice.expected.get("subtitle", []))
+    keep = list(choice.subtitles) if choice.subtitles is not None else list(range(1, total + 1))
+    if counts:
+        choice.decided = "lines"
+    for group in choice.by_lines:
+        if counts:
+            winner = max(group, key=lambda n: (counts.get(n, 0), -n))
+            log.info("Subtitles %s have %s lines: keeping %d", ", ".join(map(str, group)),
+                     "/".join(str(counts.get(n, 0)) for n in group), winner)
+        else:
+            winner = group[0]
+            log.info("Could not count subtitle lines: keeping the first of %s", ", ".join(map(str, group)))
+        keep = [n for n in keep if n == winner or n not in group]
+    choice.subtitles = keep if len(keep) < total else None
+    choice.by_lines = []
+    return choice if (choice.audio is not None or choice.subtitles is not None) else None
 
 
 def check_against_file(choice: TrackChoice | None, tracks: list[Track] | None) -> TrackChoice | None:
@@ -150,7 +287,7 @@ def check_against_file(choice: TrackChoice | None, tracks: list[Track] | None) -
     if choice is None or tracks is None:
         return choice
     for kind in KINDS:
-        if choice.get(kind) is None:
+        if choice.get(kind) is None and not (kind == "subtitle" and choice.by_lines):
             continue
         actual = [t.lang for t in tracks if t.type == kind]
         if actual != choice.expected.get(kind):
@@ -158,4 +295,7 @@ def check_against_file(choice: TrackChoice | None, tracks: list[Track] | None) -
                         "instead of choosing.", kind, ",".join(a or "und" for a in actual),
                         ",".join(a or "und" for a in choice.expected.get(kind, [])), kind)
             choice.set(kind, None)
-    return choice if (choice.audio is not None or choice.subtitles is not None) else None
+            choice.decided = ""               # don't carry a choice that didn't fit over to other discs
+            if kind == "subtitle":
+                choice.by_lines = []          # numbers don't fit the file: nothing to count either
+    return choice if (choice.audio is not None or choice.subtitles is not None or choice.by_lines) else None

@@ -13,6 +13,7 @@ from discrip.logsetup import log
 IS_WINDOWS = platform.system() == "Windows"
 
 _active: set[subprocess.Popen] = set()
+_paused: set[subprocess.Popen] = set()
 _lock = threading.Lock()
 
 
@@ -104,6 +105,8 @@ def capture(cmd: list[str], timeout: float | None = None) -> subprocess.Complete
 def terminate(p: subprocess.Popen, grace: float = 5.0) -> None:
     if p.poll() is not None:
         return
+    if p in _paused:                     # a frozen process can't act on a stop request
+        resume([p])
     log.debug("stopping child process %s", p.pid)
     try:
         p.terminate()
@@ -116,6 +119,59 @@ def terminate(p: subprocess.Popen, grace: float = 5.0) -> None:
             pass
     except OSError:
         pass
+
+
+# --------------------------------------------------------------------------- pause / resume
+
+def _set_frozen(p: subprocess.Popen, frozen: bool) -> bool:
+    """Freeze or unfreeze a running child in place (it carries on where it was)."""
+    try:
+        if IS_WINDOWS:
+            import ctypes
+            k32, nt = ctypes.windll.kernel32, ctypes.windll.ntdll   # type: ignore[attr-defined]
+            handle = k32.OpenProcess(0x0800, False, p.pid)            # PROCESS_SUSPEND_RESUME
+            if not handle:
+                return False
+            try:
+                return (nt.NtSuspendProcess if frozen else nt.NtResumeProcess)(handle) == 0
+            finally:
+                k32.CloseHandle(handle)
+        import signal
+        # the child leads its own process group (start_new_session): this also reaches the real
+        # HandBrakeCLI inside a Flatpak wrapper
+        os.killpg(p.pid, signal.SIGSTOP if frozen else signal.SIGCONT)
+        return True
+    except (OSError, AttributeError) as exc:
+        log.debug("couldn't %s process %s: %s", "pause" if frozen else "resume", p.pid, exc)
+        return False
+
+
+def pause_matching(word: str) -> list[subprocess.Popen]:
+    """Freeze running children whose command contains `word`; returns them for resume()."""
+    with _lock:
+        procs = [p for p in _active if p.poll() is None and p not in _paused
+                 and word.lower() in " ".join(map(str, p.args)).lower()]
+    done = []
+    for p in procs:
+        if _set_frozen(p, True):
+            with _lock:
+                _paused.add(p)
+            done.append(p)
+    return done
+
+
+def resume(procs: list[subprocess.Popen]) -> None:
+    for p in procs:
+        with _lock:
+            if p not in _paused:
+                continue
+            _paused.discard(p)
+        if p.poll() is None:
+            _set_frozen(p, False)
+
+
+def is_paused(p: subprocess.Popen) -> bool:
+    return p in _paused
 
 
 def terminate_matching(word: str) -> int:

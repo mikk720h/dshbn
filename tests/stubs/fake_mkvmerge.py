@@ -28,7 +28,10 @@ def identify(path):
     print(json.dumps({"container": {"recognized": True,
                                     "properties": {"duration": int(tracks["duration"] * 1e9)}},
                       "tracks": [
-        {"id": i, "type": t["type"], "codec": t.get("codec", ""), "properties": {"language": t["lang"]}}
+        {"id": i, "type": t["type"], "codec": t.get("codec", ""),
+         "properties": {"language": t["lang"],
+                        **({"track_name": t["name"]} if t.get("name") else {}),
+                        **({"audio_channels": t["channels"]} if t.get("channels") else {})}}
         for i, t in enumerate(tracks["tracks"])
     ]}))
     return 0
@@ -56,9 +59,26 @@ def split(out, spec, src):
     return 0
 
 
+def remux(out, option, ids, src):
+    """`-o out --subtitle-tracks 2,4 src` / `-o out --no-subtitles src`: keep only those subtitle ids."""
+    with open(src + ".tracks.json") as fh:
+        info = json.load(fh)
+    keep = {int(x) for x in ids.split(",")} if ids else set()
+    info["tracks"] = [t for i, t in enumerate(info["tracks"]) if t["type"] != "subtitles" or i in keep]
+    with open(out, "wb") as fh:
+        fh.write(bytes((0x1A, 0x45, 0xDF, 0xA3)) + bytes(256))
+    with open(out + ".tracks.json", "w") as fh:
+        json.dump(info, fh)
+    return 0
+
+
 def main(argv):
     if len(argv) == 2 and argv[0] == "-J":
         return identify(argv[1])
+    if len(argv) == 5 and argv[0] == "-o" and argv[2] == "--subtitle-tracks":
+        return remux(argv[1], argv[2], argv[3], argv[4])
+    if len(argv) == 4 and argv[0] == "-o" and argv[2] == "--no-subtitles":
+        return remux(argv[1], argv[2], "", argv[3])
     if len(argv) == 5 and argv[0] == "-o" and argv[2] == "--split":
         return split(argv[1], argv[3], argv[4])
     print("usage: fake_mkvmerge -J file | -o out --split parts:... src")

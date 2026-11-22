@@ -161,11 +161,71 @@ class WorkerTests(Base):
         return Job(str(src), str(self.dir / "out" / "X (2000)" / "X (2000).mkv"), str(PRESET), "My Preset",
                    expected_duration=expected, label="X (2000)", **kw)
 
+    def _wait(self, cond, timeout=30):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if cond():
+                return True
+            time.sleep(0.05)
+        return False
+
+    def test_no_new_encode_while_a_disc_rips(self):
+        job = self.queue.add(self.job(self.raw()))
+        w = EncodeWorker(self.queue, self.cfg, self.tools)
+        try:
+            with self.queue.ripping():
+                w.start()
+                time.sleep(1.5)
+                self.assertEqual(self.queue.get(job.id).status, PENDING)     # waits for the rip
+            self.assertTrue(self._wait(lambda: self.queue.get(job.id).status == DONE))   # then goes
+        finally:
+            w.stop()
+            w.join(30)
+
+    def test_running_encode_is_paused_during_a_rip(self):
+        from discrip import proc
+        job = self.queue.add(self.job(self.raw()))
+        seen = []
+        real = pipeline._rip_and_verify
+
+        def rip_and_look(*a, **kw):
+            seen.append([proc.is_paused(p) for p in list(proc._active) if "fake_handbrake" in " ".join(p.args)])
+            return real(*a, **kw)
+        with mock.patch.dict(os.environ, {"FAKE_HB_SLOW": "0.6"}):
+            w = EncodeWorker(self.queue, self.cfg, self.tools)
+            w.start()
+            try:
+                self.assertTrue(self._wait(lambda: self.queue.get(job.id).status == RUNNING))
+                time.sleep(0.5)                                         # HandBrake is under way
+                with mock.patch.object(pipeline, "_rip_and_verify", rip_and_look):
+                    pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(year=1999),
+                                      ScriptedUI())
+                self.assertEqual(seen, [[True]])                        # frozen while the disc ripped
+                self.assertFalse([p for p in list(proc._active) if proc.is_paused(p)])
+                self.assertTrue(self._wait(lambda: self.queue.get(job.id).status == DONE, 60))   # then done
+            finally:
+                w.stop()
+                w.join(30)
+
+    def test_encode_while_ripping_setting(self):
+        self.cfg.behavior.encode_while_ripping = True
+        job = self.queue.add(self.job(self.raw()))
+        w = EncodeWorker(self.queue, self.cfg, self.tools)
+        try:
+            with self.queue.ripping():
+                w.start()
+                self.assertTrue(self._wait(lambda: self.queue.get(job.id).status == DONE))
+        finally:
+            w.stop()
+            w.join(30)
+
     def test_success_deletes_raw(self):
         src = self.raw()
         out = run_job(self.job(src), self.cfg, self.tools)
         self.assertTrue(out.is_file())
         self.assertFalse(src.exists())
+        side = json.loads(out.with_name(f"{out.stem}.incomplete{out.suffix}.tracks.json").read_text())
+        self.assertEqual([t.get("name") for t in side["tracks"] if t["type"] == "audio"], ["Danish"])   # named
 
     def test_verify_failure_keeps_raw(self):
         src = self.raw(duration=8177)
@@ -281,6 +341,30 @@ class MoviePipelineTests(Base):
         self.assertNotIn("ger", [t["lang"] for t in data["tracks"]])
         self.assertEqual(res.jobs[0].extra_languages, [])
 
+    def test_interrupted_movie_disc_rips_only_the_missing_title(self):
+        real = pipeline._rip_and_verify
+        count = []
+
+        def stop_after_one(*a, **kw):
+            if count:
+                raise pipeline.Cancelled("closed")
+            count.append(1)
+            return real(*a, **kw)
+        opts = pipeline.RipOptions(year=1999, titles=[0, 1])
+        with mock.patch.object(pipeline, "_rip_and_verify", stop_after_one), self.assertRaises(pipeline.Cancelled):
+            pipeline.rip_disc(self.cfg, self.tools, self.queue, opts, ScriptedUI())
+        self.assertEqual(len(self.queue.jobs), 1)
+        ui = ScriptedUI()
+        res = pipeline.rip_disc(self.cfg, self.tools, self.queue, opts, ui)
+        self.assertEqual(len(res.jobs), 1)
+        self.assertNotEqual(res.jobs[0].title_key, self.queue.jobs[0].title_key)     # the other title
+        self.assertTrue(any(kind == "confirm" and "already ripped" in q for kind, q in ui.asked))
+        # a raw file that is gone doesn't count as ripped
+        for j in self.queue.jobs:
+            Path(j.src).unlink(missing_ok=True)
+        res = pipeline.rip_disc(self.cfg, self.tools, self.queue, opts, ScriptedUI())
+        self.assertEqual(len(res.jobs), 2)
+
     def test_name_override_and_no_encode(self):
         res = pipeline.rip_disc(self.cfg, self.tools, None, pipeline.RipOptions(name="Matrix (1999)", encode=False),
                                 ScriptedUI())
@@ -328,6 +412,66 @@ class SeriesPipelineTests(Base):
         self.use_disc({**SERIES_DISC, "volume": "MATADOR_DVD", "type": "DVD disc"})
         res = self.rip(ScriptedUI(review=True))
         self.assertEqual({(j.preset_name, Path(j.dst).suffix) for j in res.jobs}, {("DVD", ".mp4")})
+
+    def test_whole_disc_rips_before_any_encode(self):
+        self.store.start("Matador", 1)
+        w = EncodeWorker(self.queue, self.cfg, self.tools)
+        seen = []
+        real = pipeline._rip_and_verify
+
+        def rip_and_look(*a, **kw):
+            time.sleep(0.3)                     # give a (wrongly) eager worker time to start
+            seen.append(sorted({j.status for j in self.queue.jobs}))
+            return real(*a, **kw)
+
+        w.start()
+        try:
+            with mock.patch.object(pipeline, "_rip_and_verify", rip_and_look):
+                res = self.rip(ScriptedUI(review=True))
+            self.assertEqual(len(seen), 4)
+            self.assertTrue(all(st in ([], [PENDING]) for st in seen), seen)   # nothing encoded mid-disc
+            self.assertFalse(self.queue.is_ripping)
+            end = time.monotonic() + 60
+            while time.monotonic() < end and any(self.queue.get(j.id).status != DONE for j in res.jobs):
+                time.sleep(0.05)
+            self.assertTrue(all(self.queue.get(j.id).status == DONE for j in res.jobs))
+        finally:
+            w.stop()
+            w.join(30)
+
+    def test_interrupted_disc_resumes_with_the_missing_episodes(self):
+        self.store.start("Matador", 1)
+        real = pipeline._rip_and_verify
+        count = []
+
+        def stop_after_two(*a, **kw):
+            if len(count) == 2:
+                raise pipeline.Cancelled("power cut")
+            count.append(1)
+            return real(*a, **kw)
+        with mock.patch.object(pipeline, "_rip_and_verify", stop_after_two), self.assertRaises(pipeline.Cancelled):
+            self.rip(ScriptedUI(review=True))
+        self.assertEqual([Path(j.dst).stem for j in self.queue.jobs], ["Matador - S01E01", "Matador - S01E02"])
+        ui = ScriptedUI(review=True)
+        res = self.rip(ui)                                    # the disc goes back in
+        self.assertEqual([Path(j.dst).stem for j in res.jobs], ["Matador - S01E03", "Matador - S01E04"])
+        self.assertEqual(ui.asked[-1], ("review", ["S01E03", "S01E04"]))   # E01/E02 shown unticked
+        self.assertEqual(series.SessionStore(self.cfg.state_dir).active().next_episode, 5)
+
+    def test_picked_subtitle_is_used_for_the_disc_and_remembered(self):
+        st = series.SessionStore(self.cfg.state_dir)
+        st.start("Eva", 1)
+        mk = lambda name, disc, status=PENDING: self.queue.add(Job(f"{name}.mkv", f"{name}-out.mkv", "p", "n",
+                                                                   kind="episode", disc_key=disc, layout="L1",
+                                                                   audio_tracks=[1, 3], status=status))
+        a, b, c, other, done = mk("a", "D2"), mk("b", "D2"), mk("c", "D2"), mk("x", "D3"), mk("d", "D2", DONE)
+        self.assertEqual(pipeline.use_subtitles_for_disc(self.cfg, self.queue, a, [4]), 3)
+        self.assertEqual([j.subtitle_tracks for j in (a, b, c, other, done)], [[4], [4], [4], None, None])
+        self.assertEqual(st.active().track_choices, {"L1": {"audio": [1, 3], "subtitles": [4]}})
+        self.cfg.series.remember_tracks = False
+        st.start("Other", 1)
+        pipeline.use_subtitles_for_disc(self.cfg, self.queue, other, [2])
+        self.assertEqual(st.active().track_choices, {})
 
     def test_session_disc1_disc2_and_duplicate(self):
         self.store.start("Matador", 1)

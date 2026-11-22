@@ -7,9 +7,11 @@ import tomllib
 from pathlib import Path
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
                                QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
-                               QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget, QTreeWidget,
+                               QPushButton, QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget,
+                               QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from discrip import series
@@ -319,6 +321,82 @@ class ExtraLanguageDialog(QDialog):
         return list(dict.fromkeys(c for c in picked + codes if c not in self._always))
 
 
+# --------------------------------------------------------------------------- check subtitles
+
+class SubtitleCheckDialog(QDialog):
+    """Every subtitle track of a file side by side, like HandBrake's preview: line counts and the
+    same moments of each track as pictures. Tick the track(s) to keep.
+
+    mode "queue": a rip waiting to be encoded -> the pick is used for that disc's encodes.
+    mode "file":  a finished file -> the other subtitle tracks are removed from it."""
+
+    SAMPLE_WIDTH = 380
+
+    def __init__(self, path, reports, moments, mode: str = "file", parent=None):
+        super().__init__(parent)
+        from discrip import subcheck
+        self.reports = reports
+        self.setWindowTitle(f"Subtitles in {Path(path).name}")
+        self.resize(min(1500, 140 + len(reports) * (self.SAMPLE_WIDTH + 20)), 720)
+        lay = QVBoxLayout(self)
+        intro = QLabel("Each column is one subtitle track; each row is the same moment in every track. "
+                       "A full translation has hundreds of lines, signs &amp; songs only a few dozen. "
+                       "The track that matches what is <i>said</i> in the dub is the dialogue one. "
+                       "<b>Tick the track(s) to keep.</b>")
+        intro.setWordWrap(True)
+        intro.setTextFormat(Qt.RichText)
+        lay.addWidget(intro)
+        grid_host = QWidget()
+        grid = QGridLayout(grid_host)
+        busiest = max(reports, key=lambda r: r.lines) if reports else None
+        self.boxes: list[QCheckBox] = []
+        for c, r in enumerate(reports, 1):
+            box = QCheckBox(f"Subtitle {r.number}" + (f"  ({r.language})" if r.language else ""))
+            box.setChecked(r is busiest)
+            self.boxes.append(box)
+            grid.addWidget(box, 0, c)
+            info = QLabel(f"<b>{r.lines}</b> lines, {r.on_screen / 60:.1f} min on screen"
+                          + (f"<br>{r.name}" if r.name else "") + ("<br>forced" if r.forced else ""))
+            info.setTextFormat(Qt.RichText)
+            grid.addWidget(info, 1, c)
+        for i, t in enumerate(moments, 2):
+            grid.addWidget(QLabel(subcheck._clock(t)), i, 0, Qt.AlignTop)
+            for c, r in enumerate(reports, 1):
+                cell = QLabel()
+                cell.setMinimumWidth(self.SAMPLE_WIDTH)
+                e = subcheck.shown_at(r, t)
+                if e is not None and e.render().rgba:
+                    img = QImage(e.rgba, e.width, e.height, e.width * 4, QImage.Format_RGBA8888).copy()
+                    pix = QPixmap.fromImage(img)
+                    if pix.width() > self.SAMPLE_WIDTH:
+                        pix = pix.scaledToWidth(self.SAMPLE_WIDTH, Qt.SmoothTransformation)
+                    cell.setPixmap(pix)
+                    cell.setStyleSheet("background:#282828; padding:4px")
+                else:
+                    cell.setText("(nothing shown)")
+                    cell.setStyleSheet("color:#888")
+                grid.addWidget(cell, i, c)
+        scroll = QScrollArea()
+        scroll.setWidget(grid_host)
+        scroll.setWidgetResizable(True)
+        lay.addWidget(scroll, 1)
+        self.bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        self.bb.button(QDialogButtonBox.Ok).setText(
+            "Use for this disc's encodes" if mode == "queue" else "Keep only the ticked tracks in the file")
+        self.bb.accepted.connect(self.accept)
+        self.bb.rejected.connect(self.reject)
+        for box in self.boxes:
+            box.toggled.connect(self._update_ok)
+        lay.addWidget(self.bb)
+        self._update_ok()
+
+    def _update_ok(self):
+        self.bb.button(QDialogButtonBox.Ok).setEnabled(bool(self.picks()))
+
+    def picks(self) -> list[int]:
+        return [r.number for r, box in zip(self.reports, self.boxes) if box.isChecked()]
+
+
 # --------------------------------------------------------------------------- settings
 
 def _browse(edit: QLineEdit, parent, folder: bool, caption: str, filt: str = ""):
@@ -431,8 +509,9 @@ class SettingsDialog(QDialog):
             ("Subtitle languages", langs("languages", "subtitles", ["dan", "eng"])),
             ("Keep untagged tracks", check("languages", "keep_untagged", True)),
             ("Preferred language", line("languages", "preferred", "dan")),
-            ("Same-language audio tracks", combo("languages", "duplicate_audio", "all", ["all", "first", "ask"])),
-            ("Same-language subtitles", combo("languages", "duplicate_subtitles", "all", ["all", "first", "ask"])),
+            ("Same-language audio tracks", combo("languages", "duplicate_audio", "all", ["all", "first", "best", "ask"])),
+            ("Same-language subtitles", combo("languages", "duplicate_subtitles", "all", ["all", "first", "best", "most", "ask"])),
+            ("Keep forced subtitles", check("languages", "keep_forced_subtitles", True)),
             ("Minimum movie length (s)", spin("makemkv", "min_length_seconds", 3600, 0, 36000)),
             ("Title choice", combo("makemkv", "title_mode", "longest", ["longest", "all", "ask"])),
             ("Drive", line("makemkv", "drive", "disc:0")),
@@ -447,11 +526,14 @@ class SettingsDialog(QDialog):
             ("Longest episode (s)", spin("series", "max_episode_seconds", 5400, 1, 36000)),
             ("Episode file name", line("series", "naming", "{show} - S{season:02}E{episode:02} - {episode_title}")),
             ("Rip extras", check("series", "rip_extras", False)),
+            ("Remember track choices per show", check("series", "remember_tracks", True)),
         ), "Identify && series")
         tabs.addTab(page(
             ("Movie file name", line("behavior", "naming", "{title} ({year})")),
             ("Delete raw rip after a verified encode", check("behavior", "delete_raw_after_encode", True)),
             ("Eject when done", check("behavior", "eject_when_done", True)),
+            ("Sound when a disc is done", check("behavior", "sound_when_done", True)),
+            ("Encode while still ripping", check("behavior", "encode_while_ripping", False)),
             ("Check drive every (s)", spin("behavior", "poll_interval_seconds", 5, 1, 600)),
         ), "Behaviour")
 

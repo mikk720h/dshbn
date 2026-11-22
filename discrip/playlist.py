@@ -1,10 +1,15 @@
-"""Blu-ray titles that hold several episodes, and cutting them apart.
+"""Titles that hold several episodes, and cutting them apart.
 
 Some series discs (e.g. Evangelion on Blu-ray) have no title per episode: all episodes sit one
-after another in a single playlist, each in its own clip (00000.m2ts, 00001.m2ts, ...). The
-playlist file (BDMV/PLAYLIST/xxxxx.mpls) says exactly where each clip starts, so such a title is
-ripped once and cut at those points with mkvmerge. A clip always starts on a clean frame, so the
-cuts lose nothing.
+after another in a single title. Such a title is ripped once and cut with mkvmerge:
+
+* Blu-ray (mounted): each episode is its own clip (00000.m2ts, 00001.m2ts, ...) and the playlist
+  file (BDMV/PLAYLIST/xxxxx.mpls) says exactly where each starts. A clip always starts on a clean
+  frame, so the cuts lose nothing.
+* DVD (or a Blu-ray whose playlist can't be read), when TheDiscDB says how many episodes the title
+  holds: every episode starts on a chapter, so after the rip the cut points are the chapters
+  closest to where the episode boundaries should be (read with mkvextract). When no chapter is
+  close enough nothing is cut and the rip is kept.
 """
 
 from __future__ import annotations
@@ -13,6 +18,9 @@ import re
 import struct
 from dataclasses import dataclass
 from pathlib import Path
+
+import os
+import tempfile
 
 from discrip import proc
 from discrip.logsetup import log
@@ -97,6 +105,7 @@ class TitlePart(Title):
     start: float = 0.0          # seconds into the parent title
     end: float | None = None    # None = to the end of the parent
     clip: str = ""
+    by_chapters: bool = False   # start/end are estimates until the rip's chapters are read
 
 
 def _hms(seconds: float) -> str:
@@ -149,6 +158,92 @@ def disc_clips(mount: Path | None, info: DiscInfo) -> dict[int, list[Clip]]:
     return out
 
 
+# --------------------------------------------------------------------------- pieces by chapter (DVD)
+
+CHAPTER_TOLERANCE = 0.2      # a cut may sit at most 20% of an average episode away from its estimate
+
+
+def chapter_parts(title: Title, count: int) -> list[TitlePart]:
+    """`count` equal pieces of a title, to be moved onto chapter marks after the rip."""
+    each = title.duration / count
+    parts = []
+    for i in range(count):
+        attrs = dict(title.attrs)
+        attrs.update({AP_DURATION: _hms(each), AP_SOURCE_FILE: f"{title.source_file or 'title'}#episode{i + 1}",
+                      AP_SEGMENTS_COUNT: "1", AP_CHAPTER_COUNT: "0",
+                      AP_DISK_SIZE_BYTES: str(int(title.size_bytes / count))})
+        attrs.pop(AP_SEGMENTS_MAP, None)
+        parts.append(TitlePart(PART_ID_BASE + title.id * 100 + i, attrs, title.streams, parent_id=title.id, index=i,
+                               start=i * each, end=None if i == count - 1 else (i + 1) * each,
+                               clip=f"ep{i + 1}", by_chapters=True))
+    return parts
+
+
+def mkvextract_tool(mkvmerge: Tool) -> Tool:
+    """mkvextract sits next to mkvmerge (same MKVToolNix install)."""
+    from discrip.tracknames import mkvtoolnix_tool
+    return mkvtoolnix_tool(mkvmerge, "mkvextract")
+
+
+def parse_simple_chapters(text: str) -> list[float]:
+    """Start times (seconds) from mkvextract's --simple format: CHAPTER01=00:12:34.567."""
+    out = []
+    for line in text.splitlines():
+        m = re.fullmatch(r"\s*CHAPTER\d+=(\d+):(\d+):(\d+(?:\.\d+)?)\s*", line)
+        if m:
+            out.append(int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)))
+    return sorted(set(out))
+
+
+def read_chapters(mkvmerge: Tool, src: Path) -> list[float]:
+    with tempfile.TemporaryDirectory(prefix="discrip-") as tmp:
+        out = Path(tmp) / "chapters.txt"
+        r = proc.capture(mkvextract_tool(mkvmerge).cmd(src, "chapters", "--simple", out))
+        if r.returncode >= 2 or not out.exists():
+            raise SplitError(f"mkvextract couldn't read the chapters of {src.name}: "
+                             + " / ".join((r.stdout or r.stderr or "").strip().splitlines()[-2:]))
+        return parse_simple_chapters(out.read_text(encoding="utf-8", errors="replace"))
+
+
+def chapter_cuts(chapters: list[float], total: float, count: int, min_episode: int, max_episode: int)         -> list[float] | None:
+    """The chapter marks to cut at for `count` episodes, or None when they don't line up."""
+    each = total / count
+    cuts, prev = [], 0.0
+    for k in range(1, count):
+        target = k * each
+        candidates = [c for c in chapters if prev + min_episode * 0.5 < c < total - min_episode * 0.5]
+        if not candidates:
+            return None
+        best = min(candidates, key=lambda c: abs(c - target))
+        if abs(best - target) > CHAPTER_TOLERANCE * each or best <= prev:
+            return None
+        cuts.append(best)
+        prev = best
+    lengths = [b - a for a, b in zip([0.0] + cuts, cuts + [total])]
+    if any(not (min_episode <= n <= max_episode) for n in lengths):
+        return None
+    return cuts
+
+
+def place_on_chapters(parts: list[TitlePart], mkvmerge: Tool | None, src: Path, total: float,
+                      min_episode: int, max_episode: int) -> None:
+    """Move chapter-based pieces onto the rip's real chapter marks (all pieces of one title)."""
+    if mkvmerge is None:
+        raise SplitError("cutting a title into episodes needs MKVToolNix (mkvmerge + mkvextract)")
+    pieces = sorted(parts, key=lambda p: p.index)
+    count = len(pieces)
+    chapters = read_chapters(mkvmerge, src)
+    cuts = chapter_cuts(chapters, total, count, min_episode, max_episode)
+    if cuts is None:
+        raise SplitError(f"{src.name}: the chapters ({len(chapters)}) don't line up with {count} episodes, so "
+                         f"nothing was cut. The rip is kept; cut it yourself or rip the title as one file.")
+    bounds = [0.0] + cuts + [None]
+    for p, a, b in zip(pieces, bounds, bounds[1:]):
+        p.start, p.end = a, b
+        p.attrs[AP_DURATION] = _hms((b if b is not None else total) - a)
+    log.info("%s: episodes start at %s", src.name, ", ".join(_ts(c)[:8] for c in [0.0] + cuts))
+
+
 # --------------------------------------------------------------------------- cutting
 
 def _ts(seconds: float) -> str:
@@ -171,10 +266,13 @@ def split_title(mkvmerge: Tool | None, src: Path, parts: list[TitlePart]) -> dic
     for old in src.parent.glob(f"{out.stem}-*.mkv"):
         old.unlink()
     log.info("Cutting %s into %d episode file(s)", src.name, len(parts))
-    r = proc.capture(split_command(mkvmerge, src, parts, out))
-    if r.returncode >= 2:                       # mkvmerge: 1 = warnings, 2 = error
-        detail = (r.stdout or r.stderr or "").strip().splitlines()[-3:]
-        raise SplitError(f"mkvmerge couldn't cut {src.name} (exit code {r.returncode}): " + " / ".join(detail))
+    lines: list[str] = []
+    rc = proc.stream(split_command(mkvmerge, src, parts, out), lines.append, split_cr=True, check=False)
+    if rc != 0 and rc != 1:                     # mkvmerge: 1 = warnings, 2 = error; stopped = other
+        for f in src.parent.glob(f"{out.stem}-*.mkv"):
+            f.unlink(missing_ok=True)           # half-written pieces; the full rip stays
+        detail = [x for x in lines if x.strip()][-3:]
+        raise SplitError(f"mkvmerge couldn't cut {src.name} (exit code {rc}): " + " / ".join(detail))
     files = sorted(src.parent.glob(f"{out.stem}-*.mkv"))
     if len(files) != len(parts):
         raise SplitError(f"mkvmerge made {len(files)} file(s) from {src.name}, expected {len(parts)}")

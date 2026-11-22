@@ -10,3 +10,5 @@ config.toml
 # external programs dropped next to DiscRip (found there automatically)
 HandBrakeCLI.exe
 makemkvcon*.exe
+# made by build.py
+packaging/discrip.ico

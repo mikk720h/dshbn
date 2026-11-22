@@ -128,9 +128,9 @@ class SplitRipTests(unittest.TestCase):
         self.env.stop()
         self.tmp.cleanup()
 
-    def rip(self):
+    def rip(self, ui=None):
         return pipeline.rip_disc(self.cfg, self.tools, self.queue,
-                                 pipeline.RipOptions(source=self.source, mode="series"), ScriptedUI())
+                                 pipeline.RipOptions(source=self.source, mode="series"), ui or ScriptedUI())
 
     def test_rip_once_cut_and_encode_each_episode(self):
         res = self.rip()
@@ -167,3 +167,226 @@ class SplitRipTests(unittest.TestCase):
         with self.assertRaises(playlist.SplitError):
             self.rip()
         self.assertFalse(list((self.dir / "rips").rglob("*.mkv")))
+
+    def test_cancel_during_the_rip_stops_before_cutting(self):
+        class CancelAfterRip(ScriptedUI):
+            stop = False
+
+            def cancelled(self):
+                return self.stop
+        ui = CancelAfterRip()
+        real = pipeline.makemkv.rip_title
+
+        def rip_then_cancel(*a, **kw):
+            out = real(*a, **kw)
+            ui.stop = True                       # Cancel pressed while MakeMKV was saving
+            return out
+        with mock.patch.object(pipeline.makemkv, "rip_title", rip_then_cancel), \
+                mock.patch.object(playlist, "split_title") as split, self.assertRaises(pipeline.Cancelled):
+            self.rip(ui)
+        split.assert_not_called()
+        self.assertEqual(self.queue.jobs, [])
+        self.assertTrue(list((self.dir / "rips").rglob("All_t00.mkv")))           # the rip is kept
+
+    def test_cancel_during_the_cut_says_cancelled(self):
+        class CancelUI(ScriptedUI):
+            stop = False
+
+            def cancelled(self):
+                return self.stop
+        ui = CancelUI()
+
+        def killed_cut(*a, **kw):
+            ui.stop = True                       # Cancel stops mkvmerge -> the cut "fails"
+            raise playlist.SplitError("mkvmerge couldn't cut (exit code 1)")
+        with mock.patch.object(playlist, "split_title", killed_cut), self.assertRaises(pipeline.Cancelled):
+            self.rip(ui)
+        self.assertEqual(self.queue.jobs, [])
+
+    def test_most_lines_keeps_the_dub_captions_on_every_episode(self):
+        if type(self) is not SplitRipTests:
+            self.skipTest("Blu-ray layout only")
+        streams = [["Video", "", "", "V_MPEG4/ISO/AVC", "MPEG-4 AVC", 0, ""],
+                   ["Audio", "eng", "English", "A_DTS", "DTS-HD MA", 0, "5.1"]] + \
+            [["Subtitles", "eng", "English", "S_HDMV/PGS", "PGS", 0, ""] for _ in range(4)]
+        big = {"name": "All", "duration": hms(4530), "size": "40 GB", "bytes": 40_000_000_000, "chapters": 36,
+               "file": "00000.mpls", "segments": "0,1,2,14", "streams": streams, "sub_lines": [22, 404, 378, 510]}
+        (self.dir / "disc.json").write_text(json.dumps({"name": "Eva", "volume": "EVA_D2", "titles": [big]}))
+        self.cfg = make_config(self.dir, handbrake={"preset_file": str(PRESET), "preset_name": "My Preset"},
+                               languages={"audio": ["eng"], "subtitles": ["eng"], "duplicate_subtitles": "most"})
+        calls = []
+        real = pipeline.subcheck.line_counts
+
+        def counting(*a, **kw):
+            calls.append(a[1].name)
+            return real(*a, **kw)
+        with mock.patch.object(pipeline.subcheck, "line_counts", counting):
+            res = self.rip()
+        self.assertEqual(calls, ["All_t00.mkv"])                     # counted once, on the whole title
+        self.assertEqual([j.subtitle_tracks for j in res.jobs], [[4], [4], [4]])
+        remembered = SessionStore(self.cfg.state_dir).active().track_choices
+        self.assertEqual(list(remembered.values()), [{"audio": None, "subtitles": [4]}])
+        # the next disc of the show has the same tracks: no counting, same choice
+        calls.clear()
+        with mock.patch.object(pipeline.subcheck, "line_counts", counting), \
+                mock.patch.object(ScriptedUI, "confirm", return_value=True):
+            res = self.rip()
+        self.assertEqual(calls, [])
+        self.assertEqual([j.subtitle_tracks for j in res.jobs], [[4], [4], [4]])
+        # switched off: counted again
+        self.cfg.series.remember_tracks = False
+        with mock.patch.object(pipeline.subcheck, "line_counts", counting), \
+                mock.patch.object(ScriptedUI, "confirm", return_value=True):
+            self.rip()
+        self.assertEqual(calls, ["All_t00.mkv"])
+
+    def test_watch_flags_a_failed_cut_instead_of_stopping(self):
+        from discrip.watcher import DISC_ERRORS
+        self.assertTrue(issubclass(playlist.SplitError, DISC_ERRORS))
+
+
+# --------------------------------------------------------------------------- TheDiscDB numbering
+
+from discrip.thediscdb import CACHE_VERSION, DbDisc, DbTitle, TheDiscDB, parse_repo_disc  # noqa: E402
+
+
+def repo_disc(index, episode, names, sep=" / ", hash_="H"):
+    return {"ContentHash": hash_, "Name": f"Disc {index}", "Titles": [
+        {"Index": 0, "SourceFile": "00002.mpls", "Duration": "0:00:09", "Size": 1, "Item": None},
+        {"Index": 2, "SourceFile": "00000.mpls", "Duration": "2:49:10", "Size": 9,
+         "Item": {"Title": sep.join(names), "Type": "Episode", "Season": "1", "Episode": episode}}]}
+
+
+class TheDiscDBNumberingTests(unittest.TestCase):
+    def test_episode_ranges_and_names(self):
+        titles = parse_repo_disc(repo_disc(1, "1-7", ["Angel Attack", "The Beast", "A Transfer", "Hedgehog's Dilemma",
+                                                      "Rei I", "Rei II", "A Human Work"], sep=", "))
+        t = titles[1]
+        self.assertEqual((t.episode, t.episode_last, t.episode_count), (1, 7, 7))
+        self.assertEqual(t.episode_names()[3], "Hedgehog's Dilemma")
+        commas = DbTitle(0, "x", 1, 1, "Asuka! / She Said, Don't / Weaving", "Episode", episode=8, episode_last=10)
+        self.assertEqual(commas.episode_names(), ["Asuka!", "She Said, Don't", "Weaving"])   # " / " wins
+        bad = DbTitle(0, "x", 1, 1, "One, Two", "Episode", episode=8, episode_last=10)
+        self.assertEqual(bad.episode_names(), [])                                           # 2 names for 3
+        self.assertEqual(parse_repo_disc(repo_disc(1, "5", ["Five"]))[1].episode_count, 1)
+
+    def test_episodes_before_counts_earlier_discs(self):
+        with tempfile.TemporaryDirectory() as d:
+            fetched = []
+
+            def fetch(url, data, headers, timeout):
+                fetched.append(url)
+                n = int(url.rsplit("disc", 1)[1][:2])
+                if n == 1:
+                    return json.dumps(repo_disc(1, "1-7", list("ABCDEFG"), sep=", ")).encode()
+                return json.dumps(repo_disc(2, "", list("HIJKLMN"))).encode()   # no numbers: names count
+            client = TheDiscDB(Path(d), fetch=fetch)
+            disc = DbDisc("H3", "Show", 1995, "Series", "Box", release_slug="box", disc_index=3,
+                          titles=[DbTitle(0, "00000.mpls", 1, 1, "x", "Episode", season=1)])
+            self.assertEqual(client.episodes_before(disc), 14)
+            self.assertEqual(len(fetched), 2)
+            self.assertEqual(client.episodes_before(disc), 14)            # remembered: no new requests
+            self.assertEqual(len(fetched), 2)
+            self.assertIsNone(client.episodes_before(DbDisc("M", "Film", 2000, "Movie")))
+            self.assertEqual(client.episodes_before(DbDisc("H1", "Show", 1995, "Series", release_slug="box",
+                                                           disc_index=1)), 0)
+
+    def test_old_cache_entries_are_looked_up_again(self):
+        def offline(*a):
+            raise OSError("offline")
+        with tempfile.TemporaryDirectory() as d:
+            client = TheDiscDB(Path(d), fetch=offline)
+            (Path(d) / "ABC.json").write_text(json.dumps({"found": True, "checked": 0, "disc": DbDisc(
+                "ABC", "Show", 1995, "Series").to_json()}))                 # saved by an older DiscRip
+            self.assertEqual(client._read_cache("ABC"), (False, None))
+            client._write_cache("ABC", DbDisc("ABC", "Show", 1995, "Series"))
+            self.assertTrue(client._read_cache("ABC")[0])
+            self.assertEqual(json.loads((Path(d) / "ABC.json").read_text())["v"], CACHE_VERSION)
+
+
+# --------------------------------------------------------------------------- DVD: cut at chapters
+
+class ChapterTests(unittest.TestCase):
+    def test_parse_and_choose_cuts(self):
+        text = "CHAPTER01=00:00:00.000\nCHAPTER01NAME=x\nCHAPTER02=00:05:00.000\nCHAPTER03=00:23:20.000\n"
+        self.assertEqual(playlist.parse_simple_chapters(text), [0.0, 300.0, 1400.0])
+        chapters = [0, 300, 1400, 1700, 2800, 3100, 4250, 4500]        # episodes start at 0/1400/2800/4250
+        self.assertEqual(playlist.chapter_cuts(chapters, 5600, 4, 900, 5400), [1400, 2800, 4250])
+        self.assertIsNone(playlist.chapter_cuts([0, 300, 1700, 3100], 5600, 4, 900, 5400))     # too far off
+        self.assertIsNone(playlist.chapter_cuts([0, 1400, 2800, 4200], 5600, 4, 1500, 5400))   # too short
+
+    def test_chapter_parts_are_estimates(self):
+        parts = playlist.chapter_parts(title(2, 5600, "1.mpls", ""), 4)
+        self.assertEqual([(p.id, p.start, p.end, p.by_chapters) for p in parts][:2],
+                         [(10200, 0.0, 1400.0, True), (10201, 1400.0, 2800.0, True)])
+        self.assertIsNone(parts[-1].end)
+
+
+class FakeDB:
+    """TheDiscDB stand-in: this disc holds episodes 8-11 in one title; nothing is fetched."""
+
+    def __init__(self, names):
+        self.names = names
+
+    def lookup(self, content_hash, label=""):
+        return DbDisc(content_hash, "Show", 2001, "Series", "Box", "Disc 2", "DVD", source="api",
+                      release_slug="box", disc_index=2, titles=[
+                          DbTitle(0, "1.mpls", 5600, 1, " / ".join(self.names), "Episode", season=1,
+                                  episode=8, episode_last=11)])
+
+    def episodes_before(self, disc):
+        return 7
+
+
+class DvdSplitTests(SplitRipTests):
+    """A DVD whose 4 episodes are one title: TheDiscDB says 'episodes 8-11', the chapters say where."""
+
+    def setUp(self):
+        super().setUp()
+        disc = self.dir / "dvd"
+        (disc / "VIDEO_TS").mkdir(parents=True)
+        for name in ("VIDEO_TS.IFO", "VTS_01_0.IFO", "VTS_01_1.VOB"):
+            (disc / "VIDEO_TS" / name).write_bytes(name.encode() * 64)
+        self.source = f"file:{disc}"
+        chapters = [0, 300, 1390, 1700, 2810, 3100, 4210, 4500]
+        big = {**ep("All", 0, "1.mpls", ""), "duration": hms(5600), "name": "All", "chapters": len(chapters),
+               "chapter_times": chapters}
+        (self.dir / "disc.json").write_text(json.dumps({"name": "Show", "volume": "SHOW_D2", "type": "DVD disc",
+                                                        "titles": [big]}))
+        self.cfg = make_config(self.dir, handbrake={"preset_file": str(PRESET), "preset_name": "My Preset"},
+                               thediscdb={"enabled": True})
+        SessionStore(self.cfg.state_dir).end()
+        self.queue = EncodeQueue(self.cfg.state_dir / "queue.json")
+
+    def rip(self, ui=None, names=("Eight", "Nine", "Ten", "Eleven")):
+        return pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(source=self.source),
+                                 ui or ScriptedUI(), db_client=FakeDB(list(names)))
+
+    def test_rip_once_cut_and_encode_each_episode(self):
+        res = self.rip()
+        self.assertEqual([Path(j.dst).name for j in res.jobs],
+                         ["Show - S01E08 - Eight.mkv", "Show - S01E09 - Nine.mkv", "Show - S01E10 - Ten.mkv",
+                          "Show - S01E11 - Eleven.mkv"])
+        cuts = [json.loads(Path(str(p) + ".tracks.json").read_text())["cut"] for p in res.ripped]
+        self.assertEqual(cuts, [[0, 1390], [1390, 2810], [2810, 4210], [4210, 5600]])   # on the chapters
+        self.assertEqual([j.expected_duration for j in res.jobs], [1390, 1420, 1400, 1390])
+        w = EncodeWorker(self.queue, self.cfg, self.tools, exit_when_idle=True)
+        w.start()
+        w.join(60)
+        self.assertTrue(all(self.queue.get(j.id).status == DONE for j in res.jobs))
+
+    def test_known_disc_is_recognised_again(self):
+        self.rip()
+        with mock.patch.object(ScriptedUI, "confirm", return_value=True):
+            res = self.rip()
+        self.assertEqual(Path(res.jobs[0].dst).name, "Show - S01E08 - Eight.mkv")
+
+    def test_split_failure_keeps_the_rip(self):
+        big = json.loads((self.dir / "disc.json").read_text())
+        big["titles"][0]["chapter_times"] = [0, 300, 2000, 3500]          # no chapter near the boundaries
+        (self.dir / "disc.json").write_text(json.dumps(big))
+        with self.assertRaises(playlist.SplitError) as cm:
+            self.rip()
+        self.assertIn("don't line up", str(cm.exception))
+        self.assertEqual(self.queue.jobs, [])
+        self.assertTrue(list((self.dir / "rips").rglob("All_t00.mkv")))

@@ -36,10 +36,19 @@ keep_untagged = true               # keep tracks with no language tag
 preferred     = "dan"
 # When a disc has two or more tracks in the same language (e.g. English + English commentary,
 # or two English subtitle tracks): "all" keeps them all, "first" keeps only the first one,
+# "best" keeps only the best one (audio: the main track in the best format with the most
+# channels, never a commentary; subtitles: the first that isn't a commentary),
+# "most" (subtitles) keeps the one with the most lines, counted after the rip: on anime that is
+# usually the English-dub captions rather than the translation of the Japanese audio
+# (check a file with: discrip subs <file.mkv>),
 # "ask" asks which ones to keep before ripping (in watch mode nobody is asked: the first is kept).
-# Forced subtitles count as their own group, so "first" never throws away the full subtitles.
+# Forced subtitles count as their own group, so "first"/"best" never throw away the full subtitles.
 duplicate_audio     = "all"
 duplicate_subtitles = "all"
+# Forced subtitles only translate signs and foreign-language lines (they show even with subtitles
+# off). false = drop them when that language has a full subtitle track; a language that only has
+# a forced track keeps it.
+keep_forced_subtitles = true
 
 [handbrake]
 # Blank = the presets you made in the HandBrake window (HandBrake's own presets.json is found
@@ -58,6 +67,9 @@ min_episode_seconds = 900          # 15 min — shorter titles are treated as ex
 max_episode_seconds = 5400         # 90 min — longer titles are likely "play all"
 naming = "{show} - S{season:02}E{episode:02} - {episode_title}"
 rip_extras = false
+# Reuse a track choice made by counting subtitle lines or by asking on the later discs of the
+# same show (same track layout -> same tracks, nothing counted or asked again).
+remember_tracks = true
 
 [thediscdb]
 enabled = true
@@ -72,3 +84,8 @@ delete_raw_after_encode = true
 eject_when_done = true
 naming = "{title} ({year})"        # " ()" is dropped automatically when the year is unknown
 poll_interval_seconds = 5          # how often 'discrip watch' checks the drive
+# false = rip every title of a disc first, eject, then encode: the disc comes out as soon as
+# possible. An encode already running from the previous disc is paused (frozen in place) while
+# the disc rips and carries on afterwards. true = encode while ripping, nothing is paused.
+encode_while_ripping = false
+sound_when_done = true             # a sound when a disc is ripped (swap discs) or a rip fails
