@@ -172,3 +172,12 @@ def test_tv_disc_without_season_in_label_suggests_series():
     kind, why = series.name_kind("ONE_PIECE", "key", _fetch([], [{"name": "One Piece", "popularity": 80}]))
     g = series.detect_mode(info, None, CFG.series, name_kind=kind, name_reason=why)
     assert (g.mode, g.confirm) == ("series", True)                             # the 2:51 title is 7 episodes
+
+
+def test_dvd_rip_length_may_be_off_a_little():
+    # the One Piece play-all: scanned 10293 s, ripped 10335 s
+    assert abs(10335 - 10293) <= pipeline.rip_tolerance("dvd", 10293)
+    assert pipeline.rip_tolerance("dvd", 1468) == 14.68
+    assert pipeline.rip_tolerance("dvd", 300) == 10.0
+    assert pipeline.rip_tolerance("bluray", 6447) == 6447 * 0.005
+    assert pipeline.rip_tolerance(None, 0) == 5.0

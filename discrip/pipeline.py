@@ -194,13 +194,22 @@ def check_cancel(ui: UI) -> None:
         raise Cancelled("Cancelled")
 
 
+def rip_tolerance(kind: str | None, duration: int | None) -> float:
+    """How far (seconds) a rip's length may be from the scanned title length. MakeMKV's DVD lengths
+    are rough (cells dropped at the end, NTSC timing): a 2:51 play-all came out 42 s longer."""
+    if kind == "dvd":
+        return max(10.0, (duration or 0) * 0.01)
+    return max(5.0, (duration or 0) * 0.005)
+
+
 def _rip_and_verify(cfg: Config, tools: Toolset, sc, title, raw_dir: Path, extra: list[str], ui: UI,
                     choice: tracks.TrackChoice | None = None) -> tuple[Path, tracks.TrackChoice | None]:
     check_cancel(ui)
     makemkv.log_track_plan(title, cfg)
     raw = _rip_with_retry(cfg, tools, sc, title, raw_dir, extra, ui)
     # stop before encoding if the rip is wrong (VerifyError propagates)
-    p = verify_probe(raw, cfg.languages, tools.mkvmerge, tools.ffprobe, f"rip of title {title.id}", title.duration)
+    p = verify_probe(raw, cfg.languages, tools.mkvmerge, tools.ffprobe, f"rip of title {title.id}", title.duration,
+                     rip_tolerance(sc.kind, title.duration))
     choice = tracks.check_against_file(choice, p.tracks if p else None)
     if choice and choice.by_lines:
         check_cancel(ui)
@@ -236,7 +245,7 @@ def _rip_piece(cfg: Config, tools: Toolset, sc, part, todo, raw_dir: Path, extra
         whole = _rip_with_retry(cfg, tools, sc, parent, raw_dir, extra, ui)
         check_cancel(ui)
         probe = verify_probe(whole, cfg.languages, tools.mkvmerge, tools.ffprobe, f"rip of title {parent.id}",
-                             parent.duration)
+                             parent.duration, rip_tolerance(sc.kind, parent.duration))
         if choice and choice.by_lines:      # count once on the whole title; every piece has the same tracks
             check_cancel(ui)
             cut[("lines", part.parent_id)] = subtitle_evidence(cfg, tools, whole)
