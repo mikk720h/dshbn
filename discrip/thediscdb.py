@@ -39,7 +39,7 @@ FETCH_TIMEOUT = 15
 TREE_MAX_AGE = 24 * 3600
 NEGATIVE_MAX_AGE = 7 * 24 * 3600   # re-ask about unknown discs after a week
 MAX_FALLBACK_FILES = 12
-CACHE_VERSION = 2          # 2: episode ranges ("8-14"), release slug and disc number kept
+CACHE_VERSION = 3          # 2: episode ranges, release slug, disc number; 3: number of discs in the release
 
 IDENTIFY_QUERY = """query Identify($h: String!) {
   mediaItems(first: 5, where: { releases: { some: { discs: { some: { contentHash: { eq: $h } } } } } }) {
@@ -114,6 +114,7 @@ class DbDisc:
     source: str = "api"       # api | repo | cache
     release_slug: str = ""    # where the release lives in TheDiscDB's data (for its other discs)
     disc_index: int = 0       # 1 = first disc of the release
+    disc_count: int = 0       # discs in the release (0 = unknown)
     episodes_before: int | None = None   # episodes of this season on the release's earlier discs
 
     @property
@@ -347,7 +348,8 @@ class TheDiscDB:
                                   year=media.get("year"), media_type=media.get("type") or "",
                                   release=rel.get("title") or "", disc_name=d.get("name") or "",
                                   disc_format=d.get("format") or "", source="api",
-                                  release_slug=rel.get("slug") or "", disc_index=int(d.get("index") or 0))
+                                  release_slug=rel.get("slug") or "", disc_index=int(d.get("index") or 0),
+                                  disc_count=len(rel.get("discs") or []))
                     disc.titles = self._titles_for(disc, rel.get("slug") or "", int(d.get("index") or 1))
                     return disc
         return None

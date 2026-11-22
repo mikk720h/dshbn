@@ -258,6 +258,9 @@ def main(argv):
         for k in range(0, 65537, 16384):
             print(f"PRGV:{k},{k},65536", flush=True)
             time.sleep(0.01)
+        for _ in range(int(os.environ.get("FAKE_MAKEMKV_READ_ERRORS", "0"))):
+            print('MSG:2003,0,3,"Error \'Scsi error - MEDIUM ERROR:L-EC UNCORRECTABLE ERROR\' occurred while '
+                  'reading \'/BDMV/STREAM/00800.m2ts\' at offset \'1048576\'","%1","x"')
         if os.environ.get("FAKE_MAKEMKV_FAIL_RIP"):
             print('MSG:5003,0,1,"Failed to save title 0 to file","Failed to save title %1 to file","0"')
             return 1

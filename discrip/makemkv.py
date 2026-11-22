@@ -76,8 +76,18 @@ def log_track_plan(title: Title, cfg: Config) -> None:
 ProgressCallback = Callable[[float, str], None]  # (fraction 0..1, status text)
 
 
+READ_ERROR_WORDS = ("occurred while reading", "medium error", "uncorrectable", "hash check failed", "read error")
+MANY_READ_ERRORS = 3
+
+
+def is_read_error(text: str) -> bool:
+    t = text.lower()
+    return any(w in t for w in READ_ERROR_WORDS)
+
+
 def rip_title(tool: Tool, source: str, title: Title, out_dir: Path, min_length: int,
-              extra: list[str] | None = None, on_progress: ProgressCallback | None = None) -> Path:
+              extra: list[str] | None = None, on_progress: ProgressCallback | None = None,
+              stats: dict | None = None) -> Path:
     """`makemkvcon -r --progress=-same mkv <source> <id> <dir>`; returns the new .mkv.
 
     Progress goes to `on_progress` (UI-independent); without one a terminal bar is drawn.
@@ -103,6 +113,8 @@ def rip_title(tool: Tool, source: str, title: Title, out_dir: Path, min_length: 
             _log_message(m.text)
             if _important(m.text):
                 errors.append(m.text)
+            if is_read_error(m.text) and stats is not None:
+                stats["read_errors"] = stats.get("read_errors", 0) + 1
 
     cmd = tool.cmd("-r", "--progress=-same", *(extra or []), f"--minlength={min_length}",
                    "mkv", source, str(title.id), str(out_dir))

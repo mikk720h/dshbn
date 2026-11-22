@@ -62,6 +62,8 @@ class TrackReport:
     name: str = ""
     forced: bool = False
     events: list[SubEvent] = field(default_factory=list)
+    play_number: int | None = None   # its number in the file being looked at, when `number` is
+                                     # the real rip's number (a disc sample); None = the same
 
     @property
     def lines(self) -> int:
@@ -241,6 +243,20 @@ def subtitle_tracks(mkvmerge: Tool, path: Path) -> list[dict]:
     return [t for t in info.get("tracks", []) if t.get("type") == "subtitles"]
 
 
+def audio_tracks(mkvmerge: Tool | None, path: Path) -> list[tuple[int, str, str]]:
+    """[(number 1-based, language, name)] of a file's audio tracks (for "Audio in VLC")."""
+    import json
+    if mkvmerge is None:
+        return []
+    try:
+        info = json.loads(proc.capture(mkvmerge.cmd("-J", path)).stdout)
+    except (OSError, ValueError):
+        return []
+    tracks = [t for t in info.get("tracks", []) if t.get("type") == "audio"]
+    return [(n, t.get("properties", {}).get("language", "und"), t.get("properties", {}).get("track_name", ""))
+            for n, t in enumerate(tracks, 1)]
+
+
 def check_file(mkvmerge: Tool | None, path: Path) -> list[TrackReport]:
     """Extract every PGS subtitle track of `path` and read it."""
     if mkvmerge is None:
@@ -315,12 +331,13 @@ def keep_subtitles(mkvmerge: Tool | None, path: Path, keep: list[int]) -> Path:
     return path
 
 
-def sample_moments(reports: list[TrackReport], count: int = 8) -> list[float]:
-    """Moments spread over the episode where the busiest track shows a line."""
+def sample_moments(reports: list[TrackReport], count: int = 8, skip: float = 0.0) -> list[float]:
+    """Moments spread over the file where the busiest track shows a line (after `skip` seconds,
+    e.g. past the opening song, when there are lines after it)."""
     busiest = max(reports, key=lambda r: r.lines, default=None)
     if not busiest or not busiest.events:
         return []
-    ev = busiest.events
+    ev = [e for e in busiest.events if e.start >= skip] or busiest.events
     step = max(1, len(ev) // (count + 1))
     return [ev[i].start + 0.05 for i in range(step, len(ev), step)][:count]
 

@@ -110,6 +110,20 @@ class ConfigTests(unittest.TestCase):
         hb = parse_config(dict(MINIMAL, handbrake={**hb_raw, "series_preset_name": "TV"}), base)[0].handbrake
         self.assertEqual(hb.series_preset("dvd"), (base / "p.json", "TV"))          # a set series preset wins
 
+    def test_size_differences_from_thediscdb(self):
+        from types import SimpleNamespace
+        from discrip import identify
+        from discrip.robot import AP_DISK_SIZE_BYTES
+        from discrip.thediscdb import DbDisc, DbTitle
+        from tests.helpers import make_disc, make_title
+        t = make_title(0, 7000, source="00800.mpls")
+        t.attrs[AP_DISK_SIZE_BYTES] = str(30_000_000_000)
+        db = DbDisc("H", "Film", 2000, "Movie", titles=[DbTitle(0, "00800.mpls", 7000, 32_000_000_000, "Film", "MainMovie")])
+        sc = SimpleNamespace(info=make_disc([t]), db=db)
+        self.assertEqual(len(identify.size_differences(sc)), 1)              # 30 vs 32 GB
+        db.titles[0].size = 30_100_000_000
+        self.assertEqual(identify.size_differences(sc), [])                  # within 2 %
+
     def test_extra_languages(self):
         from discrip.config import LanguagesConfig, parse_language_codes
         self.assertEqual(parse_language_codes(" GER, swe;ger  x1 "), (["ger", "swe"], ["x1"]))

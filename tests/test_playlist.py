@@ -233,6 +233,13 @@ class SplitRipTests(unittest.TestCase):
             res = self.rip()
         self.assertEqual(calls, [])
         self.assertEqual([j.subtitle_tracks for j in res.jobs], [[4], [4], [4]])
+        # season 2 of the same show (same box set): season 1's choice is used, nothing counted
+        SessionStore(self.cfg.state_dir).start("Eva", 2)
+        with mock.patch.object(pipeline.subcheck, "line_counts", counting), \
+                mock.patch.object(ScriptedUI, "confirm", return_value=True):
+            res = self.rip()
+        self.assertEqual(calls, [])
+        self.assertEqual([j.subtitle_tracks for j in res.jobs], [[4], [4], [4]])
         # switched off: counted again
         self.cfg.series.remember_tracks = False
         with mock.patch.object(pipeline.subcheck, "line_counts", counting), \

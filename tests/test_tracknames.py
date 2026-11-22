@@ -46,6 +46,21 @@ class NameTests(unittest.TestCase):
             self.assertEqual(tracknames.name_audio_tracks(MKVMERGE, f), ["English AAC 2.0", "Japanese AAC 2.0"])
             self.assertEqual(names_in(f), ["English AAC 2.0", "Japanese AAC 2.0"])
 
+    def test_original_and_dub_and_disc_names(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = made_file(d, audio=[
+                {"type": "audio", "lang": "eng", "codec": "AAC", "channels": 6, "name": "Surround 5.1"},
+                {"type": "audio", "lang": "jpn", "codec": "AAC", "channels": 6, "name": "Japanese"},
+                {"type": "audio", "lang": "eng", "codec": "AAC", "channels": 2, "name": "Commentary with the director"}])
+            tracknames.name_audio_tracks(MKVMERGE, f, "jpn")
+            self.assertEqual(names_in(f), ["English AAC 5.1 (dub)", "Japanese AAC 5.1 (original)",
+                                           "English AAC 2.0 (dub) — Commentary with the director"])
+            tracknames.name_audio_tracks(MKVMERGE, f, "jpn")             # again: nothing doubled
+            self.assertEqual(names_in(f)[2], "English AAC 2.0 (dub) — Commentary with the director")
+            one = made_file(d, audio=[{"type": "audio", "lang": "eng", "codec": "AAC", "channels": 6}])
+            tracknames.name_audio_tracks(MKVMERGE, one, "jpn")
+            self.assertEqual(names_in(one), ["English AAC 5.1"])          # one language: no original/dub
+
     def test_nothing_to_do(self):
         with tempfile.TemporaryDirectory() as d:
             f = made_file(d, audio=[{"type": "audio", "lang": "eng", "codec": "AAC", "channels": 2,

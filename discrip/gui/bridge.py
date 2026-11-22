@@ -26,6 +26,8 @@ class Bridge(QObject):
     drives = Signal(object)                           # list[Drive] or Exception
     rip_finished = Signal(object, object)             # RipResult | None, Exception | None
     watch_finished = Signal()
+    disc_ripped = Signal(object)                      # RipResult (Rip disc and Watch)
+    identified = Signal(str, object, str, str)        # name, year, "movie"/"tv", note ("disc 2 of 6")
     notify = Signal(str, str)                         # title, text
 
 
@@ -70,6 +72,9 @@ class GuiUI(UI):
 
     def ask_tracks(self, title, groups):
         return self._ask("tracks", title, groups)
+
+    def disc_identified(self, name, year, kind, note=""):
+        self.bridge.identified.emit(name, year, kind, note)
 
     def rip_started(self, label, index, total):
         self.bridge.rip_label.emit(f"Ripping {label}" + (f"  ({index}/{total})" if total > 1 else ""))

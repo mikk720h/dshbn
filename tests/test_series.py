@@ -184,6 +184,21 @@ class TMDBTests(unittest.TestCase):
         self.assertTrue(tmdb_fill_titles(Session("Show", 1), "0123456789abcdef0123456789abcdef", fetch))
         self.assertTrue(all(auth is None and "api_key=0123456789abcdef" in url for url, auth in seen), seen)
 
+    def test_original_language(self):
+        import json as _json
+
+        def fetch(url, data, headers, timeout):
+            if "/search/tv" in url:
+                return _json.dumps({"results": [{"id": 7, "original_language": "ja"}]}).encode()
+            return _json.dumps({"original_language": "en"}).encode()
+        self.assertEqual(series.tmdb_original_language("KEY", "tv", "Eva", 1995, fetch=fetch), "jpn")
+        self.assertEqual(series.tmdb_original_language("KEY", "movie", "", tmdb_id=9, fetch=fetch), "eng")
+        self.assertEqual(series.tmdb_original_language("", "tv", "Eva", fetch=fetch), "")
+
+        def broken(*a):
+            raise OSError("offline")
+        self.assertEqual(series.tmdb_original_language("KEY", "tv", "Eva", fetch=broken), "")
+
     def test_failure_is_not_fatal(self):
         def fetch(*a):
             raise OSError("down")

@@ -8,6 +8,7 @@ import shutil
 import signal
 import sys
 import threading
+import time
 from pathlib import Path
 
 from discrip import __version__, proc
@@ -51,15 +52,21 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--title", type=int, action="append", help="rip this title id (repeatable); overrides everything")
     s.add_argument("--no-encode", action="store_true", help="only rip; queue nothing")
     s.add_argument("--no-eject", action="store_true")
+    s.add_argument("--shutdown", action="store_true", help="shut the PC down when done (60-second warning; cancel with shutdown /a)")
+    s.add_argument("--at", metavar="HH:MM", help="start the rip at this time (the next one: tomorrow if it has passed)")
+    s.add_argument("--in", dest="wait", metavar="HOURS", help="start the rip after this many hours (1-24)")
 
     s = sub.add_parser("watch", help="keep ripping: wait for a disc, rip, eject, encode in the background")
     disc_args(s)
+    s.add_argument("--at", metavar="HH:MM", help="start at this time (the next one: tomorrow if it has passed)")
+    s.add_argument("--in", dest="wait", metavar="HOURS", help="start after this many hours (1-24)")
 
     s = sub.add_parser("encode", help="encode existing MKV file(s) with your preset")
     s.add_argument("path", help="an .mkv file or a folder of them")
     s.add_argument("--name", help="movie name (only with a single file)")
     s.add_argument("--year", type=int)
     s.add_argument("--delete", action="store_true", help="delete the source file(s) after a verified encode")
+    s.add_argument("--shutdown", action="store_true", help="shut the PC down when done (60-second warning; cancel with shutdown /a)")
 
     s = sub.add_parser("subs", help="show what is in a file's subtitle tracks (lines + sample pictures)")
     s.add_argument("path", help="an .mkv file (a rip or a finished encode)")
@@ -74,6 +81,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--clear-failed", action="store_true",
                    help="remove failed jobs from the list (their raw files are kept)")
     s.add_argument("--run", action="store_true", help="encode everything pending now")
+    s.add_argument("--shutdown", action="store_true", help="shut the PC down when done (60-second warning; cancel with shutdown /a) (with --run)")
 
     s = sub.add_parser("series", help="TV series season sessions (episode numbering across discs)")
     ssub = s.add_subparsers(dest="series_cmd", required=True)
@@ -205,6 +213,14 @@ def _check_preset(cfg):
                           cfg.handbrake.output_ext, cfg.handbrake.force_language_override)
 
 
+def _then_shutdown(args, rc: int) -> int:
+    """--shutdown: everything is done (finished or failed), so the PC may go off."""
+    if getattr(args, "shutdown", False):
+        from discrip import power
+        power.schedule_shutdown()
+    return rc
+
+
 def _run_queue_foreground(cfg, tools, queue) -> int:
     """Encode everything pending; Ctrl+C stops cleanly and leaves the job queued."""
     from discrip.jobqueue import DONE, FAILED, EncodeWorker
@@ -328,6 +344,8 @@ def cmd_scan(cfg, args) -> int:
 
 def cmd_rip(cfg, args) -> int:
     from discrip import discplatform, pipeline
+    if not _delayed_start(args, "The rip"):
+        return 2
     tools = detect_tools(cfg)
     tools.require("makemkvcon")
     if not args.no_encode:
@@ -350,13 +368,43 @@ def cmd_rip(cfg, args) -> int:
     if args.no_encode:
         for p in result.ripped:
             log.info("Ripped: %s", p)
-        return 0
-    return _run_queue_foreground(cfg, tools, queue)
+        return _then_shutdown(args, 0)
+    return _then_shutdown(args, _run_queue_foreground(cfg, tools, queue))
+
+
+def _delayed_start(args, what: str) -> bool:
+    """--at / --in: wait for the start time. False when the time can't be read (logged)."""
+    from datetime import datetime, timedelta
+    from discrip.delay import DelayError, at_time, wait_hours
+    if not (getattr(args, "at", None) or getattr(args, "wait", None)):
+        return True
+    try:
+        target = at_time(args.at) if args.at else datetime.now() + timedelta(hours=wait_hours(args.wait))
+    except DelayError as exc:
+        log.error("%s", exc)
+        return False
+    _wait_until(target, what)
+    return True
+
+
+def _wait_until(target, what: str = "Watch") -> None:
+    """Sleep until `target` (Ctrl+C stops), with a line every 10 minutes."""
+    from datetime import datetime
+    from discrip.delay import left_text
+    log.info("%s starts at %s (in %s). Ctrl+C to cancel.", what, target.strftime("%H:%M"), left_text(target))
+    last_note = time.monotonic()
+    while datetime.now() < target:
+        time.sleep(min(5.0, max(0.1, (target - datetime.now()).total_seconds())))
+        if time.monotonic() - last_note >= 600:
+            log.info("%s starts in %s", what, left_text(target))
+            last_note = time.monotonic()
 
 
 def cmd_watch(cfg, args) -> int:
     from discrip.jobqueue import EncodeWorker
     from discrip.watcher import watch_loop
+    if not _delayed_start(args, "Watch"):
+        return 2
     tools = detect_tools(cfg)
     tools.require("makemkvcon", "handbrake")
     _check_preset(cfg)
@@ -412,7 +460,7 @@ def cmd_encode(cfg, args) -> int:
                       preset_file=str(cfg.handbrake.preset_file), preset_name=cfg.handbrake.preset_name,
                       expected_duration=int(probe.duration) if probe and probe.duration else None,
                       delete_raw=args.delete, label=display))
-    return _run_queue_foreground(cfg, tools, queue)
+    return _then_shutdown(args, _run_queue_foreground(cfg, tools, queue))
 
 
 def cmd_queue(cfg, args) -> int:
@@ -431,7 +479,7 @@ def cmd_queue(cfg, args) -> int:
             extra += "  (naming waits for 'discrip series review')"
         log.info("%-8s %-8s %s -> %s%s", j.id, j.status, j.label, j.dst, extra)
     if args.run:
-        return _run_queue_foreground(cfg, detect_tools(cfg), queue)
+        return _then_shutdown(args, _run_queue_foreground(cfg, detect_tools(cfg), queue))
     return 0
 
 

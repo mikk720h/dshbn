@@ -13,8 +13,10 @@ from pathlib import Path
 CONFIG_NAME = "config.toml"
 LANG_RE = re.compile(r"^[a-z]{3}$")
 DUPLICATE_MODES = ("all", "first", "best", "most", "ask")
+SUBTITLE_MODES = DUPLICATE_MODES + ("dub",)      # "dub": the one whose timing follows that language's audio
+PORTABLE_MARKER = "portable.txt"                 # next to the program: settings and data live beside it
 TITLE_MODES = ("longest", "auto", "all", "ask")  # longest/auto = automatic pick
-CUTS = ("ask", "theatrical", "extended")
+CUTS = ("ask", "theatrical", "extended", "all")
 SELECTION_METHODS = ("settings", "profile", "auto")
 OUTPUT_EXTS = ("auto", "mkv", "mp4", "m4v", "webm")   # auto = each preset's own container
 
@@ -131,6 +133,14 @@ class TMDBConfig:
 
 
 @dataclass
+class EmailConfig:
+    enabled: bool = False                # an e-mail when every encode in the queue is done
+    address: str = ""                    # sent from and to this address (e.g. your Gmail)
+    smtp_host: str = "smtp.gmail.com"
+    smtp_port: int = 587                 # STARTTLS; the password is saved encrypted, not in this file
+
+
+@dataclass
 class BehaviorConfig:
     delete_raw_after_encode: bool = True
     eject_when_done: bool = True
@@ -138,6 +148,10 @@ class BehaviorConfig:
     poll_interval_seconds: int = 5
     encode_while_ripping: bool = False   # False = rip the whole disc first, so it comes out sooner
     sound_when_done: bool = True         # a sound when a disc is ripped (time to swap) or a rip fails
+    done_sound: str = ""                 # your own .wav for "disc done" (blank = Windows' sound)
+    theme: str = "auto"                  # auto (follow Windows) | light | dark
+    keep_awake: bool = True              # the PC doesn't go to sleep while ripping or encoding
+    check_updates: bool = True           # look for new MakeMKV / HandBrake / MKVToolNix once a week
 
 
 @dataclass
@@ -150,6 +164,7 @@ class Config:
     series: SeriesConfig = field(default_factory=SeriesConfig)
     thediscdb: TheDiscDBConfig = field(default_factory=TheDiscDBConfig)
     tmdb: TMDBConfig = field(default_factory=TMDBConfig)
+    email: EmailConfig = field(default_factory=EmailConfig)
     source: Path | None = None  # the file this was loaded from
 
     @property
@@ -168,11 +183,35 @@ def user_config_dir() -> Path:
     override = os.environ.get("DISCRIP_HOME")
     if override:
         return Path(override)
+    if is_portable():
+        return program_dir() / "data"
     if platform.system() == "Windows":
         base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
         return Path(base) / "discrip"
     base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
     return Path(base) / "discrip"
+
+
+def is_portable() -> bool:
+    """Portable mode: a portable.txt next to the program keeps settings and data in its "data" folder."""
+    return (program_dir() / PORTABLE_MARKER).is_file()
+
+
+def set_portable(on: bool) -> Path:
+    """Switch portable mode; the settings and data are copied to the new place when it is empty.
+    Returns the folder used from the next start."""
+    import shutil
+    old = user_config_dir()
+    marker = program_dir() / PORTABLE_MARKER
+    if on:
+        marker.write_text("DiscRip keeps its settings and data in the 'data' folder next to this file.\n"
+                          "Delete this file to use your user folder again.\n", encoding="utf-8")
+    else:
+        marker.unlink(missing_ok=True)
+    new = user_config_dir()
+    if new != old and old.is_dir() and not (new.is_dir() and any(new.iterdir())):
+        shutil.copytree(old, new, dirs_exist_ok=True)
+    return new
 
 
 def handbrake_gui_presets() -> Path | None:
@@ -310,7 +349,7 @@ def load_config(path: str | os.PathLike | None = None) -> tuple[Config, list[str
 def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
-    known = {"paths", "makemkv", "languages", "handbrake", "behavior", "series", "thediscdb", "tmdb"}
+    known = {"paths", "makemkv", "languages", "handbrake", "behavior", "series", "thediscdb", "tmdb", "email"}
     for key in raw:
         if key not in known:
             warnings.append(f"unknown section [{key}] ignored")
@@ -359,7 +398,7 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         keep_untagged=s.bool("keep_untagged", True),
         preferred=s.str("preferred", "dan").strip().lower(),
         duplicate_audio=s.choice("duplicate_audio", "all", DUPLICATE_MODES),
-        duplicate_subtitles=s.choice("duplicate_subtitles", "all", DUPLICATE_MODES),
+        duplicate_subtitles=s.choice("duplicate_subtitles", "all", SUBTITLE_MODES),
         keep_forced_subtitles=s.bool("keep_forced_subtitles", True),
     )
     if not langs.audio:
@@ -412,6 +451,10 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         poll_interval_seconds=s.int("poll_interval_seconds", 5, minimum=1),
         encode_while_ripping=s.bool("encode_while_ripping", False),
         sound_when_done=s.bool("sound_when_done", True),
+        done_sound=s.str("done_sound"),
+        theme=s.choice("theme", "auto", ("auto", "light", "dark")),
+        keep_awake=s.bool("keep_awake", True),
+        check_updates=s.bool("check_updates", True),
     )
     if "{title}" not in bh.naming:
         errors.append("[behavior] naming must contain {title}")
@@ -451,9 +494,16 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
     tm = TMDBConfig(api_key=s.str("api_key"))
     s.warn_unknown(warnings)
 
+    s = _Section("email", raw.get("email", {}), errors)
+    em = EmailConfig(enabled=s.bool("enabled", False), address=s.str("address"),
+                     smtp_host=s.str("smtp_host", "smtp.gmail.com"), smtp_port=s.int("smtp_port", 587, minimum=1))
+    if em.enabled and "@" not in em.address:
+        errors.append("[email] address must be an e-mail address when enabled = true")
+    s.warn_unknown(warnings)
+
     if errors:
         raise ConfigError("Invalid configuration:\n  - " + "\n  - ".join(errors))
     if paths.series_dir is None:
         paths.series_dir = paths.output_dir
     return Config(paths=paths, makemkv=mk, languages=langs, handbrake=hb, behavior=bh,
-                  series=se, thediscdb=db, tmdb=tm), warnings
+                  series=se, thediscdb=db, tmdb=tm, email=em), warnings

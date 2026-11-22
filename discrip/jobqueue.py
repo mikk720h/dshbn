@@ -43,6 +43,8 @@ class Job:
     disc_key: str = ""            # which disc (ContentHash) and title this came from, so an
     title_key: str = ""           # interrupted disc can be resumed with only the missing titles
     layout: str = ""              # the title's track layout (tracks.layout_key), for per-show memory
+    original_language: str = ""   # the film's/show's original language: audio named "original"/"dub"
+    title_tag: str = ""           # the file's own title (with the original-language title), if any
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     status: str = PENDING
     error: str = ""
@@ -175,6 +177,24 @@ class EncodeQueue:
             self._changed.notify_all()
             return True
 
+    def move(self, job_ids: list[str], index: int) -> bool:
+        """Move these jobs (in their current order) to position `index` of the list (drag and drop)."""
+        with self._lock:
+            moving = [j for j in self.jobs if j.id in set(job_ids)]
+            if not moving:
+                return False
+            before = sum(1 for j in self.jobs[:max(index, 0)] if j.id in set(job_ids))
+            rest = [j for j in self.jobs if j.id not in set(job_ids)]
+            at = max(0, min(index - before, len(rest)))
+            new = rest[:at] + moving + rest[at:]
+            if [j.id for j in new] == [j.id for j in self.jobs]:
+                return False
+            self.jobs[:] = new
+        self.save()
+        with self._changed:
+            self._changed.notify_all()
+        return True
+
     def clear_done(self) -> int:
         with self._lock:
             before = len(self.jobs)
@@ -267,10 +287,24 @@ def run_job(job: Job, cfg: Config, tools: Toolset, on_progress: EncodeProgressFn
         bad = out.with_name(out.stem + ".CHECK-ME" + out.suffix)
         os.replace(out, bad)
         raise
-    tracknames.name_audio_tracks(tools.mkvmerge, out)     # "English AAC 2.0", not the disc's "Surround 5.1"
+    tracknames.name_audio_tracks(tools.mkvmerge, out, job.original_language)   # "English AAC 5.1 (dub)"
+    if job.title_tag:
+        tracknames.set_file_title(tools.mkvmerge, out, job.title_tag)
+    if job.subtitle_tracks:                                # a subtitle picked on purpose: make sure it has lines
+        _check_subtitles_not_empty(job, tools, out)
     if job.delete_raw:
         _delete_raw(src)
     return out
+
+
+def _check_subtitles_not_empty(job: Job, tools: Toolset, out: Path) -> None:
+    from discrip import subcheck
+    counts = subcheck.line_counts(tools.mkvmerge, out)
+    empty = [n for n, c in (counts or {}).items() if c == 0]
+    if empty:
+        note = f"subtitle {', '.join(map(str, empty))} is empty in the finished file"
+        log.warning("%s: %s (check it with File > Check subtitles)", out.name, note)
+        job.flag = f"{job.flag}; {note}" if job.flag else note
 
 
 def _delete_raw(src: Path) -> None:
@@ -294,8 +328,15 @@ class EncodeWorker(threading.Thread):
         self.queue, self.cfg, self.tools = queue, cfg, tools
         self.on_progress, self.on_finished = on_progress, on_finished
         self.exit_when_idle = exit_when_idle
+        self.batch: list[Job] = []          # finished since the queue was last empty (for the e-mail)
         self._stop = threading.Event()
         self.current: Job | None = None
+
+    def _all_done(self) -> None:
+        """The queue just ran empty: the e-mail (if wanted)."""
+        batch, self.batch = self.batch, []
+        from discrip import mailer
+        mailer.encodes_done(self.cfg, batch)
 
     def stop(self) -> None:
         self._stop.set()
@@ -317,6 +358,8 @@ class EncodeWorker(threading.Thread):
                 continue
             told = False
             job = self.queue.next_pending()
+            if job is None and self.batch and not self.queue.is_ripping:
+                self._all_done()
             if job is None:
                 if self.exit_when_idle:
                     return
@@ -325,7 +368,9 @@ class EncodeWorker(threading.Thread):
             self.current = job
             self.queue.update(job, status=RUNNING, attempts=job.attempts + 1, error="")
             try:
-                out = run_job(job, self.cfg, self.tools, self.on_progress)
+                from discrip import power
+                with power.keep_awake(self.cfg.behavior.keep_awake):
+                    out = run_job(job, self.cfg, self.tools, self.on_progress)
             except BaseException as exc:  # noqa: BLE001 - one job must never kill the worker
                 if self._stop.is_set():
                     self.queue.update(job, status=PENDING)
@@ -340,5 +385,6 @@ class EncodeWorker(threading.Thread):
                 log.info("Done: %s", out)
             finally:
                 self.current = None
+                self.batch.append(job)
                 if self.on_finished:
                     self.on_finished(job)

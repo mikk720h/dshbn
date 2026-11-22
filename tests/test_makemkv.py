@@ -435,6 +435,8 @@ class TitlePickTests(unittest.TestCase):
         self.assertEqual(([t.source_file for t in p.titles], p.name, p.year), (["00800.mpls"], "Alien", 1979))
         p = self.pick(info, db=db, preferred_cut="extended")
         self.assertEqual([t.source_file for t in p.titles], ["00801.mpls"])
+        p = self.pick(info, db=db, preferred_cut="all")                 # every cut, no question
+        self.assertEqual((p.source, sorted(t.source_file for t in p.titles)), ("thediscdb", ["00800.mpls", "00801.mpls"]))
 
     def test_thediscdb_matches_by_playlist_not_title_number(self):
         info, db = alien_info(), alien_db()

@@ -41,6 +41,8 @@ preferred     = "dan"
 # "most" (subtitles) keeps the one with the most lines, counted after the rip: on anime that is
 # usually the English-dub captions rather than the translation of the Japanese audio
 # (check a file with: discrip subs <file.mkv>),
+# "dub" (subtitles) keeps the one whose timing follows that language's audio (the subtitle written
+# for a dub rather than translated from the original; needs VLC, else it counts lines like "most"),
 # "ask" asks which ones to keep before ripping (in watch mode nobody is asked: the first is kept).
 # Forced subtitles count as their own group, so "first"/"best" never throw away the full subtitles.
 duplicate_audio     = "all"
@@ -74,7 +76,7 @@ remember_tracks = true
 [thediscdb]
 enabled = true
 api_key = ""                       # not required today
-preferred_cut = "ask"              # "ask" | "theatrical" | "extended"
+preferred_cut = "ask"              # "ask" | "theatrical" | "extended" | "all" (every cut, each its own file)
 
 [tmdb]
 api_key = ""                       # optional, for episode titles when TheDiscDB has none
@@ -89,3 +91,19 @@ poll_interval_seconds = 5          # how often 'discrip watch' checks the drive
 # the disc rips and carries on afterwards. true = encode while ripping, nothing is paused.
 encode_while_ripping = false
 sound_when_done = true             # a sound when a disc is ripped (swap discs) or a rip fails
+done_sound = ""                    # your own .wav for "disc done" (blank = Windows' sound)
+theme = "auto"                     # window look: "auto" (like Windows), "light" or "dark"
+keep_awake = true                  # the PC doesn't go to sleep while ripping or encoding
+check_updates = true               # look for new MakeMKV / HandBrake / MKVToolNix once a week
+
+[email]
+# An e-mail when every encode in the queue is done, sent from your address to itself. For Gmail make
+# an app password (myaccount.google.com/apppasswords) and type it in Settings > Behaviour: it is saved
+# encrypted for your Windows user (mail-password.bin), never in this file.
+enabled = false
+address = ""
+smtp_host = "smtp.gmail.com"
+smtp_port = 587
+
+# Portable mode: put an empty portable.txt next to DiscRip(.exe) (or tick it in Settings) and the
+# settings, queue and sessions live in a "data" folder beside it instead of %APPDATA%\discrip.

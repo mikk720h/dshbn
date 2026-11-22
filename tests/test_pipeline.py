@@ -219,6 +219,17 @@ class WorkerTests(Base):
             w.stop()
             w.join(30)
 
+    def test_empty_picked_subtitle_is_flagged(self):
+        src = self.raw()
+        side = Path(str(src) + ".tracks.json")
+        info = json.loads(side.read_text())
+        info["tracks"][2]["lines"] = 0
+        info["tracks"][2]["codec"] = "PGS"
+        side.write_text(json.dumps(info))
+        job = self.job(src, subtitle_tracks=[1])
+        run_job(job, self.cfg, self.tools)
+        self.assertIn("subtitle 1 is empty", job.flag)
+
     def test_success_deletes_raw(self):
         src = self.raw()
         out = run_job(self.job(src), self.cfg, self.tools)
@@ -265,6 +276,21 @@ class WorkerTests(Base):
         self.assertEqual(self.queue.get(job.id).status, PENDING)
         self.assertTrue(Path(job.src).exists())
         self.assertFalse(list((self.dir / "out").rglob("*.mkv")))
+
+
+class ShutdownOptionTests(Base):
+    def test_queue_run_shutdown(self):
+        import argparse
+        from tests import POWER_CALLS
+        POWER_CALLS.clear()
+        args = argparse.Namespace(retry=False, clear=False, clear_failed=False, run=True, shutdown=True)
+        with mock.patch.object(cli, "detect_tools", return_value=self.tools):
+            self.assertEqual(cli.cmd_queue(self.cfg, args), 0)
+        self.assertEqual(len(POWER_CALLS), 1)
+        args.shutdown = False
+        with mock.patch.object(cli, "detect_tools", return_value=self.tools):
+            cli.cmd_queue(self.cfg, args)
+        self.assertEqual(len(POWER_CALLS), 1)
 
 
 # --------------------------------------------------------------------------- movie pipeline
@@ -364,6 +390,32 @@ class MoviePipelineTests(Base):
             Path(j.src).unlink(missing_ok=True)
         res = pipeline.rip_disc(self.cfg, self.tools, self.queue, opts, ScriptedUI())
         self.assertEqual(len(res.jobs), 2)
+
+    def test_read_errors_flag_the_disc(self):
+        with mock.patch.dict(os.environ, {"FAKE_MAKEMKV_READ_ERRORS": "4"}):
+            res = pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(year=1999), ScriptedUI())
+        self.assertIn("4 read errors", res.flagged)
+        self.assertIn("clean the disc", res.flagged)
+        with mock.patch.dict(os.environ, {"FAKE_MAKEMKV_READ_ERRORS": "1"}):
+            res = pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(year=1999),
+                                    ScriptedUI(confirm=True))
+        self.assertNotIn("read errors", res.flagged)                       # one recovered error: just logged
+
+    def test_disc_without_wanted_audio_asks_to_keep_what_it_has(self):
+        from tests.stubs.fake_makemkvcon import DISC
+        jpn = {**DISC, "titles": [{**DISC["titles"][0], "streams": [
+            ["Video", "", "", "V_MPEG4/ISO/AVC", "MPEG-4 AVC", 0, ""],
+            ["Audio", "jpn", "Japanese", "A_AC3", "DD", 0, "5.1"],
+            ["Subtitles", "eng", "English", "S_HDMV/PGS", "PGS", 0, ""]]}]}
+        self.use_disc(jpn)
+        ui = ScriptedUI()                                                  # nobody answers: keep it
+        res = pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(year=1999), ui)
+        self.assertTrue(any("only jpn" in q for kind, q in ui.asked if kind == "confirm"))
+        side = json.loads(Path(str(res.ripped[0]) + ".tracks.json").read_text())
+        self.assertEqual([t["lang"] for t in side["tracks"] if t["type"] == "audio"], ["jpn"])
+        with self.assertRaises(VerifyError):                               # "no": a rip without sound
+            pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(year=1999),
+                              ScriptedUI(confirm=False))
 
     def test_name_override_and_no_encode(self):
         res = pipeline.rip_disc(self.cfg, self.tools, None, pipeline.RipOptions(name="Matrix (1999)", encode=False),

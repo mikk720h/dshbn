@@ -275,6 +275,17 @@ class MostLinesTests(unittest.TestCase):
         self.assertIsNone(tracks.check_against_file(c, three))
 
 
+class TinyTrackTests(unittest.TestCase):
+    def test_disclaimer_tracks_are_dropped_when_counted(self):
+        t = make_title(1, 1400, audio=("eng",), subs=("eng", "eng", "dan"))
+        c = tracks.TrackChooser(langs("all", "most"), None).choose(t)
+        c = tracks.apply_line_counts(c, {1: 300, 2: 200, 3: 2})      # Danish: a 2-line disclaimer
+        self.assertEqual(c.subtitles, [1])
+        c = tracks.TrackChooser(langs("all", "most"), None).choose(make_title(1, 1, audio=("eng",), subs=("eng",) * 2))
+        c = tracks.apply_line_counts(c, {1: 1, 2: 2})                 # all tiny: nothing dropped for it
+        self.assertEqual(c.subtitles, [2])
+
+
 class MemoryTests(unittest.TestCase):
     def test_counted_choice_is_reused_from_memory(self):
         t = make_title(1, 1400, audio=("eng",), subs=("eng", "eng", "eng", "eng"))

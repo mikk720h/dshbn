@@ -6,11 +6,12 @@ import json
 import tomllib
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QTime, Qt
 from PySide6.QtGui import QImage, QPixmap
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
+from PySide6.QtWidgets import (QApplication, QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
                                QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
-                               QPushButton, QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget,
+                               QPushButton, QRadioButton, QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem,
+                               QTabWidget, QTimeEdit,
                                QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
@@ -223,6 +224,42 @@ class EpisodeReviewDialog(QDialog):
 
 # --------------------------------------------------------------------------- series session
 
+class WatchLaterDialog(QDialog):
+    """Start Watch (or one rip) at a clock time, or after a wait of 1-24 hours."""
+
+    def __init__(self, parent=None, what: str = "Watch"):
+        super().__init__(parent)
+        self.setWindowTitle(f"Start {what} later")
+        form = QFormLayout(self)
+        self.at_radio = QRadioButton("At")
+        self.in_radio = QRadioButton("In")
+        self.at_radio.setChecked(True)
+        self.at_edit = QTimeEdit(QTime.currentTime().addSecs(3600))
+        self.at_edit.setDisplayFormat("HH:mm")
+        self.in_spin = QSpinBox()
+        self.in_spin.setRange(1, 24)
+        self.in_spin.setValue(1)
+        self.in_spin.setSuffix(" hours")
+        self.at_edit.editingFinished.connect(lambda: self.at_radio.setChecked(True))
+        self.in_spin.valueChanged.connect(lambda _: self.in_radio.setChecked(True))
+        form.addRow(QLabel(f"{what} starts by itself then (or as soon as DiscRip is free)."))
+        form.addRow(self.at_radio, self.at_edit)
+        form.addRow(self.in_radio, self.in_spin)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Start later")
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        form.addRow(bb)
+
+    def target(self, now=None):
+        from datetime import datetime, timedelta
+        from discrip.delay import at_time
+        now = now or datetime.now()
+        if self.at_radio.isChecked():
+            return at_time(self.at_edit.time().toString("HH:mm"), now)
+        return now + timedelta(hours=self.in_spin.value())
+
+
 class StartSessionDialog(QDialog):
     """Start a session, or (rename=True) give the active one a new show name / season."""
 
@@ -332,10 +369,13 @@ class SubtitleCheckDialog(QDialog):
 
     SAMPLE_WIDTH = 380
 
-    def __init__(self, path, reports, moments, mode: str = "file", parent=None):
+    def __init__(self, path, reports, moments, mode: str = "file", parent=None, audio=None, vlc: str | None = None):
         super().__init__(parent)
-        from discrip import subcheck
-        self.reports = reports
+        from discrip import subcheck, vlcplay
+        self.reports, self.path, self.vlc = reports, Path(path), vlc
+        self._play = vlcplay.play_moment          # (tests replace these two)
+        self._play_whole = vlcplay.play_file
+        self.play_buttons: list[tuple] = []        # (button, moment, subtitle number)
         self.setWindowTitle(f"Subtitles in {Path(path).name}")
         self.resize(min(1500, 140 + len(reports) * (self.SAMPLE_WIDTH + 20)), 720)
         lay = QVBoxLayout(self)
@@ -346,6 +386,23 @@ class SubtitleCheckDialog(QDialog):
         intro.setWordWrap(True)
         intro.setTextFormat(Qt.RichText)
         lay.addWidget(intro)
+        row = QHBoxLayout()
+        self.audio_box = QComboBox()
+        for n, lang, name in audio or []:
+            self.audio_box.addItem(f"Audio {n}: {lang}" + (f" ({name})" if name else ""), n)
+        english = next((i for i, (_, lang, _) in enumerate(audio or []) if lang in ("eng", "en")), 0)
+        self.audio_box.setCurrentIndex(english)
+        if vlc:
+            row.addWidget(QLabel("<b>Watch a moment in VLC</b> (▶ under each sample) with"))
+            row.addWidget(self.audio_box)
+            self.whole_btn = QPushButton("▶ Open the whole file in VLC")
+            self.whole_btn.setToolTip("Play it from the start with the first ticked subtitle; you can jump around")
+            self.whole_btn.clicked.connect(self.play_whole)
+            row.addWidget(self.whole_btn)
+        else:
+            row.addWidget(QLabel("Install VLC (videolan.org) to watch each moment with sound."))
+        row.addStretch()
+        lay.addLayout(row)
         grid_host = QWidget()
         grid = QGridLayout(grid_host)
         busiest = max(reports, key=lambda r: r.lines) if reports else None
@@ -362,8 +419,19 @@ class SubtitleCheckDialog(QDialog):
         for i, t in enumerate(moments, 2):
             grid.addWidget(QLabel(subcheck._clock(t)), i, 0, Qt.AlignTop)
             for c, r in enumerate(reports, 1):
+                holder = QWidget()
+                cell_lay = QVBoxLayout(holder)
+                cell_lay.setContentsMargins(0, 0, 0, 0)
                 cell = QLabel()
                 cell.setMinimumWidth(self.SAMPLE_WIDTH)
+                cell_lay.addWidget(cell)
+                if vlc:
+                    play = QPushButton("▶ VLC")
+                    play.setToolTip(f"Play this moment in VLC with subtitle {r.number}")
+                    play.setMaximumWidth(80)
+                    play.clicked.connect(lambda _=False, t=t, n=r.number: self.play(t, n))
+                    cell_lay.addWidget(play)
+                    self.play_buttons.append((play, t, r.number))
                 e = subcheck.shown_at(r, t)
                 if e is not None and e.render().rgba:
                     img = QImage(e.rgba, e.width, e.height, e.width * 4, QImage.Format_RGBA8888).copy()
@@ -375,14 +443,15 @@ class SubtitleCheckDialog(QDialog):
                 else:
                     cell.setText("(nothing shown)")
                     cell.setStyleSheet("color:#888")
-                grid.addWidget(cell, i, c)
+                grid.addWidget(holder, i, c)
         scroll = QScrollArea()
         scroll.setWidget(grid_host)
         scroll.setWidgetResizable(True)
         lay.addWidget(scroll, 1)
         self.bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         self.bb.button(QDialogButtonBox.Ok).setText(
-            "Use for this disc's encodes" if mode == "queue" else "Keep only the ticked tracks in the file")
+            {"queue": "Use for this disc's encodes", "disc": "Use for the next rip"}.get(
+                mode, "Keep only the ticked tracks in the file"))
         self.bb.accepted.connect(self.accept)
         self.bb.rejected.connect(self.reject)
         for box in self.boxes:
@@ -392,6 +461,22 @@ class SubtitleCheckDialog(QDialog):
 
     def _update_ok(self):
         self.bb.button(QDialogButtonBox.Ok).setEnabled(bool(self.picks()))
+
+    def play_whole(self):
+        """The whole file in VLC with the first ticked subtitle (or the first track)."""
+        if not self.vlc:
+            return
+        number = (self.picks() or [self.reports[0].number])[0]
+        r = next((r for r in self.reports if r.number == number), None)
+        in_file = r.play_number if r is not None and r.play_number else number
+        self._play_whole(self.vlc, self.path, in_file, self.audio_box.currentData())
+
+    def play(self, moment: float, subtitle: int):
+        """The moment in VLC (from a little before it), with this subtitle and the chosen audio."""
+        if self.vlc:
+            r = next((r for r in self.reports if r.number == subtitle), None)
+            in_file = r.play_number if r is not None and r.play_number else subtitle
+            self._play(self.vlc, self.path, moment, in_file, self.audio_box.currentData())
 
     def picks(self) -> list[int]:
         return [r.number for r, box in zip(self.reports, self.boxes) if box.isChecked()]
@@ -510,7 +595,7 @@ class SettingsDialog(QDialog):
             ("Keep untagged tracks", check("languages", "keep_untagged", True)),
             ("Preferred language", line("languages", "preferred", "dan")),
             ("Same-language audio tracks", combo("languages", "duplicate_audio", "all", ["all", "first", "best", "ask"])),
-            ("Same-language subtitles", combo("languages", "duplicate_subtitles", "all", ["all", "first", "best", "most", "ask"])),
+            ("Same-language subtitles", combo("languages", "duplicate_subtitles", "all", ["all", "first", "best", "most", "dub", "ask"])),
             ("Keep forced subtitles", check("languages", "keep_forced_subtitles", True)),
             ("Minimum movie length (s)", spin("makemkv", "min_length_seconds", 3600, 0, 36000)),
             ("Title choice", combo("makemkv", "title_mode", "longest", ["longest", "all", "ask"])),
@@ -519,7 +604,7 @@ class SettingsDialog(QDialog):
         ), "Ripping")
         tabs.addTab(page(
             ("Use TheDiscDB", check("thediscdb", "enabled", True)),
-            ("Several cuts on a disc", combo("thediscdb", "preferred_cut", "ask", ["ask", "theatrical", "extended"])),
+            ("Several cuts on a disc", combo("thediscdb", "preferred_cut", "ask", ["ask", "theatrical", "extended", "all"])),
             ("TheDiscDB API key (optional)", line("thediscdb", "api_key")),
             ("TMDB API key (episode titles)", line("tmdb", "api_key")),
             ("Shortest episode (s)", spin("series", "min_episode_seconds", 900, 0, 36000)),
@@ -533,8 +618,19 @@ class SettingsDialog(QDialog):
             ("Delete raw rip after a verified encode", check("behavior", "delete_raw_after_encode", True)),
             ("Eject when done", check("behavior", "eject_when_done", True)),
             ("Sound when a disc is done", check("behavior", "sound_when_done", True)),
+            ("Your own done sound (.wav)", line("behavior", "done_sound", browse="file", filt="Sounds (*.wav)")),
+            ("Window look", combo("behavior", "theme", "auto", ["auto", "light", "dark"])),
             ("Encode while still ripping", check("behavior", "encode_while_ripping", False)),
             ("Check drive every (s)", spin("behavior", "poll_interval_seconds", 5, 1, 600)),
+            ("Keep the PC awake while ripping/encoding", check("behavior", "keep_awake", True)),
+            ("Look for tool updates once a week", check("behavior", "check_updates", True)),
+            ("Portable (settings and data next to the program)", self._portable_box()),
+            ("E-mail when the encodes are done", None),
+            ("Send the e-mail", check("email", "enabled", False)),
+            ("Address (sent to itself)", line("email", "address", "")),
+            ("Password", self._password_row()),
+            ("Mail server", line("email", "smtp_host", "smtp.gmail.com")),
+            ("Port (STARTTLS)", spin("email", "smtp_port", 587, 1, 65535)),
         ), "Behaviour")
 
         lay = QVBoxLayout(self)
@@ -612,7 +708,69 @@ class SettingsDialog(QDialog):
             out.setdefault(sec, {})[key] = val
         return out
 
+    def _portable_box(self):
+        from discrip import config
+        self.portable_box = QCheckBox()
+        self.portable_box.setChecked(config.is_portable())
+        self.portable_box.setToolTip(f"Keeps config, queue and sessions in {config.program_dir() / 'data'} "
+                                     "(e.g. on a USB stick). Takes effect when DiscRip starts again.")
+        return self.portable_box
+
+    def _password_row(self):
+        from discrip import config, mailer
+        w = QWidget()
+        h = QHBoxLayout(w)
+        h.setContentsMargins(0, 0, 0, 0)
+        self.password_edit = QLineEdit()
+        self.password_edit.setEchoMode(QLineEdit.Password)
+        saved = mailer.password_path(config.user_config_dir()).is_file()
+        self.password_edit.setPlaceholderText("saved (type to replace)" if saved else
+                                              "for Gmail: an app password (myaccount.google.com/apppasswords)")
+        self.password_edit.setToolTip("Saved encrypted for your Windows user (mail-password.bin), never in config.toml")
+        h.addWidget(self.password_edit)
+        test = QPushButton("Send test")
+        test.clicked.connect(self._send_test_mail)
+        h.addWidget(test)
+        return w
+
+    def _store_password(self) -> None:
+        from discrip import config, mailer
+        if self.password_edit.text().strip():
+            mailer.save_password(config.user_config_dir(), self.password_edit.text())
+            self.password_edit.clear()
+            self.password_edit.setPlaceholderText("saved (type to replace)")
+
+    def _send_test_mail(self):
+        from types import SimpleNamespace
+        from discrip import config, mailer
+        ch = self.changes()["email"]
+        cfg = SimpleNamespace(email=SimpleNamespace(**ch), state_dir=config.user_config_dir())
+        try:
+            self._store_password()
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                mailer.send(cfg, "DiscRip test", "This is how DiscRip tells you the encodes are done.")
+            finally:
+                QApplication.restoreOverrideCursor()
+        except mailer.MailError as exc:
+            QMessageBox.warning(self, "E-mail not sent", str(exc))
+            return
+        QMessageBox.information(self, "E-mail sent", f"Sent a test e-mail to {ch['address']}.")
+
     def _save(self):
+        from discrip import config
+        if self.portable_box.isChecked() != config.is_portable():
+            try:
+                where = config.set_portable(self.portable_box.isChecked())
+            except OSError as exc:
+                QMessageBox.warning(self, "Portable mode", f"Could not switch: {exc}")
+                return
+            QMessageBox.information(self, "Portable mode", f"From the next start DiscRip uses {where}.")
+        try:
+            self._store_password()
+        except Exception as exc:  # noqa: BLE001 - say why, keep the dialog open
+            QMessageBox.warning(self, "Password not saved", str(exc))
+            return
         text = update_toml(self.path.read_text(encoding="utf-8"), self.changes())
         try:
             parse_config(tomllib.loads(text), self.path.parent)

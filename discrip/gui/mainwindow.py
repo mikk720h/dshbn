@@ -7,17 +7,18 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap, QRadialGradient
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QDialog, QGridLayout, QGroupBox,
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QGridLayout, QGroupBox,
                                QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMainWindow, QMenu, QMessageBox,
                                QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QSystemTrayIcon,
                                QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
-from discrip import discplatform, makemkv, pipeline, proc, series, sounds
+from discrip import discplatform, makemkv, pipeline, power, proc, series, sounds
 from discrip.config import Config, load_config
 from discrip.gui.bridge import Bridge, GuiUI, QtLogHandler, Request
-from discrip.gui.dialogs import (EpisodeReviewDialog, ExtraLanguageDialog, SettingsDialog, SubtitleCheckDialog, StartSessionDialog, TitlePickerDialog,
+from discrip.gui.dialogs import (EpisodeReviewDialog, ExtraLanguageDialog, SettingsDialog, SubtitleCheckDialog,
+                                 WatchLaterDialog, StartSessionDialog, TitlePickerDialog,
                                  TrackPickerDialog)
 from discrip.jobqueue import DONE, FAILED, PENDING, RUNNING, EncodeQueue, EncodeWorker
 from discrip.logsetup import log
@@ -25,7 +26,50 @@ from discrip.progress import fmt_duration
 from discrip.tools import ToolNotFound, detect_tools
 from discrip.watcher import watch_loop
 
-STATUS_COLORS = {DONE: "#2e7d32", FAILED: "#c62828", RUNNING: "#1565c0", PENDING: "#555", "held": "#8d6e00"}
+STATUS_COLORS = {DONE: "#2e9d42", FAILED: "#d23f3f", RUNNING: "#3b82f6", PENDING: "#888", "held": "#b08a00"}
+
+
+class QueueTable(QTableWidget):
+    """The encode list: drag rows to change the order; files dropped on it go to the window."""
+    moved = Signal(list, int)                       # job ids, new row
+
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.setDropIndicatorShown(True)
+        self.setDragDropMode(QAbstractItemView.DragDrop)
+        self.setDefaultDropAction(Qt.MoveAction)
+
+    def _own(self, event) -> bool:
+        return event.source() is self
+
+    def dragEnterEvent(self, event):
+        if self._own(event):
+            event.acceptProposedAction()
+        else:
+            event.ignore()                          # the window takes files
+
+    def dragMoveEvent(self, event):
+        if self._own(event):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):
+        if not self._own(event):
+            event.ignore()
+            return
+        pos = event.position().toPoint()
+        row = self.rowAt(pos.y())
+        if row < 0:
+            row = self.rowCount()
+        elif pos.y() > self.visualRect(self.model().index(row, 0)).center().y():
+            row += 1
+        ids = [self.item(r, 0).data(Qt.UserRole) for r in sorted({i.row() for i in self.selectedIndexes()})]
+        event.setDropAction(Qt.IgnoreAction)        # the list is redrawn from the queue, not moved by Qt
+        event.accept()
+        self.moved.emit(ids, row)
 
 
 def disc_icon(size: int = 64) -> QIcon:
@@ -79,10 +123,14 @@ class MainWindow(QMainWindow):
         self.poll_timer = QTimer(self)
         self.poll_timer.timeout.connect(self.poll_drives)
         self.poll_timer.start(max(2, cfg.behavior.poll_interval_seconds) * 1000)
+        self.delay_timer = QTimer(self)
+        self.delay_timer.timeout.connect(self._tick_watch_later)
+        self.delay_timer.start(1000)
         self.queue_timer = QTimer(self)
         self.queue_timer.timeout.connect(self.refresh_queue)
         self.queue_timer.start(2000)
         QTimer.singleShot(0, self.poll_drives)
+        QTimer.singleShot(8000, self.check_updates)             # at most once a week, quietly
         self.refresh_queue()
         self.refresh_session()
         if start_encoder:
@@ -133,8 +181,24 @@ class MainWindow(QMainWindow):
         self.extra_lang_btn.setToolTip("Keep one more language (audio + subtitles) on the next rip only")
         g.addWidget(self.extra_lang_btn, 2, 2)
         self.clear_lang_btn = QPushButton("Clear")
-        self.clear_lang_btn.setToolTip("Back to the languages from Settings")
+        self.clear_lang_btn.setToolTip("Back to the languages and subtitle rules from Settings")
         g.addWidget(self.clear_lang_btn, 2, 3)
+        self.subtitle_pick: list[int] = []
+        self.disc_subs_btn = QPushButton("Check subtitles on disc…")
+        self.disc_subs_btn.setToolTip("Rip a 4-minute sample, look at every subtitle track (and play it in VLC), "
+                                      "then pick the one the next rip keeps")
+        g.addWidget(self.disc_subs_btn, 2, 4)
+        # Rip later / Watch later: start at a clock time or after a wait (one plan at a time)
+        self.watch_at = None
+        self.later_action = ""                       # "rip" | "watch"
+        self.watch_later_label = QLabel()
+        g.addWidget(self.watch_later_label, 3, 0, 1, 2)
+        self.rip_later_btn = QPushButton("Rip later…")
+        self.rip_later_btn.setToolTip("Rip the disc in the drive at a time you choose, or after a wait")
+        g.addWidget(self.rip_later_btn, 3, 2)
+        self.watch_later_btn = QPushButton("Watch later…")
+        self.watch_later_btn.setToolTip("Start Watch at a time you choose, or after a wait")
+        g.addWidget(self.watch_later_btn, 3, 3)
         self._show_languages()
         g.setColumnStretch(2, 0)
         # "Finish setting up" checklist: only visible while something required is missing.
@@ -162,21 +226,46 @@ class MainWindow(QMainWindow):
 
         prog = QGroupBox("Progress")
         pg = QGridLayout(prog)
+        self.timeline_label = QLabel("Put a disc in and press <b>Rip disc</b>.")
+        self.timeline_label.setTextFormat(Qt.RichText)
+        big = self.timeline_label.font()
+        big.setPointSizeF(big.pointSizeF() * 1.35)
+        self.timeline_label.setFont(big)
         self.rip_label = QLabel("Ripping: idle")
         self.rip_bar = QProgressBar()
+        self.rip_bar.setMinimumHeight(26)
         self.enc_label = QLabel("Encoding: idle")
         self.enc_bar = QProgressBar()
-        pg.addWidget(self.rip_label, 0, 0)
-        pg.addWidget(self.rip_bar, 1, 0)
-        pg.addWidget(self.enc_label, 2, 0)
-        pg.addWidget(self.enc_bar, 3, 0)
+        self.enc_bar.setMinimumHeight(26)
+        self.total_label = QLabel("")
+        self.poster_label = QLabel()
+        self.poster_label.setFixedWidth(110)
+        self.poster_label.setAlignment(Qt.AlignTop | Qt.AlignHCenter)
+        for lab in (self.rip_label, self.enc_label):
+            f = lab.font()
+            f.setPointSizeF(f.pointSizeF() * 1.15)
+            lab.setFont(f)
+        pg.addWidget(self.timeline_label, 0, 0)
+        pg.addWidget(self.rip_label, 1, 0)
+        pg.addWidget(self.rip_bar, 2, 0)
+        pg.addWidget(self.enc_label, 3, 0)
+        pg.addWidget(self.enc_bar, 4, 0)
+        pg.addWidget(self.total_label, 5, 0)
+        pg.addWidget(self.poster_label, 0, 1, 6, 1)
+        pg.setColumnStretch(0, 1)
         root.addWidget(prog)
+        self._disc = None                  # timeline of the current/last disc
+        self._enc_rate = None              # encoding seconds per second of video, from the running encode
+        self._enc_seen: dict = {}          # job id -> (start time, first fraction)
+        self._enc_eta = None
+        self.setAcceptDrops(True)
 
         self.tabs = QTabWidget()
         # queue tab
         qw = QWidget()
         ql = QVBoxLayout(qw)
-        self.queue_table = QTableWidget(0, 4)
+        self.queue_table = QueueTable(0, 4)
+        self.queue_table.moved.connect(self._move_jobs)
         self.queue_table.setHorizontalHeaderLabels(["Status", "Name", "Destination", "Info"])
         self.queue_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.queue_table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -199,6 +288,11 @@ class MainWindow(QMainWindow):
             qb.addWidget(b)
         self.queue_table.setContextMenuPolicy(Qt.CustomContextMenu)
         qb.addStretch()
+        self.shutdown_box = QCheckBox("Shut down the PC when everything is done")
+        self.shutdown_box.setToolTip("When the rip and every encode are finished, Windows shuts down after a "
+                                     "60-second warning (you can cancel it). Not in Watch mode: it never ends.")
+        self._work_seen = False
+        qb.addWidget(self.shutdown_box)
         ql.addLayout(qb)
         self.tabs.addTab(qw, "Encode queue")
         # series tab
@@ -234,6 +328,9 @@ class MainWindow(QMainWindow):
         act = QAction("&Settings…", self)
         act.triggered.connect(self.open_settings)
         menu.addAction(act)
+        act = QAction("Check for tool &updates…", self)
+        act.triggered.connect(lambda: self.check_updates(quiet=False))
+        menu.addAction(act)
         act = QAction("&Quit", self)
         act.triggered.connect(self.quit_app)
         menu.addAction(act)
@@ -261,19 +358,25 @@ class MainWindow(QMainWindow):
         b.request.connect(self.on_request)
         b.drives.connect(self.on_drives)
         b.rip_finished.connect(self.on_rip_finished)
+        b.disc_ripped.connect(self._on_disc_ripped)
+        b.identified.connect(self._on_identified)
         b.watch_finished.connect(self.on_watch_finished)
         b.notify.connect(self.notify)
         self.rip_btn.clicked.connect(self.start_rip)
         self.watch_btn.toggled.connect(self.toggle_watch)
         self.cancel_btn.clicked.connect(self.cancel)
         self.extra_lang_btn.clicked.connect(self.pick_extra_language)
-        self.clear_lang_btn.clicked.connect(lambda: self.set_extra_languages([]))
+        self.clear_lang_btn.clicked.connect(lambda: (self.set_extra_languages([]), self.set_subtitle_pick([])))
+        self.disc_subs_btn.clicked.connect(self.check_disc_subtitles)
+        self.watch_later_btn.clicked.connect(self.watch_later_clicked)
+        self.rip_later_btn.clicked.connect(self.rip_later_clicked)
         self.retry_btn.clicked.connect(lambda: (self.queue.retry_failed(), self.refresh_queue()))
         self.clear_btn.clicked.connect(lambda: (self.queue.clear_done(), self.refresh_queue()))
         self.clear_failed_btn.clicked.connect(self.clear_failed)
         self.rename_job_btn.clicked.connect(lambda: self.rename_job())
         self.remove_job_btn.clicked.connect(lambda: self.remove_job())
         self.queue_table.customContextMenuRequested.connect(self.queue_menu)
+        self.queue_table.cellDoubleClicked.connect(lambda row, col: self._play_row(row))
         self.queue_table.itemSelectionChanged.connect(self._update_queue_buttons)
         self.rename_session_btn.clicked.connect(self.rename_session)
         self.start_session_btn.clicked.connect(self.start_session)
@@ -293,7 +396,7 @@ class MainWindow(QMainWindow):
         return data or self.cfg.makemkv.drive
 
     def busy(self) -> bool:
-        return (self.rip_thread is not None and self.rip_thread.is_alive()) or self.watching
+        return (self.rip_thread is not None and self.rip_thread.is_alive()) or self.watching             or getattr(self, "_sampling", False)
 
     def _set_busy(self, busy: bool):
         missing = getattr(self, "setup_missing", [])
@@ -387,12 +490,71 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ one-time extra language
     def _show_languages(self):
         always = ", ".join(self.cfg.languages.audio)
+        text = always
         if self.extra_languages:
-            extra = ", ".join(self.extra_languages)
-            self.lang_label.setText(f"{always} <b style='color:#1565c0'>+ {extra}</b> (next rip only)")
-        else:
-            self.lang_label.setText(always)
-        self.clear_lang_btn.setVisible(bool(self.extra_languages))
+            text += f" <b style='color:#1565c0'>+ {', '.join(self.extra_languages)}</b>"
+        picked = getattr(self, "subtitle_pick", [])
+        if picked:
+            text += f" · <b style='color:#1565c0'>subtitle {', '.join(map(str, picked))}</b>"
+        if self.extra_languages or picked:
+            text += " (next rip only)"
+        self.lang_label.setText(text)
+        self.clear_lang_btn.setVisible(bool(self.extra_languages or picked))
+
+    def set_subtitle_pick(self, picks: list[int]):
+        self.subtitle_pick = list(picks)
+        self._show_languages()
+
+    def check_disc_subtitles(self):
+        """2-minute sample of the disc's main title -> the subtitle check -> a pick for the next rip."""
+        from discrip import samplerip, subcheck, vlcplay
+        if self.busy() or not self._ensure_tools("makemkvcon"):
+            return
+        if self.tools.mkvmerge is None:
+            QMessageBox.warning(self, "Check subtitles", "Checking subtitles needs MKVToolNix (mkvmerge).")
+            return
+        cfg, tools, source, extra = self.cfg, self.tools, self.source, list(self.extra_languages)
+        status = {"text": "Reading the disc…"}
+
+        def work():
+            from dataclasses import replace
+            c = replace(cfg, languages=cfg.languages.with_extra(extra)) if extra else cfg
+            sample = samplerip.rip_sample(c, tools, source, on_status=lambda t: status.update(text=t))
+            status["text"] = "Reading the subtitles of the sample…"
+            reports = samplerip.renumber(subcheck.check_file(tools.mkvmerge, sample.path), sample.numbers)
+            moments = subcheck.sample_moments(reports, skip=samplerip.SKIP_OPENING)
+            for r in reports:
+                for t in moments:
+                    e = subcheck.shown_at(r, t)
+                    if e is not None:
+                        e.render()
+            return sample, reports, moments, subcheck.audio_tracks(tools.mkvmerge, sample.path), vlcplay.find_vlc()
+
+        self._sampling = True                  # no drive polling / rips while MakeMKV samples the disc
+        self._set_busy(True)
+        self._background("Ripping a 4-minute sample of the disc…", work, self._show_disc_subtitles, status)
+
+    def _show_disc_subtitles(self, result):
+        from discrip import samplerip
+        self._sampling = False
+        self._set_busy(False)
+        if isinstance(result, Exception):
+            samplerip.remove_sample(self.cfg)          # nothing half-made left behind
+            QMessageBox.warning(self, "Check subtitles", f"The disc check didn't work: {result}")
+            return
+        sample, reports, moments, audio, vlc = result
+        try:
+            if not reports:
+                QMessageBox.information(self, "Check subtitles", "The disc's main title has no subtitle tracks "
+                                        "in your languages.")
+                return
+            dlg = SubtitleCheckDialog(sample.path, reports, moments, "disc", self, audio=audio, vlc=vlc)
+            dlg.setWindowTitle(f"Subtitles on {sample.label} (title {sample.title.id}, 4-minute sample)")
+            if dlg.exec() == QDialog.Accepted:
+                self.set_subtitle_pick(dlg.picks())
+                log.info("The next rip keeps subtitle %s", ", ".join(map(str, dlg.picks())))
+        finally:
+            samplerip.remove_sample(self.cfg)
 
     def set_extra_languages(self, codes: list[str]):
         self.extra_languages = list(codes)
@@ -403,12 +565,16 @@ class MainWindow(QMainWindow):
         if dlg.exec() == QDialog.Accepted:
             self.set_extra_languages(dlg.values() or [])
 
-    def start_rip(self):
+    def start_rip(self, source: str | None = None):
         if self.busy() or not self._ensure_tools("makemkvcon", "handbrake"):
             return
         self.stop.clear()
         ui = GuiUI(self.bridge, self.stop, interactive=True)
-        opts = pipeline.RipOptions(source=self.source, mode=self.mode, extra_languages=list(self.extra_languages))
+        opts = pipeline.RipOptions(source=source or self.source, mode=self.mode,
+                                   extra_languages=list(self.extra_languages), subtitle_pick=list(self.subtitle_pick))
+        drive = next((d for d in self.drives if d.source == opts.source), None)
+        self._disc = {"label": (drive.disc_name if drive else "") or opts.source, "stage": "scan", "jobs": []}
+        self._show_timeline()
         cfg, tools, queue, bridge = self.cfg, self.tools, self.queue, self.bridge
 
         def run():
@@ -428,12 +594,26 @@ class MainWindow(QMainWindow):
         self.rip_thread.start()
 
     def on_rip_progress(self, fraction: float, status: str):
+        if self._disc is not None and self._disc["stage"] == "scan":
+            self._disc["stage"] = "rip"
+            self._show_timeline()
         if self.rip_bar.maximum() == 0:
             self.rip_bar.setRange(0, 1000)
         self.rip_bar.setValue(int(fraction * 1000))
         self.rip_bar.setFormat(f"{fraction * 100:.1f}%  {status}")
 
     def on_rip_finished(self, result, error):
+        self._finish_rip(result, error)
+        if self._disc is not None and (error is not None or result is None or not result.ripped):
+            self._disc["stage"] = "failed" if error is not None and not self.stop.is_set() else "stopped"
+            self._show_timeline()
+        if getattr(self, "_quit_after_rip", False):     # "Quit after this rip"
+            self._quit_after_rip = False
+            log.info("The rip is done: quitting as asked.")
+            self._quitting = True
+            QTimer.singleShot(0, self.close)
+
+    def _finish_rip(self, result, error):
         self.rip_thread = None
         self.rip_bar.setRange(0, 1000)
         self._set_busy(False)
@@ -453,12 +633,15 @@ class MainWindow(QMainWindow):
             return
         self.rip_bar.setValue(1000)
         self.rip_label.setText(f"Ripped {len(result.ripped)} title(s) from {result.label}")
+        self._on_disc_ripped(result)
         if result.ripped:
             sounds.disc_done(self.cfg)
         if self.extra_languages and result.ripped:
             log.info("Extra language %s was for that disc only; back to %s.", ", ".join(self.extra_languages),
                      ", ".join(self.cfg.languages.audio))
             self.set_extra_languages([])           # one time: the next disc uses Settings again
+        if self.subtitle_pick and result.ripped:
+            self.set_subtitle_pick([])
         msg = "Rip done — insert the next disc." + (f" Flagged: {result.flagged}" if result.flagged else "")
         self.notify("DiscRip", msg)
 
@@ -479,6 +662,7 @@ class MainWindow(QMainWindow):
                 if error is not None:
                     bridge.notify.emit("DiscRip", f"Disc failed: {error}")
                 elif result and not result.skipped:
+                    bridge.disc_ripped.emit(result)
                     bridge.notify.emit("DiscRip", "Rip done — insert the next disc."
                                        + (f" Flagged: {result.flagged}" if result.flagged else ""))
 
@@ -560,6 +744,13 @@ class MainWindow(QMainWindow):
         self.worker.start()
 
     def on_encode_progress(self, job_id, label, fraction, status, eta):
+        now = time.monotonic()
+        start = self._enc_seen.setdefault(job_id, (now, fraction))
+        job = self.queue.get(job_id)
+        done = fraction - start[1]
+        if job is not None and job.expected_duration and done > 0.02:
+            self._enc_rate = (now - start[0]) / (done * job.expected_duration)
+        self._enc_eta = eta
         self.enc_bar.setRange(0, 1000)
         self.enc_bar.setValue(int(fraction * 1000))
         self.enc_bar.setFormat(f"{fraction * 100:.1f}%")
@@ -571,6 +762,48 @@ class MainWindow(QMainWindow):
             return None
         item = self.queue_table.item(rows.pop(), 0)
         return self.queue.get(item.data(Qt.UserRole)) if item else None
+
+    def _move_jobs(self, job_ids, row):
+        """Dragged in the list: that's the new encode order."""
+        if self.queue.move(job_ids, row):
+            self.refresh_queue()
+            self.queue_table.clearSelection()
+            for r in range(self.queue_table.rowCount()):
+                if self.queue_table.item(r, 0).data(Qt.UserRole) in job_ids:
+                    self.queue_table.selectRow(r) if len(job_ids) == 1 else None
+
+    # ------------------------------------------------------------------ tool updates
+    def check_updates(self, quiet=True):
+        """quiet: the weekly check at start (says something only when there is news)."""
+        from discrip import updates
+        if quiet and (not self.cfg.behavior.check_updates or not updates.due(self.cfg.state_dir)):
+            return
+        if self.busy():
+            if not quiet:
+                QMessageBox.information(self, "Tool updates", "Try again when the disc is ripped.")
+            return
+        tools, state = self.tools, self.cfg.state_dir
+
+        def work():
+            res = updates.check(tools)
+            updates.mark_checked(state, res)
+            return res
+
+        if not quiet:
+            log.info("Looking for tool updates…")
+        result = {}
+        t = threading.Thread(target=lambda: result.update(res=work()), name="updates", daemon=True)
+        t.start()
+
+        def poll():
+            if t.is_alive():
+                QTimer.singleShot(300, poll)
+                return
+            res = result.get("res") or []
+            text = updates.report(res)
+            if res and (not quiet or any(r.newer for r in res)):
+                QMessageBox.information(self, "Tool updates", text)
+        QTimer.singleShot(300, poll)
 
     def _update_queue_buttons(self):
         job = self.selected_job()
@@ -588,6 +821,9 @@ class MainWindow(QMainWindow):
         ren = menu.addAction("Rename…")
         rem = menu.addAction("Remove from list")
         retry = menu.addAction("Retry") if job.status == FAILED else None
+        play = menu.addAction("Play")
+        play.setEnabled(job.status == DONE and Path(job.dst).is_file())
+        folder = menu.addAction("Open folder")
         subs = menu.addAction("Check subtitles…")
         subs.setEnabled(job.status != RUNNING and (Path(job.src).is_file() or Path(job.dst).is_file()))
         for a in (ren, rem):
@@ -599,9 +835,266 @@ class MainWindow(QMainWindow):
             self.remove_job(job)
         elif chosen is subs:
             self.check_subtitles(job)
+        elif chosen is play:
+            self.play_file(Path(job.dst))
+        elif chosen is folder:
+            self.open_folder(job)
         elif retry is not None and chosen is retry:
             self.queue.update(job, status=PENDING, error="")
             self.refresh_queue()
+
+    # ------------------------------------------------------------------ progress view
+    def _on_disc_ripped(self, result):
+        name = (self._disc or {}).get("name") or result.label or "Disc"
+        note = getattr(result, "note", "") or (self._disc or {}).get("note", "")
+        self._disc = {"label": name + (f" ({note})" if note else ""), "name": name, "note": note,
+                      "stage": "encode", "jobs": [j.id for j in result.jobs]}
+        self._show_timeline()
+
+    def _on_identified(self, name, year, kind, note=""):
+        """The disc is known: show its name (and box-set place) in the timeline, and its poster."""
+        if self._disc is None:
+            self._disc = {"stage": "scan", "jobs": []}
+        self._disc.update(name=name, note=note, label=name + (f" ({note})" if note else ""))
+        self._show_timeline()
+        self._load_poster(name, year, kind)
+
+    def _load_poster(self, name, year, kind):
+        from discrip import series
+        from discrip.naming import safe_name
+        key = self.cfg.tmdb.api_key
+        cache = self.cfg.cache_dir / "posters" / f"{safe_name(f'{kind} {name} {year or ''}')}.jpg"
+        if cache.is_file():
+            self._show_poster(cache.read_bytes())
+            return
+        if not key:
+            self.poster_label.clear()
+            return
+
+        def work():
+            data = series.tmdb_poster(key, kind, name, year)
+            if data:
+                cache.parent.mkdir(parents=True, exist_ok=True)
+                cache.write_bytes(data)
+            return data
+
+        result = {}
+        t = threading.Thread(target=lambda: result.update(data=work()), name="poster", daemon=True)
+        t.start()
+
+        def poll():
+            if t.is_alive():
+                QTimer.singleShot(200, poll)
+                return
+            self._show_poster(result.get("data") or b"")
+        QTimer.singleShot(200, poll)
+
+    def _show_poster(self, data: bytes):
+        pix = QPixmap()
+        if data and pix.loadFromData(data):
+            self.poster_label.setPixmap(pix.scaledToWidth(self.poster_label.width(), Qt.SmoothTransformation))
+        else:
+            self.poster_label.clear()
+
+    def _show_timeline(self, jobs=None):
+        """One line for the current/last disc: scan › rip › encode n/m › done."""
+        d = self._disc
+        if d is None:
+            return
+        order = ["scan", "rip", "encode", "done"]
+        stage = d["stage"]
+        if stage in ("failed", "stopped"):
+            self.timeline_label.setText(f"<b>{d['label']}</b> — rip {stage}")
+            return
+        mine = [j for j in (jobs or self.queue.jobs) if j.id in d["jobs"]]
+        finished = sum(j.status in (DONE, FAILED) for j in mine)
+        if stage == "encode" and mine and finished == len(mine):
+            stage = d["stage"] = "done"
+        now = order.index(stage)
+        parts = []
+        for i, step in enumerate(order):
+            text = {"scan": "scan", "rip": "rip",
+                    "encode": f"encode {finished}/{len(mine)}" if mine else "encode", "done": "done"}[step]
+            mark = "✓" if i < now or stage == "done" else ("●" if i == now else "○")
+            parts.append(f"<b>{mark} {text}</b>" if i == now else f"{mark} {text}")
+        self.timeline_label.setText(f"<b>{d['label']}</b>:  " + "  ›  ".join(parts))
+
+    def _show_total(self, jobs):
+        """Encodes left, time left and the clock time it should all be done."""
+        from datetime import datetime, timedelta
+        waiting = [j for j in jobs if j.status == PENDING]
+        running = [j for j in jobs if j.status == RUNNING]
+        if not waiting and not running:
+            self.total_label.setText("")
+            return
+        left = len(waiting) + len(running)
+        text = f"Queue: {left} encode(s) left"
+        if self._enc_rate:
+            seconds = (self._enc_eta or 0) + sum((j.expected_duration or 0) for j in waiting) * self._enc_rate
+            if seconds > 0:
+                end = datetime.now() + timedelta(seconds=seconds)
+                text += f", about {fmt_duration(seconds)} — done around {end:%H:%M}"
+        if self.queue.is_ripping and not self.cfg.behavior.encode_while_ripping:
+            text += " (encoding waits while the disc rips)"
+        self.total_label.setText(text)
+
+    # ------------------------------------------------------------------ play / open / drop
+    def play_file(self, path: Path):
+        """In VLC when it's installed, else the Windows default player."""
+        from discrip import vlcplay
+        vlc = vlcplay.find_vlc()
+        if vlc:
+            vlcplay.play_file(vlc, path, None)
+        else:
+            import os
+            os.startfile(str(path))          # type: ignore[attr-defined]
+
+    def open_folder(self, job):
+        import os
+        for p in (Path(job.dst), Path(job.dst).parent, Path(job.src).parent):
+            if p.is_file():
+                import subprocess
+                subprocess.Popen(["explorer", "/select,", str(p)])
+                return
+            if p.is_dir():
+                os.startfile(str(p))         # type: ignore[attr-defined]
+                return
+
+    def _play_row(self, row: int):
+        item = self.queue_table.item(row, 0)
+        job = self.queue.get(item.data(Qt.UserRole)) if item else None
+        if job is not None and job.status == DONE and Path(job.dst).is_file():
+            self.play_file(Path(job.dst))
+
+    @staticmethod
+    def _dropped(event):
+        """(kind, path) for a dropped ISO, disc folder (BDMV/VIDEO_TS) or .mkv; else None."""
+        urls = event.mimeData().urls() if event.mimeData().hasUrls() else []
+        if len(urls) != 1 or not urls[0].isLocalFile():
+            return None
+        p = Path(urls[0].toLocalFile())
+        if p.is_file() and p.suffix.lower() == ".iso":
+            return "iso", p
+        if p.is_file() and p.suffix.lower() == ".mkv":
+            return "mkv", p
+        if p.is_dir() and any((p / n).is_dir() for n in ("BDMV", "VIDEO_TS", "bdmv", "video_ts")):
+            return "folder", p
+        return None
+
+    def dragEnterEvent(self, event):
+        if self._dropped(event):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        found = self._dropped(event)
+        if not found:
+            return
+        kind, path = found
+        event.acceptProposedAction()
+        if kind == "iso":
+            self.start_rip(f"iso:{path}")
+        elif kind == "folder":
+            self.start_rip(f"file:{path}")
+        else:
+            self.encode_dropped(path)
+
+    def encode_dropped(self, path: Path):
+        """A dropped .mkv: queue it as a movie, named after the file (editable)."""
+        from discrip.cli import _clean_file_title
+        from discrip.jobqueue import Job
+        from discrip.naming import movie_name, movie_path
+        name, ok = QInputDialog.getText(self, "Encode", f"Encode {path.name} as the movie:",
+                                        text=_clean_file_title(path.stem))
+        if not ok or not name.strip():
+            return
+        display = movie_name(self.cfg.behavior.naming, override=name.strip())[0]
+        pf, pn = self.cfg.handbrake.movie_preset(None)
+        from discrip import handbrake
+        ext = handbrake.output_ext_for(self.cfg.handbrake.output_ext, pf, pn)
+        self.queue.add(Job(src=str(path), dst=str(movie_path(self.cfg.paths.output_dir, display, ext)),
+                           preset_file=str(pf), preset_name=pn, delete_raw=False, label=display))
+        self.refresh_queue()
+
+    # ------------------------------------------------------------------ watch later
+    def watch_later_clicked(self):
+        self._later_clicked("watch")
+
+    def rip_later_clicked(self):
+        self._later_clicked("rip")
+
+    def _later_clicked(self, action):
+        if self.watch_at is not None and self.later_action == action:   # its button cancels the plan
+            self.schedule_watch(None)
+            return
+        dlg = WatchLaterDialog(self, "Watch" if action == "watch" else "the rip")
+        if dlg.exec() == QDialog.Accepted:
+            self.schedule_watch(dlg.target(), action)
+
+    def schedule_watch(self, when, action: str = "watch"):
+        """Plan Watch (or one rip) for `when`; None cancels the plan."""
+        had = self.later_action
+        self.watch_at = when
+        self.later_action = action if when is not None else ""
+        self.watch_later_btn.setText("Watch later…")
+        self.rip_later_btn.setText("Rip later…")
+        if when is None:
+            self.watch_later_label.setText("")
+            if had:
+                log.info("Delayed %s cancelled.", "Watch" if had == "watch" else "rip")
+            return
+        (self.watch_later_btn if action == "watch" else self.rip_later_btn).setText("Cancel delayed start")
+        log.info("%s starts at %s.", "Watch" if action == "watch" else "The rip", when.strftime("%H:%M"))
+        self._tick_watch_later()
+
+    def _tick_watch_later(self, now=None):
+        from datetime import datetime
+        from discrip.delay import left_text
+        if self.watch_at is None:
+            return
+        now = now or datetime.now()
+        what = "Watch" if self.later_action == "watch" else "The rip"
+        if self.watching:                             # started by hand meanwhile
+            self.schedule_watch(None)
+            return
+        if now < self.watch_at:
+            self.watch_later_label.setText(f"{what} starts at <b>{self.watch_at:%H:%M}</b> "
+                                           f"(in {left_text(self.watch_at, now)})")
+            return
+        if self.busy():
+            self.watch_later_label.setText(f"{what} starts as soon as the current rip is done")
+            return
+        action = self.later_action
+        self.schedule_watch(None)
+        if action == "rip":
+            self.start_rip()
+        else:
+            self.watch_btn.setChecked(True)           # -> toggle_watch(True)
+
+    # ------------------------------------------------------------------ shut down when done
+    def _check_shutdown(self, jobs):
+        """With the box ticked: once work has run (a rip, or encodes waiting/running) and nothing is
+        left, schedule the shutdown (once) and offer to cancel it."""
+        if not self.shutdown_box.isChecked():
+            self._work_seen = False
+            return
+        if self.busy() or any(j.status in (PENDING, RUNNING) for j in jobs):
+            self._work_seen = True
+            return
+        if not self._work_seen:
+            return                              # ticked with nothing to wait for: wait for work
+        self._work_seen = False
+        self.shutdown_box.setChecked(False)
+        if power.schedule_shutdown():
+            box = QMessageBox(self)
+            box.setWindowTitle("DiscRip")
+            box.setIcon(QMessageBox.Warning)
+            box.setText(f"Everything is done. The PC shuts down in {power.DELAY} seconds.")
+            cancel = box.addButton("Cancel shutdown", QMessageBox.RejectRole)
+            box.addButton("Shut down", QMessageBox.AcceptRole)
+            box.buttonClicked.connect(lambda b: power.cancel_shutdown() if b is cancel else None)
+            box.setModal(False)
+            box.show()
+            self._shutdown_notice = box
 
     # ------------------------------------------------------------------ check subtitles
     def check_subtitles(self, job=None):
@@ -625,25 +1118,27 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _read_subtitles(tools, path):
-        from discrip import subcheck
+        from discrip import subcheck, vlcplay
         reports = subcheck.check_file(tools.mkvmerge, path)
+        audio = subcheck.audio_tracks(tools.mkvmerge, path)
+        vlc = vlcplay.find_vlc()
         moments = subcheck.sample_moments(reports)
         for r in reports:                       # decode the sample pictures here, not in the window
             for t in moments:
                 e = subcheck.shown_at(r, t)
                 if e is not None:
                     e.render()
-        return reports, moments
+        return reports, moments, audio, vlc
 
     def _show_subtitles(self, path, mode, job, result):
         if isinstance(result, Exception):
             QMessageBox.warning(self, "Check subtitles", str(result))
             return
-        reports, moments = result
+        reports, moments, audio, vlc = result
         if not reports:
             QMessageBox.information(self, "Check subtitles", f"{path.name} has no subtitle tracks.")
             return
-        dlg = SubtitleCheckDialog(path, reports, moments, mode, self)
+        dlg = SubtitleCheckDialog(path, reports, moments, mode, self, audio=audio, vlc=vlc)
         if dlg.exec() != QDialog.Accepted:
             return
         picks = dlg.picks()
@@ -664,8 +1159,9 @@ class MainWindow(QMainWindow):
                          else QMessageBox.information(self, "Check subtitles",
                                                       f"{path.name} now keeps subtitle {', '.join(map(str, picks))}."))
 
-    def _background(self, text, work, done):
-        """Run work() in a thread while a busy indicator shows; then done(result or exception)."""
+    def _background(self, text, work, done, status: dict | None = None):
+        """Run work() in a thread while a busy indicator shows; then done(result or exception).
+        status: a dict whose "text" the work may update (shown in the indicator)."""
         from PySide6.QtWidgets import QProgressDialog
         box = QProgressDialog(text, None, 0, 0, self)
         box.setWindowTitle("DiscRip")
@@ -686,6 +1182,8 @@ class MainWindow(QMainWindow):
 
         def poll():
             if t.is_alive():
+                if status and status.get("text") and box.labelText() != status["text"]:
+                    box.setLabelText(status["text"])
                 return
             timer.stop()
             box.close()
@@ -736,6 +1234,9 @@ class MainWindow(QMainWindow):
             if self.enc_bar.value() >= 1000 or not pending:
                 self.enc_bar.setValue(0)
                 self.enc_bar.setFormat("")
+        self._check_shutdown(jobs)
+        self._show_total(jobs)
+        self._show_timeline(jobs)
         # last: while a disc rips, say why encoding stands still
         if self.queue.is_ripping and not self.cfg.behavior.encode_while_ripping:
             current = self.worker.current if self.worker else None
@@ -761,6 +1262,8 @@ class MainWindow(QMainWindow):
                        f"{', '.join(f'E{e:02d}' for e in d.get('episodes', [])) or '–'}</td></tr>"
                        for k, d in s.discs.items())
         pending = f"<p><b>{len(s.pending_review)} disc(s) wait for review.</b></p>" if s.pending_review else ""
+        if s.box_progress():
+            pending = f"<p>{s.box_progress()}</p>" + pending
         self.session_label.setText(
             f"<h3>{s.show} — season {s.season}</h3><p>Next disc starts at episode <b>{s.next_episode}</b>.</p>"
             f"{pending}<table cellspacing=6><tr><th align=left>When</th><th align=left>Disc</th>"
@@ -849,6 +1352,9 @@ class MainWindow(QMainWindow):
             log.warning("config: %s", w)
         self.cfg = cfg
         self.tools = detect_tools(cfg)
+        from PySide6.QtWidgets import QApplication
+        from discrip.gui import theme
+        theme.apply(QApplication.instance(), cfg.behavior.theme)
         self.set_extra_languages([c for c in self.extra_languages if c not in cfg.languages.audio])
         if self.worker:
             self.worker.cfg, self.worker.tools = cfg, self.tools   # used from the next job on
@@ -874,11 +1380,18 @@ class MainWindow(QMainWindow):
         box = QMessageBox(self)
         box.setWindowTitle("DiscRip is busy")
         box.setText("A rip or encode is still running.")
+        after_btn = box.addButton("Quit after this rip", QMessageBox.AcceptRole) \
+            if self.rip_thread is not None and self.rip_thread.is_alive() and not self.watching else None
         tray_btn = box.addButton("Minimize to tray", QMessageBox.AcceptRole) if self.tray else None
         cancel_btn = box.addButton("Cancel jobs and quit", QMessageBox.DestructiveRole)
         box.addButton("Keep open", QMessageBox.RejectRole)
         box.exec()
         clicked = box.clickedButton()
+        if after_btn is not None and clicked is after_btn:
+            event.ignore()
+            self._quit_after_rip = True
+            log.info("DiscRip quits when this rip is done (waiting encodes stay in the queue).")
+            return
         if tray_btn is not None and clicked is tray_btn:
             event.ignore()
             self.hide()

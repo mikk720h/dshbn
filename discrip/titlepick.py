@@ -281,6 +281,10 @@ def pick_titles(info: DiscInfo, *, langs: LanguagesConfig, min_length: int, mode
             log.info("TheDiscDB: main feature is title %d (%s, %s)", mains[0][0].id,
                      mains[0][0].source_file, mains[0][1].item_title)
             return Pick([mains[0][0]], "thediscdb", db.media_title, db.year, candidates=cands)
+        if len(mains) > 1 and preferred_cut == "all":
+            log.info("TheDiscDB: %d cuts; preferred_cut = all -> ripping every cut (%s)", len(mains),
+                     ", ".join(f"{t.id}: {d.item_title}" for t, d in mains))
+            return Pick([t for t, _ in mains], "thediscdb", db.media_title, db.year, candidates=cands)
         if len(mains) > 1:
             names = ", ".join(f"{t.id}: {d.item_title}" for t, d in mains)
             choice = _cut_choice(mains, preferred_cut)

@@ -5,6 +5,7 @@ import os
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 from unittest import mock
 
@@ -16,6 +17,11 @@ except ImportError:  # pragma: no cover
     HAVE_QT = False
 
 from tests.helpers import FIXTURES, stub_cmdline
+
+try:
+    from PySide6.QtCore import Qt
+except ImportError:  # pragma: no cover
+    Qt = None
 
 PRESET = FIXTURES / "handbrake" / "my-preset.json"
 
@@ -243,6 +249,8 @@ poll_interval_seconds = 2
 
     def test_encode_label_while_a_disc_rips(self):
         from discrip.jobqueue import Job
+        self.win.worker.stop()                                    # the test sets the worker's state itself
+        self.win.worker.join(10)
         self.queue_job = self.win.queue.add(Job("a.mkv", "A.mkv", "p.json", "P", label="Show S01E01"))
         with self.win.queue.ripping():
             self.win.refresh_queue()
@@ -270,6 +278,259 @@ poll_interval_seconds = 2
         self.assertEqual(dlg.picks(), [3])
         queue_dlg = SubtitleCheckDialog(Path("r.mkv"), reports, moments, "queue")
         self.assertIn("this disc", queue_dlg.bb.button(QDialogButtonBox.Ok).text())
+
+    def test_subtitle_check_plays_moments_in_vlc(self):
+        from discrip import subcheck
+        from discrip.gui.dialogs import SubtitleCheckDialog
+        from tests.stubs.pgs import make_sup
+        reports = [subcheck.TrackReport(n, n + 1, "eng", events=subcheck.parse_sup(make_sup(lines)))
+                   for n, lines in ((1, 3), (2, 12))]
+        moments = subcheck.sample_moments(reports, 4)
+        audio = [(1, "jpn", "Japanese"), (2, "eng", "English AAC 5.1")]
+        dlg = SubtitleCheckDialog(Path("ep.mkv"), reports, moments, "file", audio=audio, vlc="vlc.exe")
+        self.assertEqual(len(dlg.play_buttons), len(moments) * 2)       # every moment of every track
+        self.assertEqual(dlg.audio_box.currentData(), 2)                 # English audio chosen
+        calls = []
+        dlg._play = lambda *a: calls.append(a)
+        button, moment, sub = dlg.play_buttons[3]
+        button.click()
+        self.assertEqual(calls, [("vlc.exe", Path("ep.mkv"), moment, sub, 2)])
+        whole = []
+        dlg._play_whole = lambda *a: whole.append(a)
+        reports[1].play_number = 3                                       # a disc sample: track 2 is 3 in it
+        dlg.boxes[0].setChecked(False)
+        dlg.boxes[1].setChecked(True)
+        dlg.whole_btn.click()
+        self.assertEqual(whole, [("vlc.exe", Path("ep.mkv"), 3, 2)])
+        no_vlc = SubtitleCheckDialog(Path("ep.mkv"), reports, moments, "file", audio=audio, vlc=None)
+        self.assertEqual(no_vlc.play_buttons, [])
+
+    def test_failed_disc_check_leaves_no_sample(self):
+        from discrip import samplerip
+        folder = samplerip.sample_folder(self.cfg)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "half.mkv").write_bytes(b"x")
+        with mock.patch("PySide6.QtWidgets.QMessageBox.warning"):
+            self.win._show_disc_subtitles(samplerip.SampleError("disc not readable"))
+        self.assertFalse(folder.exists())
+
+    def test_shutdown_when_everything_is_done(self):
+        from PySide6.QtWidgets import QMessageBox
+        from discrip.jobqueue import DONE, Job
+        from tests import POWER_CALLS
+        POWER_CALLS.clear()
+        self.win.worker.stop()                                    # the test moves the job itself
+        self.win.shutdown_box.setChecked(True)
+        self.win.refresh_queue()
+        self.assertEqual(POWER_CALLS, [])                         # ticked, nothing to wait for: nothing
+        job = self.win.queue.add(Job("a.mkv", "A.mkv", "p.json", "P", label="Show S01E01"))
+        self.win.refresh_queue()
+        self.assertEqual(POWER_CALLS, [])                         # still working
+        self.win.queue.update(job, status=DONE)
+        self.win.refresh_queue()
+        self.assertEqual(len(POWER_CALLS), 1)                     # done -> shutdown scheduled
+        self.assertFalse(self.win.shutdown_box.isChecked())       # once only
+        self.win.refresh_queue()
+        self.assertEqual(len(POWER_CALLS), 1)
+        notice = self.win._shutdown_notice
+        cancel = next(b for b in notice.buttons() if b.text() == "Cancel shutdown")
+        cancel.click()
+        self.assertEqual(len(POWER_CALLS), 2)                     # the cancel command
+        self.win.watching = True                                  # watch mode never "finishes"
+        self.win.shutdown_box.setChecked(True)
+        self.win.refresh_queue()
+        self.assertEqual(len(POWER_CALLS), 2)
+        self.win.watching = False
+
+    def test_watch_later(self):
+        from datetime import datetime, timedelta
+        from discrip.gui.dialogs import WatchLaterDialog
+        dlg = WatchLaterDialog()
+        dlg.in_spin.setValue(3)
+        now = datetime(2026, 11, 22, 20, 0)
+        self.assertEqual(dlg.target(now), now + timedelta(hours=3))
+        self.assertEqual(dlg.in_spin.maximum(), 24)
+        when = datetime.now() + timedelta(hours=2)
+        self.win.schedule_watch(when)
+        self.assertIn(f"{when:%H:%M}", self.win.watch_later_label.text())
+        self.assertEqual(self.win.watch_later_btn.text(), "Cancel delayed start")
+        self.win.watch_btn.blockSignals(True)                     # don't really start watching here
+        try:
+            with mock.patch.object(type(self.win), "busy", return_value=True):
+                self.win._tick_watch_later(now=when + timedelta(seconds=1))
+            self.assertFalse(self.win.watch_btn.isChecked())      # a rip is running: waits for it
+            self.assertIn("as soon as", self.win.watch_later_label.text())
+            self.win._tick_watch_later(now=when + timedelta(seconds=2))
+            self.assertTrue(self.win.watch_btn.isChecked())       # time's up: Watch starts
+            self.assertIsNone(self.win.watch_at)
+        finally:
+            self.win.watch_btn.setChecked(False)
+            self.win.watch_btn.blockSignals(False)
+        self.win.schedule_watch(when)
+        self.win.watch_later_btn.click()                          # the same button cancels
+        self.assertIsNone(self.win.watch_at)
+        self.assertEqual(self.win.watch_later_btn.text(), "Watch later…")
+
+    def test_rip_later(self):
+        from datetime import datetime, timedelta
+        when = datetime.now() + timedelta(hours=1)
+        self.win.schedule_watch(when, "rip")
+        self.assertIn("The rip starts at", self.win.watch_later_label.text())
+        self.assertEqual((self.win.rip_later_btn.text(), self.win.watch_later_btn.text()),
+                         ("Cancel delayed start", "Watch later…"))
+        self.win.schedule_watch(when, "watch")                    # one plan at a time: replaced
+        self.assertEqual((self.win.rip_later_btn.text(), self.win.watch_later_btn.text()),
+                         ("Rip later…", "Cancel delayed start"))
+        self.win.schedule_watch(when, "rip")
+        with mock.patch.object(self.win, "start_rip") as start:
+            self.win._tick_watch_later(now=when + timedelta(seconds=1))
+        start.assert_called_once()                                # time's up: the rip starts
+        self.assertIsNone(self.win.watch_at)
+        self.assertFalse(self.win.watch_btn.isChecked())
+        self.win.schedule_watch(when, "rip")
+        self.win.rip_later_btn.click()                            # its own button cancels
+        self.assertIsNone(self.win.watch_at)
+
+    def test_window_look(self):
+        from discrip.gui import theme
+        app = self.app
+        try:
+            self.assertTrue(theme.apply(app, "dark"))
+            self.assertEqual(app.style().name().lower(), "fusion")
+            self.assertFalse(theme.apply(app, "light"))
+            with mock.patch.object(theme, "windows_is_dark", return_value=True):
+                self.assertTrue(theme.apply(app, "auto"))
+            with mock.patch.object(theme, "windows_is_dark", return_value=False):
+                self.assertFalse(theme.apply(app, "auto"))
+        finally:
+            theme.apply(app, "light")
+
+    def test_drag_to_reorder_the_queue(self):
+        from discrip.jobqueue import Job
+        self.win.worker.stop()
+        self.win.worker.join(5)
+        jobs = [self.win.queue.add(Job(f"s{i}", f"d{i}", "p", "n", label=f"job {i}")) for i in range(3)]
+        self.win.refresh_queue()
+        self.win.queue_table.moved.emit([jobs[2].id], 0)
+        self.assertEqual([self.win.queue_table.item(r, 1).text() for r in range(3)], ["job 2", "job 0", "job 1"])
+        self.assertEqual(self.win.queue.next_pending().label, "job 2")
+
+    def test_email_settings_keep_the_password_out_of_the_config(self):
+        from discrip import config, mailer
+        from discrip.gui.dialogs import SettingsDialog
+        s = SettingsDialog(self.cfg.source)
+        s.fields[("email", "enabled")].setChecked(True)
+        s.fields[("email", "address")].setText("me@example.com")
+        s.password_edit.setText("abcd efgh ijkl mnop")
+        s.fields[("languages", "duplicate_subtitles")].setCurrentText("dub")
+        s._save()
+        text = self.cfg.source.read_text()
+        self.assertIn('address = "me@example.com"', text)
+        self.assertIn('duplicate_subtitles = "dub"', text)
+        self.assertNotIn("abcd", text)
+        self.assertEqual(mailer.load_password(config.user_config_dir()), "abcd efgh ijkl mnop")
+        self.assertEqual(SettingsDialog(self.cfg.source).password_edit.placeholderText(), "saved (type to replace)")
+
+    def test_disc_name_and_cover_while_ripping(self):
+        from PySide6.QtCore import QBuffer, QByteArray
+        from PySide6.QtGui import QImage
+        img = QImage(20, 30, QImage.Format_RGB32)
+        img.fill(0x336699)
+        data = QByteArray()
+        buf = QBuffer(data)
+        buf.open(QBuffer.WriteOnly)
+        img.save(buf, "PNG")
+        cache = self.win.cfg.cache_dir / "posters" / "tv Show 2001.jpg"
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_bytes(bytes(data))
+        self.win._disc = {"label": "SHOW_D2", "stage": "rip", "jobs": []}
+        self.win._on_identified("Show", 2001, "tv", "disc 2 of 6")
+        self.assertIn("Show (disc 2 of 6)", self.win.timeline_label.text())
+        self.assertFalse(self.win.poster_label.pixmap().isNull())
+        self.win._on_disc_ripped(SimpleNamespace(label="SHOW_D2", note="disc 2 of 6", jobs=[]))
+        self.assertIn("Show (disc 2 of 6)", self.win.timeline_label.text())
+
+    def test_timeline_and_queue_total(self):
+        from types import SimpleNamespace
+        from discrip.jobqueue import DONE, RUNNING, Job
+        self.win.worker.stop()
+        self.win._disc = {"label": "EVA D2", "stage": "scan", "jobs": []}
+        self.win._show_timeline()
+        self.assertIn("● scan", self.win.timeline_label.text())
+        self.win.on_rip_progress(0.1, "Saving")
+        self.assertIn("✓ scan", self.win.timeline_label.text())
+        self.assertIn("● rip", self.win.timeline_label.text())
+        a = self.win.queue.add(Job("a.mkv", "A.mkv", "p.json", "P", label="E08", expected_duration=1400))
+        b = self.win.queue.add(Job("b.mkv", "B.mkv", "p.json", "P", label="E09", expected_duration=1400))
+        self.win._on_disc_ripped(SimpleNamespace(label="EVA D2", jobs=[a, b]))
+        self.assertIn("encode 0/2", self.win.timeline_label.text())
+        self.win.queue.update(a, status=RUNNING)
+        with mock.patch("time.monotonic", side_effect=[1000.0, 1140.0]):
+            self.win.on_encode_progress(a.id, "E08", 0.0, "", 300)
+            self.win.on_encode_progress(a.id, "E08", 0.5, "", 140)    # 140 s for half of 1400 s: rate 0.2
+        self.assertAlmostEqual(self.win._enc_rate, 0.2)
+        self.win.refresh_queue()
+        total = self.win.total_label.text()
+        self.assertIn("2 encode(s) left", total)
+        self.assertIn("done around", total)                           # 140 s left + 1400 s x 0.2
+        self.win.queue.update(a, status=DONE)
+        self.win.refresh_queue()
+        self.assertIn("encode 1/2", self.win.timeline_label.text())
+        self.win.queue.update(b, status=DONE)
+        self.win.refresh_queue()
+        self.assertIn("✓ done", self.win.timeline_label.text())
+        self.assertEqual(self.win.total_label.text(), "")
+
+    def test_drop_files_onto_the_window(self):
+        from PySide6.QtCore import QMimeData, QUrl
+        iso = self.dir / "Film.iso"
+        iso.write_bytes(b"x")
+        mkv = self.dir / "Some_Film_t00.mkv"
+        mkv.write_bytes(b"x")
+        disc = self.dir / "DISC"
+        (disc / "BDMV").mkdir(parents=True)
+        other = self.dir / "notes.txt"
+        other.write_text("x")
+
+        def event(path):
+            data = QMimeData()
+            data.setUrls([QUrl.fromLocalFile(str(path))])
+            return mock.Mock(mimeData=lambda: data)
+        self.assertEqual(self.win._dropped(event(iso)), ("iso", iso))
+        self.assertEqual(self.win._dropped(event(disc)), ("folder", disc))
+        self.assertEqual(self.win._dropped(event(mkv)), ("mkv", mkv))
+        self.assertIsNone(self.win._dropped(event(other)))
+        with mock.patch.object(self.win, "start_rip") as start:
+            self.win.dropEvent(event(iso))
+            self.win.dropEvent(event(disc))
+        self.assertEqual([c.args[0] for c in start.call_args_list], [f"iso:{iso}", f"file:{disc}"])
+        with mock.patch("PySide6.QtWidgets.QInputDialog.getText", return_value=("Some Film (2001)", True)):
+            self.win.dropEvent(event(mkv))
+        job = self.win.queue.jobs[-1]
+        self.assertEqual((job.src, Path(job.dst).name, job.delete_raw), (str(mkv), "Some Film (2001).mkv", False))
+
+    def test_double_click_plays_a_finished_file(self):
+        from discrip.jobqueue import DONE, Job
+        out = self.dir / "Done.mkv"
+        out.write_bytes(b"x")
+        job = self.win.queue.add(Job("r.mkv", str(out), "p.json", "P", label="Done"))
+        self.win.queue.update(job, status=DONE)
+        self.win.refresh_queue()
+        row = next(r for r in range(self.win.queue_table.rowCount())
+                   if self.win.queue_table.item(r, 0).data(Qt.UserRole) == job.id)
+        with mock.patch.object(self.win, "play_file") as play:
+            self.win._play_row(row)
+        play.assert_called_once_with(out)
+
+    def test_quit_after_this_rip(self):
+        from types import SimpleNamespace
+        self.win._quit_after_rip = True
+        with mock.patch.object(self.win, "close") as close:
+            self.win.on_rip_finished(SimpleNamespace(ripped=[], skipped="", label="X", jobs=[], flagged=""), None)
+            self.app.processEvents()
+        close.assert_called_once()
+        self.assertTrue(self.win._quitting)
+        self.win._quitting = False
 
     def test_close_while_busy_asks(self):
         self.win.worker.current = object()   # pretend an encode is running

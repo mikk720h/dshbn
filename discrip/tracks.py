@@ -52,7 +52,7 @@ class TrackChoice:
     # "most": subtitle groups still to be decided by counting lines in the ripped file
     by_lines: list[list[int]] = field(default_factory=list)
     signature: str = ""       # the title's track layout (same layout on every disc of a box set)
-    decided: str = ""         # "lines" / "ask" (worth remembering for the show), "memory", "" (rules)
+    decided: str = ""         # "lines" / "timing" / "ask" (worth remembering for the show), "memory", "" (rules)
 
     def get(self, kind: str) -> list[int] | None:
         return self.audio if kind == "audio" else self.subtitles
@@ -177,8 +177,10 @@ class TrackChooser:
     `memory` (a series session's track_choices) carries decisions made by counting lines or by
     asking over to later discs of the same show: same layout -> same tracks, nothing asked."""
 
-    def __init__(self, langs: LanguagesConfig, ask: AskTracks | None, memory: dict | None = None):
+    def __init__(self, langs: LanguagesConfig, ask: AskTracks | None, memory: dict | None = None,
+                 subtitles: list[int] | None = None):
         self.langs, self.ask, self.memory = langs, ask, memory
+        self.subtitles = list(subtitles or [])          # picked by hand for this rip (disc check)
         self._answers: dict[tuple, dict[int, list[int]]] = {}
 
     def _from_memory(self, title: Title, key: str) -> TrackChoice | None:
@@ -200,6 +202,30 @@ class TrackChooser:
         return {n for n, s in enumerate(subs, 1) if s.forced and _lang(s) in full}
 
     def choose(self, title: Title) -> TrackChoice | None:
+        if self.subtitles:
+            return self._with_picked_subtitles(title)
+        return self._choose(title)
+
+    def _with_picked_subtitles(self, title: Title) -> TrackChoice | None:
+        """Subtitles picked by hand (disc check) override the rules; audio follows the rules."""
+        kept = kept_streams(title, self.langs)
+        if max(self.subtitles) > len(kept["subtitle"]):
+            log.info("Title %d has %d subtitle track(s): the picked %s don't fit, using the rules", title.id,
+                     len(kept["subtitle"]), ", ".join(map(str, self.subtitles)))
+            return self._choose(title)
+        saved, self.memory = self.memory, None           # a hand pick wins over the show's memory
+        try:
+            choice = self._choose(title)
+        finally:
+            self.memory = saved
+        if choice is None:
+            choice = TrackChoice(expected={k: [_lang(s) for s in kept[k]] for k in KINDS},
+                                 signature=layout_key(title, self.langs))
+        choice.subtitles, choice.by_lines, choice.decided = list(self.subtitles), [], "ask"
+        log.info("Title %d: keeping subtitle %s (picked in the disc check)", title.id, ", ".join(map(str, self.subtitles)))
+        return choice
+
+    def _choose(self, title: Title) -> TrackChoice | None:
         key = layout_key(title, self.langs)
         if self.memory is not None and key in self.memory:
             return self._from_memory(title, key)
@@ -212,9 +238,9 @@ class TrackChooser:
             return None
         def first_pick(g):
             mode = _mode(self.langs, g.kind)
-            if mode == "most" and g.kind == "subtitle":
+            if mode in ("most", "dub") and g.kind == "subtitle":
                 return list(g.numbers)        # decided after the rip, from the line counts
-            return [best_track(g)] if mode in ("best", "most") else g.numbers[:1]
+            return [best_track(g)] if mode in ("best", "most", "dub") else g.numbers[:1]
         picks = {i: first_pick(g) for i, g in enumerate(groups)}      # "best"/"first"/"most" ("ask": default)
         to_ask = [i for i, g in enumerate(groups) if _mode(self.langs, g.kind) == "ask"]
         asked = False
@@ -236,7 +262,7 @@ class TrackChooser:
         kept = kept_streams(title, self.langs)
         choice = TrackChoice(expected={k: [_lang(s) for s in kept[k]] for k in KINDS},
                              by_lines=[list(g.numbers) for g in groups
-                                       if g.kind == "subtitle" and _mode(self.langs, g.kind) == "most"],
+                                       if g.kind == "subtitle" and _mode(self.langs, g.kind) in ("most", "dub")],
                              signature=key, decided="ask" if asked else "")
         for kind in KINDS:
             drop = {n for i, g in enumerate(groups) if g.kind == kind for n in g.numbers if n not in picks[i]}
@@ -259,17 +285,36 @@ class TrackChooser:
         return choice if (choice.audio is not None or choice.subtitles is not None or choice.by_lines) else None
 
 
-def apply_line_counts(choice: TrackChoice | None, counts: dict[int, int] | None) -> TrackChoice | None:
+TINY_SUBTITLE_LINES = 3
+
+
+def apply_line_counts(choice: TrackChoice | None, counts: dict[int, int] | None,
+                      timing: dict[int, float] | None = None) -> TrackChoice | None:
     """"most": keep, per group, the subtitle track with the most lines (ties: the first). Without
-    counts (no MKVToolNix), the first of each group is kept."""
+    counts (no MKVToolNix), the first of each group is kept. "dub": `timing` (dubmatch scores) picks
+    the track that follows the audio when one clearly does; otherwise the line count decides."""
+    from discrip import dubmatch
     if choice is None or not choice.by_lines:
         return choice
     total = len(choice.expected.get("subtitle", []))
     keep = list(choice.subtitles) if choice.subtitles is not None else list(range(1, total + 1))
+    if counts:                    # a track with only a disclaimer or a logo: not worth keeping
+        tiny = {n for n, c in counts.items() if c <= TINY_SUBTITLE_LINES}
+        if tiny and any(n not in tiny for n in keep):
+            log.info("Subtitle(s) %s have only %s line(s) (a disclaimer or logo): dropped",
+                     ", ".join(map(str, sorted(tiny))), "/".join(str(counts[n]) for n in sorted(tiny)))
+            keep = [n for n in keep if n not in tiny]
+            choice.by_lines = [[n for n in g if n not in tiny] or g for g in choice.by_lines]
     if counts:
         choice.decided = "lines"
     for group in choice.by_lines:
-        if counts:
+        timed = dubmatch.winner(group, timing)
+        if timed is not None:
+            winner = timed
+            choice.decided = "timing"
+            log.info("Subtitles %s: %d follows the timing of the audio in its language (scores %s): keeping it",
+                     ", ".join(map(str, group)), winner, "/".join(f"{timing[n]:.2f}" for n in group))
+        elif counts:
             winner = max(group, key=lambda n: (counts.get(n, 0), -n))
             log.info("Subtitles %s have %s lines: keeping %d", ", ".join(map(str, group)),
                      "/".join(str(counts.get(n, 0)) for n in group), winner)

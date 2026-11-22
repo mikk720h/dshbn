@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 from discrip import proc
@@ -59,7 +60,34 @@ def audio_name(language: str, codec: str, channels=None) -> str:
     return " ".join(x for x in (lang, fmt, channel_text(channels)) if x) or "Audio"
 
 
-def name_audio_tracks(mkvmerge: Tool | None, path: Path) -> list[str] | None:
+GENERIC_NAME = re.compile(r"^(surround|stereo|mono|dolby|digital|dts|truehd|atmos|aac|ac-?3|lpcm|pcm|hd|ma|"
+                          r"\d\.\d|\d+\s*ch|audio|track|\s|[\d.:/()-])+$", re.I)
+
+
+def disc_name_worth_keeping(old: str, new: str) -> bool:
+    """The disc's own name tells something the new name doesn't ("Commentary with the director")."""
+    old = (old or "").strip()
+    words = old.lower()
+    for word in sorted(set(LANGUAGES.values()) | {"dubbed", "dub", "original"}, key=len, reverse=True):
+        words = words.replace(word.lower(), " ")          # a plain language name tells nothing new
+    return bool(old) and old != new and " — " not in old and not GENERIC_NAME.match(words) \
+        and old.lower() not in new.lower()
+
+
+def set_file_title(mkvmerge: Tool | None, path: Path, title: str) -> bool:
+    """The file's own title (players show it), e.g. with the original-language title. MKV only."""
+    path = Path(path)
+    if mkvmerge is None or path.suffix.lower() != ".mkv" or not title:
+        return False
+    try:
+        r = proc.capture(mkvtoolnix_tool(mkvmerge, "mkvpropedit").cmd(path, "--edit", "info", "--set", f"title={title}"))
+    except OSError as exc:
+        log.warning("Couldn't set the title of %s: %s", path.name, exc)
+        return False
+    return r.returncode < 2
+
+
+def name_audio_tracks(mkvmerge: Tool | None, path: Path, original_language: str = "") -> list[str] | None:
     """Set every audio track's name to its real language/format/channels. Returns the names, or
     None when nothing could be done (not an MKV, no MKVToolNix, unreadable). Never raises."""
     path = Path(path)
@@ -75,9 +103,18 @@ def name_audio_tracks(mkvmerge: Tool | None, path: Path) -> list[str] | None:
     if not audio:
         return []
     names, args = [], []
+    languages = {t.get("properties", {}).get("language", "und") for t in audio} - {"und", ""}
     for n, t in enumerate(audio, 1):
         p = t.get("properties", {})
         name = audio_name(p.get("language", ""), t.get("codec", ""), p.get("audio_channels"))
+        lang = p.get("language", "")
+        if original_language and len(languages) > 1 and lang not in ("", "und"):
+            name += " (original)" if lang == original_language else " (dub)"
+        disc_name = (p.get("track_name") or "").strip()
+        if " — " in disc_name:                       # named before: keep the disc's part
+            disc_name = disc_name.split(" — ", 1)[1].strip()
+        if disc_name_worth_keeping(disc_name, name):
+            name = f"{name} — {disc_name}"
         names.append(name)
         if p.get("track_name") != name:
             args += ["--edit", f"track:a{n}", "--set", f"name={name}"]

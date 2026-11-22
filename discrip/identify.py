@@ -25,6 +25,7 @@ class DiscScan:
     kind: str | None = None          # bluray | dvd
     db: DbDisc | None = None
     notes: list[str] = field(default_factory=list)
+    stats: dict = field(default_factory=dict)   # read_errors while ripping
 
     @property
     def label(self) -> str:
@@ -79,6 +80,24 @@ def first_episode_from_db(cfg: Config, sc: "DiscScan", db_client: TheDiscDB | No
     return before + 1
 
 
+SIZE_TOLERANCE = 0.02
+
+
+def size_differences(sc: "DiscScan") -> list[str]:
+    """Titles whose size on this disc differs from TheDiscDB's (another release, or a disc that
+    reads badly). Logged as warnings; returned as notes."""
+    from discrip.titlepick import match_db_titles
+    out = []
+    for tid, dt in match_db_titles(sc.info, sc.db).items():
+        t = sc.info.title(tid)
+        if dt.size and t.size_bytes and abs(t.size_bytes - dt.size) > SIZE_TOLERANCE * dt.size:
+            note = (f"{t.source_file}: {t.size_bytes / 1e9:.1f} GB on this disc, {dt.size / 1e9:.1f} GB on TheDiscDB "
+                    f"(another release, or the disc reads badly)")
+            log.warning("Size differs from TheDiscDB: %s", note)
+            out.append(note)
+    return out
+
+
 def scan(cfg: Config, tool: Tool, source: str, extra: list[str], db_client: TheDiscDB | None = None) -> DiscScan:
     """makemkvcon info (min length 0, so title ids match the rip) + ContentHash + TheDiscDB."""
     drive = resolve_drive(tool, source)
@@ -106,6 +125,7 @@ def scan(cfg: Config, tool: Tool, source: str, extra: list[str], db_client: TheD
         if sc.db:
             log.info("TheDiscDB: %s (%s), %s — %s [%s]", sc.db.media_title, sc.db.year, sc.db.release,
                      sc.db.disc_name, sc.db.source)
+            sc.notes += size_differences(sc)
         else:
             save_contribution_log(cfg, sc)
     return sc

@@ -26,6 +26,7 @@ from discrip.tools import Tool
 
 KEY_SELECTION = "app_DefaultSelectionString"
 KEY_LANGUAGE = "app_PreferredLanguage"
+KEY_READ_RETRIES = "io_ErrorRetryCount"     # MakeMKV: Preferences > IO > Read retry count
 BACKUP_NAME = "makemkv-settings-backup.json"
 IS_WINDOWS = platform.system() == "Windows"
 

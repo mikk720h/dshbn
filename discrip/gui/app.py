@@ -17,6 +17,8 @@ def run(cfg: Config) -> int:
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("DiscRip")
     app.setQuitOnLastWindowClosed(False)   # closing to the tray keeps us running
+    from discrip.gui import theme
+    theme.apply(app, cfg.behavior.theme)
     win = MainWindow(cfg)
     win.show()
 

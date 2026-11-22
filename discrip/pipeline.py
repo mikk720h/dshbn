@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import re
 import time
+from collections import ChainMap
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -56,6 +57,9 @@ class UI:
     def rip_started(self, label: str, index: int, total: int) -> None:
         pass
 
+    def disc_identified(self, name: str, year: int | None, kind: str, note: str = "") -> None:
+        """What the disc is ("movie" / "tv"), e.g. to show its title and poster."""
+
 
 NonInteractiveUI = UI
 
@@ -69,6 +73,7 @@ class RipOptions:
     mode: str = "auto"              # auto | movie | series
     encode: bool = True
     extra_languages: list[str] = field(default_factory=list)   # this disc only, on top of [languages]
+    subtitle_pick: list[int] = field(default_factory=list)     # picked in the disc check (this rip only)
 
 
 @dataclass
@@ -79,6 +84,7 @@ class RipResult:
     jobs: list[Job] = field(default_factory=list)
     flagged: str = ""
     skipped: str = ""               # reason the disc was not ripped
+    note: str = ""                  # e.g. "disc 2 of 6"
 
 
 def _raw_dir(cfg: Config, label: str) -> Path:
@@ -115,6 +121,72 @@ def _rip_slot(queue: EncodeQueue | None, cfg: Config):
                 log.info("The paused encode carries on.")
 
 
+def missing_audio_languages(cfg: Config, sc) -> list[str]:
+    """When the disc's main (longest) title keeps no audio in [languages]: the languages it does
+    have (to offer instead). [] when there is wanted audio, or no audio at all."""
+    if not sc.info.titles:
+        return []
+    main = max(sc.info.titles, key=lambda t: t.duration)
+    audio = [s for s in main.streams if s.type == "audio"]
+    kept = [d for d in makemkv.predict_tracks(main, cfg.languages) if d.keep and d.stream.type == "audio"]
+    if kept or not audio:
+        return []
+    return sorted({s.lang for s in audio if s.lang and not s.untagged})
+
+
+def _flag_read_errors(sc, result) -> None:
+    n = sc.stats.get("read_errors", 0)
+    if n >= makemkv.MANY_READ_ERRORS:
+        note = f"{n} read errors: clean the disc and check the files"
+        log.warning("'%s': %s", sc.label, note)
+        result.flagged = f"{result.flagged}; {note}" if result.flagged else note
+    elif n:
+        log.info("'%s': %d read error(s) while ripping (MakeMKV recovered)", sc.label, n)
+
+
+def differs(original: str, title: str) -> bool:
+    """An original title worth showing next to the English one."""
+    norm = lambda s: re.sub(r"[^0-9a-z]+", "", (s or "").lower())   # noqa: E731
+    return bool(original) and norm(original) != norm(title)
+
+
+def _episode_title_tag(session, plan) -> str:
+    """The file's own title: "Neon Genesis Evangelion (新世紀エヴァンゲリオン) S01E08 Asuka Strikes!"."""
+    if not differs(session.original_title, session.show):
+        return ""
+    return f"{session.show} ({session.original_title}) {plan.code}" + (f" {plan.episode_title}" if plan.episode_title else "")
+
+
+RETRY_READS = "64"                  # MakeMKV's read retry count for the second try on a scratched disc
+
+
+def _rip_with_retry(cfg: Config, tools: Toolset, sc, title, raw_dir: Path, extra: list[str], ui: UI) -> Path:
+    """Rip a title. When it fails *with read errors*, try once more with MakeMKV re-reading every
+    bad spot many more times (slower, but often gets through a scratched disc)."""
+    from discrip import mkvsettings
+    before = sc.stats.get("read_errors", 0)
+    files_before = {p.name for p in Path(raw_dir).glob("*.mkv")} if Path(raw_dir).is_dir() else set()
+    try:
+        return makemkv.rip_title(tools.makemkvcon, sc.source, title, raw_dir, 0, extra,
+                                 on_progress=ui.rip_progress, stats=sc.stats)
+    except makemkv.MakeMKVError:
+        if sc.stats.get("read_errors", 0) == before or ui.cancelled():
+            raise
+    log.warning("Title %d failed with read errors: trying once more, letting MakeMKV re-read each bad spot up "
+                "to %s times (slower)", title.id, RETRY_READS)
+    for p in Path(raw_dir).glob("*.mkv"):
+        if p.name not in files_before:
+            p.unlink(missing_ok=True)                  # the failed attempt's half file
+    backend = mkvsettings.settings_backend(cfg.makemkv.settings_file)
+    saved = backend.read([mkvsettings.KEY_READ_RETRIES])
+    backend.write({mkvsettings.KEY_READ_RETRIES: RETRY_READS})
+    try:
+        return makemkv.rip_title(tools.makemkvcon, sc.source, title, raw_dir, 0, extra,
+                                 on_progress=ui.rip_progress, stats=sc.stats)
+    finally:
+        backend.write(saved)
+
+
 def check_cancel(ui: UI) -> None:
     if ui.cancelled():
         raise Cancelled("Cancelled")
@@ -124,14 +196,27 @@ def _rip_and_verify(cfg: Config, tools: Toolset, sc, title, raw_dir: Path, extra
                     choice: tracks.TrackChoice | None = None) -> tuple[Path, tracks.TrackChoice | None]:
     check_cancel(ui)
     makemkv.log_track_plan(title, cfg)
-    raw = makemkv.rip_title(tools.makemkvcon, sc.source, title, raw_dir, 0, extra, on_progress=ui.rip_progress)
+    raw = _rip_with_retry(cfg, tools, sc, title, raw_dir, extra, ui)
     # stop before encoding if the rip is wrong (VerifyError propagates)
     p = verify_probe(raw, cfg.languages, tools.mkvmerge, tools.ffprobe, f"rip of title {title.id}", title.duration)
     choice = tracks.check_against_file(choice, p.tracks if p else None)
     if choice and choice.by_lines:
         check_cancel(ui)
-        choice = tracks.apply_line_counts(choice, subcheck.line_counts(tools.mkvmerge, raw))
+        choice = tracks.apply_line_counts(choice, *subtitle_evidence(cfg, tools, raw))
     return raw, choice
+
+
+def subtitle_evidence(cfg: Config, tools: Toolset, path: Path) -> tuple[dict | None, dict | None]:
+    """(line counts, dub timing scores) of a rip's subtitles, for "most" and "dub"."""
+    if cfg.languages.duplicate_subtitles != "dub":
+        return subcheck.line_counts(tools.mkvmerge, path), None
+    from discrip import dubmatch
+    try:
+        reports = subcheck.check_file(tools.mkvmerge, path)
+    except (subcheck.SubCheckError, OSError) as exc:
+        log.warning("Could not read the subtitles of %s: %s", path.name, exc)
+        return None, None
+    return {r.number: r.lines for r in reports}, dubmatch.timing_scores(tools.mkvmerge, path, reports)
 
 
 def _rip_piece(cfg: Config, tools: Toolset, sc, part, todo, raw_dir: Path, extra: list[str], ui: UI,
@@ -146,13 +231,13 @@ def _rip_piece(cfg: Config, tools: Toolset, sc, part, todo, raw_dir: Path, extra
                  len(wanted), parent.source_file)
         makemkv.log_track_plan(parent, cfg)
         check_cancel(ui)
-        whole = makemkv.rip_title(tools.makemkvcon, sc.source, parent, raw_dir, 0, extra, on_progress=ui.rip_progress)
+        whole = _rip_with_retry(cfg, tools, sc, parent, raw_dir, extra, ui)
         check_cancel(ui)
         probe = verify_probe(whole, cfg.languages, tools.mkvmerge, tools.ffprobe, f"rip of title {parent.id}",
                              parent.duration)
         if choice and choice.by_lines:      # count once on the whole title; every piece has the same tracks
             check_cancel(ui)
-            cut[("lines", part.parent_id)] = subcheck.line_counts(tools.mkvmerge, whole)
+            cut[("lines", part.parent_id)] = subtitle_evidence(cfg, tools, whole)
         if part.by_chapters:          # DVD: find the real cut points in the rip's chapters
             pieces = (parts or {}).get(part.parent_id) or wanted
             total = probe.duration if probe and probe.duration else parent.duration
@@ -171,7 +256,7 @@ def _rip_piece(cfg: Config, tools: Toolset, sc, part, todo, raw_dir: Path, extra
                      f"piece {part.index + 1} of title {part.parent_id}", part.duration)
     choice = tracks.check_against_file(choice, p.tracks if p else None)
     if choice and choice.by_lines:
-        choice = tracks.apply_line_counts(choice, cut.get(("lines", part.parent_id)))
+        choice = tracks.apply_line_counts(choice, *cut.get(("lines", part.parent_id), (None, None)))
     return piece, choice
 
 
@@ -184,6 +269,13 @@ def _track_fields(choice: tracks.TrackChoice | None) -> dict:
 
 def rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipOptions, ui: UI,
              db_client: TheDiscDB | None = None) -> RipResult:
+    from discrip import power
+    with power.keep_awake(cfg.behavior.keep_awake):
+        return _rip_disc(cfg, tools, queue, opts, ui, db_client)
+
+
+def _rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipOptions, ui: UI,
+              db_client: TheDiscDB | None = None) -> RipResult:
     tools.require("makemkvcon")
     source = opts.source or cfg.makemkv.drive
     if opts.extra_languages:
@@ -192,8 +284,21 @@ def rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipOp
         if cfg.makemkv.selection_rule:
             log.warning("[makemkv] selection_rule is set by hand, so MakeMKV won't pick up %s; only the encode "
                         "will. Clear selection_rule to rip them too.", ", ".join(opts.extra_languages))
+    retry_with = None
     with _rip_slot(queue, cfg), makemkv.language_rule(cfg, tools.makemkvcon) as extra:
         sc = identify.scan(cfg, tools.makemkvcon, source, extra, db_client)
+        other = missing_audio_languages(cfg, sc)
+        if other:
+            answer = ui.confirm(f"'{sc.label}' has no {'/'.join(cfg.languages.audio)} audio, only "
+                                f"{', '.join(other)}. Keep the {', '.join(other)} audio for this disc?")
+            if answer is not False:          # yes, or nobody to ask: a rip without sound would fail anyway
+                retry_with = other
+    if retry_with:
+        log.info("No %s audio on '%s': ripping it with %s audio", "/".join(cfg.languages.audio), sc.label,
+                 ", ".join(retry_with))
+        return rip_disc(cfg, tools, queue, replace(opts, extra_languages=list(opts.extra_languages) + retry_with),
+                        ui, db_client)
+    with _rip_slot(queue, cfg), makemkv.language_rule(cfg, tools.makemkvcon) as extra:
         store = series.SessionStore(cfg.state_dir)
         session = store.active()
         guess = series.detect_mode(sc.info, sc.db, cfg.series, opts.mode, session_active=session is not None)
@@ -231,11 +336,15 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
     if db:
         for tid, dt in match_db_titles(sc.info, db).items():
             editions[tid] = edition_label(dt.item_title, db.media_title, db.year)
+    ui.disc_identified(title_name or display, year, "movie")
     preset_file, preset_name = cfg.handbrake.movie_preset(sc.kind)
+    original, original_title = series.tmdb_original(cfg.tmdb.api_key, "movie", title_name, year) \
+        if cfg.tmdb.api_key else ("", "")
+    title_tag = f"{display} — {original_title}" if differs(original_title, title_name) else ""
     ext = handbrake.output_ext_for(cfg.handbrake.output_ext, preset_file, preset_name)
     outputs = plan_movie_outputs(cfg.paths.output_dir, display, ext, pick.titles, editions)
     result = RipResult(sc.label, "movie", flagged=pick.flagged)
-    chooser = tracks.TrackChooser(cfg.languages, ui.ask_tracks)
+    chooser = tracks.TrackChooser(cfg.languages, ui.ask_tracks, subtitles=opts.subtitle_pick)
     choices = {title.id: chooser.choose(title) for title, _ in outputs}   # ask before ripping starts
     raw_dir = _raw_dir(cfg, sc.label)
     log.info("Name: %s", display)
@@ -246,6 +355,7 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
         raw, choice = _rip_and_verify(cfg, tools, sc, title, raw_dir, extra, ui, choices[title.id])
         result.ripped.append(raw)
         job = Job(src=str(raw), dst=str(dst), preset_file=str(preset_file), disc_key=_disc_key(sc),
+                  original_language=original, title_tag=title_tag,
                   title_key=title_key(title), layout=tracks.layout_key(title, cfg.languages),
                   preset_name=preset_name, expected_duration=title.duration,
                   delete_raw=cfg.behavior.delete_raw_after_encode, label=dst.stem, kind="movie",
@@ -257,6 +367,7 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
     if pick.flagged:
         log.warning("FLAGGED disc '%s': %s. Ripped %d titles; check them and delete the wrong one(s).",
                     sc.label, pick.flagged, len(pick.titles))
+    _flag_read_errors(sc, result)
     return result
 
 
@@ -303,6 +414,15 @@ def ripped_before(queue: EncodeQueue | None, key: str) -> set[str]:
 
 def _series_session(cfg, ui, sc, store, session):
     """Active session, or one started from TheDiscDB / by asking. Returns (session, provisional)."""
+    db = sc.db
+    db_states_season = bool(db) and any(t.season for t in db.titles if t.item_type.lower() == "episode")
+    if session and db_states_season and db.media_type.lower() == "series" \
+            and db.media_title.lower() == session.show.lower() and db.season != session.season:
+        switch = ui.confirm(f"This disc is season {db.season} of {session.show} (the session is season "
+                            f"{session.season}). Continue in a season {db.season} session?")
+        if switch is not False:                    # yes, or nobody to ask: TheDiscDB knows best
+            log.info("'%s' is season %d: switching the session to season %d", sc.label, db.season, db.season)
+            return store.start(session.show, db.season, year=session.year or db.year), False
     if session:
         keep = ui.confirm(f"Continue the series session '{session.show}' season {session.season} "
                           f"(next episode {session.next_episode})? No = start a new session")
@@ -364,7 +484,8 @@ def _known_episode_plans(cfg, sc, parts: dict | None = None) -> list | None:
         if t is None:
             return None
         plans.append(series.EpisodePlan(t, True, e["season"], e.get("episode"), e.get("episode_title", ""),
-                                        e.get("kind", "episode"), "known disc", "user" if e.get("episode_title") else ""))
+                                        e.get("kind", "episode"), "known disc", "user" if e.get("episode_title") else "",
+                                        episode_last=e.get("episode_last")))
     return plans
 
 
@@ -381,6 +502,8 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
             log.warning("Skipping '%s': %s.", sc.label, result.skipped)
             return result
 
+    ui.disc_identified(session.show, session.year, "tv",
+                       f"disc {sc.db.disc_index} of {sc.db.disc_count}" if sc.db and sc.db.disc_count else "")
     parts = episode_parts(cfg, sc)
     known = _known_episode_plans(cfg, sc, parts)
     if known:
@@ -392,6 +515,9 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
         plans, source = series.plan_episodes(sc.info, cfg.series, session.season, first, sc.db, parts=parts)
     if cfg.tmdb.api_key:
         series.tmdb_fill_titles(session, cfg.tmdb.api_key)
+        if not session.original_language:
+            session.original_language, session.original_title = series.tmdb_original(
+                cfg.tmdb.api_key, "tv", session.show, session.year, session.tmdb_id)
     series.apply_known_titles(plans, session)
     if opts.titles:  # --title: rip exactly these, in this order
         by_id = {p.title.id: p for p in plans}
@@ -429,8 +555,11 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
     log.info("HandBrake preset for this %s series: %r (.%s)", {"dvd": "DVD", "bluray": "Blu-ray"}.get(sc.kind, "disc"),
              preset_name, ext)
     todo = [p for p in plans if p.include]
-    memory = session.track_choices if cfg.series.remember_tracks else None
-    chooser = tracks.TrackChooser(cfg.languages, ui.ask_tracks, memory)
+    # this season's choices first, then the show's other seasons (same box set, same tracks)
+    memory = ChainMap(session.track_choices, *[o.track_choices for o in store.all()
+                                                 if o.show == session.show and o.season != session.season]) \
+        if cfg.series.remember_tracks else None
+    chooser = tracks.TrackChooser(cfg.languages, ui.ask_tracks, memory, subtitles=opts.subtitle_pick)
     choices = {p.title.id: chooser.choose(p.title) for p in todo}   # same layout on every episode: asks once
     pending_entry = {"disc_key": key, "label": sc.label, "plans": []}
     staging = Path(cfg.paths.series_dir) / safe_name(session.show) / f"Season {session.season:02d}" / \
@@ -449,11 +578,12 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
                                      cut, parts)
         else:
             raw, choice = _rip_and_verify(cfg, tools, sc, plan.title, raw_dir, extra, ui, choices[plan.title.id])
-        if memory is not None and choice and choice.decided in ("lines", "ask") and choice.signature:
+        if memory is not None and choice and choice.decided in ("lines", "timing", "ask") and choice.signature:
             memory[choice.signature] = {"audio": choice.audio, "subtitles": choice.subtitles}
         result.ripped.append(raw)
         job = Job(src=str(raw), dst=str(dst), preset_file=str(preset_file), preset_name=preset_name,
-                  disc_key=key, title_key=title_key(plan.title), layout=tracks.layout_key(plan.title, cfg.languages),
+                  disc_key=key, title_key=title_key(plan.title), original_language=session.original_language,
+                  title_tag=_episode_title_tag(session, plan), layout=tracks.layout_key(plan.title, cfg.languages),
                   expected_duration=plan.title.duration, delete_raw=cfg.behavior.delete_raw_after_encode,
                   label=f"{session.show} {plan.code}" + (f" {plan.episode_title}" if plan.episode_title else ""),
                   kind=plan.kind, review=key if hold else "", extra_languages=list(opts.extra_languages),
@@ -463,21 +593,31 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
             result.jobs.append(job)
         pending_entry["plans"].append({"title_id": plan.title.id, "source_file": plan.title.source_file,
                                        "duration": plan.title.duration, "season": plan.season,
-                                       "episode": plan.episode, "episode_title": plan.episode_title,
+                                       "episode": plan.episode, "episode_last": plan.episode_last,
+                                       "episode_title": plan.episode_title,
                                        "kind": plan.kind, "job_id": job.id, "raw": str(raw)})
 
-    session.record_disc(key, sc.label, [p.episode for p in todo if p.kind == "episode" and p.episode])
+    session.record_disc(key, sc.label, series.covered(todo), sc.db.disc_index if sc.db else 0)
+    if sc.db and sc.db.disc_count:
+        session.box_discs = sc.db.disc_count
+    progress = session.box_progress()
+    if progress:
+        log.info("%s: %s", session.show, progress)
+    if sc.db and sc.db.disc_index and sc.db.disc_count:
+        result.note = f"disc {sc.db.disc_index} of {sc.db.disc_count}"
     if hold:
         session.pending_review.append(pending_entry)
         result.flagged = "episode naming waits for review"
     else:
         KnownDiscs(cfg.state_dir / "known_discs.json").put(sc.content_hash, sc.label, {
             "name": session.show, "season": session.season,
-            "episodes": [{k: e[k] for k in ("source_file", "duration", "season", "episode", "episode_title", "kind")}
+            "episodes": [{k: e.get(k) for k in ("source_file", "duration", "season", "episode", "episode_last",
+                                                "episode_title", "kind")}
                          for e in pending_entry["plans"]],
         })
     store.save(session)
     log.info("%s season %d: next disc starts at episode %d", session.show, session.season, session.next_episode)
+    _flag_read_errors(sc, result)
     return result
 
 
@@ -518,8 +658,7 @@ def apply_review(cfg: Config, queue: EncodeQueue, session: series.Session, entry
                      label=f"{session.show} {plan.code}" + (f" {plan.episode_title}" if plan.episode_title else ""))
         messages.append(f"{plan.code}: {final.name}")
     session.pending_review = [p for p in session.pending_review if p["disc_key"] != entry["disc_key"]]
-    session.discs.setdefault(entry["disc_key"], {"label": entry.get("label", "")})["episodes"] = sorted(
-        p.episode for p in plans if p.include and p.kind == "episode" and p.episode)
+    session.discs.setdefault(entry["disc_key"], {"label": entry.get("label", "")})["episodes"] = series.covered(plans)
     all_eps = [e for d in session.discs.values() for e in d.get("episodes", [])]
     if all_eps:
         session.next_episode = max(all_eps) + 1
@@ -528,7 +667,8 @@ def apply_review(cfg: Config, queue: EncodeQueue, session: series.Session, entry
         None if key.startswith("label:") else key, entry.get("label", ""), {
             "name": session.show, "season": session.season,
             "episodes": [{"source_file": p.title.source_file, "duration": p.title.duration, "season": p.season,
-                          "episode": p.episode, "episode_title": p.episode_title, "kind": p.kind}
+                          "episode": p.episode, "episode_last": p.episode_last, "episode_title": p.episode_title,
+                          "kind": p.kind}
                          for p in plans if p.include]})
     staging = Path(cfg.paths.series_dir) / safe_name(session.show) / f"Season {session.season:02d}" / ".pending-review"
     for d in sorted(staging.glob("**/*"), reverse=True) + [staging]:

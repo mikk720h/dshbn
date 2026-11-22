@@ -63,8 +63,9 @@ def remux(out, option, ids, src):
     """`-o out --subtitle-tracks 2,4 src` / `-o out --no-subtitles src`: keep only those subtitle ids."""
     with open(src + ".tracks.json") as fh:
         info = json.load(fh)
-    keep = {int(x) for x in ids.split(",")} if ids else set()
-    info["tracks"] = [t for i, t in enumerate(info["tracks"]) if t["type"] != "subtitles" or i in keep]
+    if ids != "all":
+        keep = {int(x) for x in ids.split(",")} if ids else set()
+        info["tracks"] = [t for i, t in enumerate(info["tracks"]) if t["type"] != "subtitles" or i in keep]
     with open(out, "wb") as fh:
         fh.write(bytes((0x1A, 0x45, 0xDF, 0xA3)) + bytes(256))
     with open(out + ".tracks.json", "w") as fh:
@@ -75,6 +76,8 @@ def remux(out, option, ids, src):
 def main(argv):
     if len(argv) == 2 and argv[0] == "-J":
         return identify(argv[1])
+    if len(argv) == 3 and argv[0] == "-o":                      # plain rewrite: every track kept
+        return remux(argv[1], "", "all", argv[2])
     if len(argv) == 5 and argv[0] == "-o" and argv[2] == "--subtitle-tracks":
         return remux(argv[1], argv[2], argv[3], argv[4])
     if len(argv) == 4 and argv[0] == "-o" and argv[2] == "--no-subtitles":

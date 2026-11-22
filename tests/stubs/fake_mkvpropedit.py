@@ -31,12 +31,18 @@ def main(argv):
     for a in args:
         if a == "--edit":
             sel = next(args)
+            if sel == "info":
+                target = info
+                continue
             if not sel.startswith("track:a"):
                 print(f"Error: unsupported selector {sel}")
                 return 2
             target = audio[int(sel[len("track:a"):]) - 1]
         elif a == "--set":
             key, value = next(args).split("=", 1)
+            if target is info and key == "title":
+                info["title"] = value
+                continue
             if key != "name" or target is None:
                 print(f"Error: unsupported --set {key}")
                 return 2
