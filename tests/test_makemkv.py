@@ -495,3 +495,41 @@ def rng_perm(n, seed):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NoCommentaryTests(unittest.TestCase):
+    """keep_commentary = false: MakeMKV doesn't rip director's-comments audio at all (One Piece:
+    a commentary covering only episode 1 broke the timestamps of episode 7 cut from the play-all)."""
+
+    STREAMS = [
+        ("Video", "", "", "V_MPEG2", "Mpeg2", 0, ""),
+        ("Audio", "eng", "English", "A_AC3", "DD", 0, "5.1"),
+        ("Audio", "eng", "English", "A_AC3", "DD", 0, "2.0"),
+        ("Audio", "eng", "English", "A_AC3", "DD", 1, "2.0"),          # director's comments
+        ("Subtitles", "eng", "English", "S_VOBSUB", "", 0, ""),
+    ]
+
+    def test_rule_leaves_commentary_out(self):
+        import tests.stubs.fake_makemkvcon as fake
+        rule = build_selection(LanguagesConfig(keep_commentary=False))
+        self.assertIn("-sel:(audio&special)", rule)
+        self.assertEqual(validate_selection(rule), [])
+        self.assertEqual(fake.apply_rule(rule, self.STREAMS, "dan"), [True, True, True, False, True])
+
+    def test_default_keeps_commentary(self):
+        import tests.stubs.fake_makemkvcon as fake
+        rule = build_selection(LanguagesConfig())
+        self.assertNotIn("special", rule)
+        self.assertEqual(fake.apply_rule(rule, self.STREAMS, "dan"), [True] * 5)
+
+    def test_prediction_says_why(self):
+        from discrip.robot import Stream, Title
+        title = Title(0)
+        for i, (typ, lang, lname, cid, cshort, flags, layout) in enumerate(self.STREAMS):
+            s = Stream(i, {1: typ, 3: lang, 5: cid, 6: cshort})
+            if flags:
+                s.attrs[22] = str(flags)
+            title.streams.append(s)
+        decisions = predict_tracks(title, LanguagesConfig(keep_commentary=False))
+        self.assertEqual([d.keep for d in decisions], [True, True, True, False, True])
+        self.assertEqual(decisions[3].reason, "commentary (keep_commentary = false)")

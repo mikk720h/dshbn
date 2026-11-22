@@ -42,6 +42,14 @@ def resolve_drive(tool: Tool, source: str) -> Drive | None:
     return None
 
 
+def drive_from_info(info: DiscInfo, source: str) -> Drive | None:
+    """The drive `disc:N` from the DRV lines a disc scan prints anyway."""
+    m = re.fullmatch(r"disc:(\d+)", source)
+    if not m:
+        return None
+    return next((d for d in info.drives if d.index == int(m.group(1)) and d.present), None)
+
+
 def disc_root(source: str, drive: Drive | None) -> Path | None:
     """The folder holding BDMV / VIDEO_TS for the ContentHash, if we can find it."""
     if source.startswith("file:"):
@@ -101,11 +109,18 @@ def size_differences(sc: "DiscScan") -> list[str]:
 def scan(cfg: Config, tool: Tool, source: str, extra: list[str], db_client: TheDiscDB | None = None,
          on_progress=None) -> DiscScan:
     """makemkvcon info (min length 0, so title ids match the rip) + ContentHash + TheDiscDB."""
-    drive = resolve_drive(tool, source)
-    if drive is not None and not drive.has_disc:
-        raise makemkv.MakeMKVError(f"No disc in {drive.drive_name or source}")
-    log.info("Scanning %s%s ...", source, f" ({drive.disc_name})" if drive and drive.disc_name else "")
-    info = makemkv.disc_info(tool, source, 0, extra, on_progress)
+    log.info("Scanning %s ...", source)
+    try:
+        info = makemkv.disc_info(tool, source, 0, extra, on_progress)
+    except makemkv.MakeMKVError:
+        drive = resolve_drive(tool, source)      # only now: a separate drive listing costs a MakeMKV start
+        if drive is not None and not drive.has_disc:
+            raise makemkv.MakeMKVError(f"No disc in {drive.drive_name or source}") from None
+        raise
+    # the scan lists the drives too (DRV lines), so no separate `info disc:9999` run is needed
+    drive = drive_from_info(info, source)
+    if drive is None and source.startswith("disc:"):
+        drive = resolve_drive(tool, source)
     sc = DiscScan(source, info, drive)
     log.info("Disc '%s': %d titles (%s)", sc.label, len(info.titles), info.attrs.get(1, "disc"))
 

@@ -26,6 +26,11 @@ _LANG_NAMES = {"dan": "Danish", "eng": "English", "swe": "Swedish", "nor": "Norw
                "dut": "Dutch", "": "Untagged"}
 
 
+def lang_name(code: str) -> str:
+    """'jpn' -> 'Japanese' (the code itself when the name isn't known)."""
+    return _LANG_NAMES.get(norm_lang(code) if code != "und" else "", code)
+
+
 @dataclass
 class TrackGroup:
     """Two or more kept tracks of one kind and language. `numbers` are 1-based within the kind."""
@@ -327,6 +332,36 @@ def apply_line_counts(choice: TrackChoice | None, counts: dict[int, int] | None,
     return choice if (choice.audio is not None or choice.subtitles is not None) else None
 
 
+def drop_empty_subtitles(choice: TrackChoice | None, counts: dict[int, int] | None) -> TrackChoice | None:
+    """Drop subtitle tracks with (next to) nothing in them, as long as a fuller one is kept.
+    `counts`: {subtitle number: pictures/lines} for every subtitle track of the file. A DVD may
+    label its tracks wrong: One Piece's "English" track holds one picture, its "Japanese" one the
+    English subtitles."""
+    if not counts:
+        return choice
+    keep = list(choice.subtitles) if choice is not None and choice.subtitles is not None else sorted(counts)
+    empty = [n for n in keep if counts.get(n, TINY_SUBTITLE_LINES + 1) <= TINY_SUBTITLE_LINES]
+    if not empty or len(empty) == len(keep):
+        return choice
+    log.info("Subtitle(s) %s hold only %s picture(s) (empty or a logo): dropped; keeping %s",
+             ", ".join(map(str, empty)), "/".join(str(counts[n]) for n in empty),
+             ", ".join(f"{n} ({counts.get(n, '?')})" for n in keep if n not in empty))
+    choice = choice or TrackChoice()
+    choice.subtitles = [n for n in keep if n not in empty]
+    return choice
+
+
+def _only_tail_missing(actual: list[str], expected: list[str], choice: TrackChoice, kind: str) -> bool:
+    """True when the file has the scan's first tracks in the same order, only some at the end are
+    missing, and every chosen track (1-based numbers) is among those still there."""
+    if not actual or len(actual) >= len(expected) or expected[:len(actual)] != actual:
+        return False
+    chosen = list(choice.get(kind) or [])
+    if kind == "subtitle":
+        chosen += [n for group in choice.by_lines for n in group]
+    return all(1 <= n <= len(actual) for n in chosen)
+
+
 def check_against_file(choice: TrackChoice | None, tracks: list[Track] | None) -> TrackChoice | None:
     """Make sure the predicted numbering matches the ripped file; keep everything where it doesn't."""
     if choice is None or tracks is None:
@@ -335,7 +370,14 @@ def check_against_file(choice: TrackChoice | None, tracks: list[Track] | None) -
         if choice.get(kind) is None and not (kind == "subtitle" and choice.by_lines):
             continue
         actual = [t.lang for t in tracks if t.type == kind]
-        if actual != choice.expected.get(kind):
+        expected = choice.expected.get(kind) or []
+        if actual != expected and _only_tail_missing(actual, expected, choice, kind):
+            # a piece cut from a longer title can lose a track that has no data in it (One Piece:
+            # the commentary only runs during episode 1); the chosen tracks are all still there
+            log.info("The ripped file has %d of the scan's %d %s tracks (the last missing); the chosen "
+                     "tracks are all there", len(actual), len(expected), kind)
+            continue
+        if actual != expected:
             log.warning("The ripped file's %s tracks (%s) don't match the scan (%s): keeping all %s tracks "
                         "instead of choosing.", kind, ",".join(a or "und" for a in actual),
                         ",".join(a or "und" for a in choice.expected.get(kind, [])), kind)

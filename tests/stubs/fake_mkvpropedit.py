@@ -26,6 +26,7 @@ def main(argv):
     with open(side) as fh:
         info = json.load(fh)
     audio = [t for t in info["tracks"] if t["type"] == "audio"]
+    subs = [t for t in info["tracks"] if t["type"] == "subtitles"]
     target = None
     args = iter(argv[1:])
     for a in args:
@@ -33,6 +34,9 @@ def main(argv):
             sel = next(args)
             if sel == "info":
                 target = info
+                continue
+            if sel.startswith("track:s"):
+                target = subs[int(sel[len("track:s"):]) - 1]
                 continue
             if not sel.startswith("track:a"):
                 print(f"Error: unsupported selector {sel}")
@@ -42,6 +46,9 @@ def main(argv):
             key, value = next(args).split("=", 1)
             if target is info and key == "title":
                 info["title"] = value
+                continue
+            if key == "language" and target is not None and target is not info:
+                target["lang"] = value
                 continue
             if key != "name" or target is None:
                 print(f"Error: unsupported --set {key}")

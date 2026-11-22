@@ -15,7 +15,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from discrip import handbrake, identify, makemkv, playlist, proc, series, subcheck, tracks
-from discrip.config import Config
+from discrip.config import Config, describe_extra
 from discrip.jobqueue import DONE, FAILED, HELD, PENDING, EncodeQueue, Job, move_output
 from discrip.logsetup import log
 from discrip.progress import fmt_duration
@@ -23,7 +23,7 @@ from discrip.naming import clean_label, edition_label, long_path, movie_name, pl
 from discrip.thediscdb import TheDiscDB
 from discrip.titlepick import KnownDiscs, find_by_source, match_db_titles, remember
 from discrip.tools import Toolset
-from discrip.verify import verify_probe
+from discrip.verify import VerifyError, verify_probe
 
 
 class Cancelled(Exception):
@@ -52,8 +52,18 @@ class UI:
         """groups: tracks.TrackGroup list. Return {group index: track numbers to keep}."""
         return None
 
+    def ask_subtitle_language(self, lang: str, path: Path, candidates) -> int | None:
+        """Your `lang` subtitle track on a DVD is empty: which of `candidates` (playlist.SubTrack,
+        in `path`) holds the `lang` subtitles? The track id, playlist.NONE_OF_THEM, or None when
+        nobody can answer (then every candidate is kept as it is tagged)."""
+        return None
+
     def rip_progress(self, fraction: float, status: str) -> None:
         pass
+
+    def rip_eta(self, seconds: float | None) -> None:
+        """Time left for the title being ripped, the drive's pauses left out of its speed. Comes
+        right before the rip_progress call it belongs to."""
 
     def rip_started(self, label: str, index: int, total: int) -> None:
         pass
@@ -192,6 +202,12 @@ def _own_retries(cfg: Config) -> int:
         return 0
 
 
+def _rip_once(cfg: Config, tools: Toolset, sc, title, raw_dir: Path, extra: list[str], ui: UI) -> Path:
+    """One makemkvcon rip of a title, with the time left (drive pauses left out of the speed)."""
+    return makemkv.rip_title(tools.makemkvcon, sc.source, title, raw_dir, 0, extra, on_progress=ui.rip_progress,
+                             stats=sc.stats, on_eta=getattr(ui, "rip_eta", None))
+
+
 def _rip_with_retry(cfg: Config, tools: Toolset, sc, title, raw_dir: Path, extra: list[str], ui: UI) -> Path:
     """Rip a title, MakeMKV re-reading a bad spot only a few times ([makemkv] read_retries), so a
     scratch doesn't stall the rip for minutes. When that fails *with read errors*, try once more
@@ -200,8 +216,7 @@ def _rip_with_retry(cfg: Config, tools: Toolset, sc, title, raw_dir: Path, extra
     files_before = {p.name for p in Path(raw_dir).glob("*.mkv")} if Path(raw_dir).is_dir() else set()
     try:
         with _read_retries(cfg, cfg.makemkv.read_retries):
-            return makemkv.rip_title(tools.makemkvcon, sc.source, title, raw_dir, 0, extra,
-                                     on_progress=ui.rip_progress, stats=sc.stats)
+            return _rip_once(cfg, tools, sc, title, raw_dir, extra, ui)
     except makemkv.MakeMKVError:
         if sc.stats.get("read_errors", 0) == before or ui.cancelled():
             raise
@@ -212,8 +227,7 @@ def _rip_with_retry(cfg: Config, tools: Toolset, sc, title, raw_dir: Path, extra
         if p.name not in files_before:
             p.unlink(missing_ok=True)                  # the failed attempt's half file
     with _read_retries(cfg, retries):
-        return makemkv.rip_title(tools.makemkvcon, sc.source, title, raw_dir, 0, extra,
-                                 on_progress=ui.rip_progress, stats=sc.stats)
+        return _rip_once(cfg, tools, sc, title, raw_dir, extra, ui)
 
 
 def check_cancel(ui: UI) -> None:
@@ -241,6 +255,9 @@ def _rip_and_verify(cfg: Config, tools: Toolset, sc, title, raw_dir: Path, extra
     if choice and choice.by_lines:
         check_cancel(ui)
         choice = tracks.apply_line_counts(choice, *subtitle_evidence(cfg, tools, raw))
+    if sc.kind == "dvd":
+        check_cancel(ui)
+        choice = tracks.drop_empty_subtitles(choice, subcheck.vobsub_counts(tools.mkvmerge, raw))
     return raw, choice
 
 
@@ -269,33 +286,165 @@ def _rip_piece(cfg: Config, tools: Toolset, sc, part, todo, raw_dir: Path, extra
                  len(wanted), f" ({parent.source_file})" if parent.source_file else "")
         makemkv.log_track_plan(parent, cfg)
         check_cancel(ui)
-        whole = _rip_with_retry(cfg, tools, sc, parent, raw_dir, extra, ui)
+        # DVD: every subtitle track is ripped, whatever its language, so one tagged with the wrong
+        # language (One Piece: the English subtitles are on the track tagged Japanese) can be found
+        # by its contents; the ones you don't want are dropped when the title is cut
+        all_subs = contextlib.nullcontext((extra, False))
+        if sc.kind == "dvd" and tools.mkvmerge is not None:
+            all_subs = makemkv.every_subtitle(cfg, tools.makemkvcon, extra)
+        with all_subs as (rip_args, every_sub):
+            whole = _rip_with_retry(cfg, tools, sc, parent, raw_dir, rip_args, ui)
         check_cancel(ui)
         probe = verify_probe(whole, cfg.languages, tools.mkvmerge, tools.ffprobe, f"rip of title {parent.id}",
-                             parent.duration, rip_tolerance(sc.kind, parent.duration))
+                             parent.duration, rip_tolerance(sc.kind, parent.duration), any_subtitles=every_sub)
         if choice and choice.by_lines:      # count once on the whole title; every piece has the same tracks
             check_cancel(ui)
             cut[("lines", part.parent_id)] = subtitle_evidence(cfg, tools, whole)
+        if sc.kind == "dvd":                # empty DVD subtitle tracks: counted once, on the whole title
+            check_cancel(ui)
+            cut[("pictures", part.parent_id)] = subcheck.vobsub_counts(tools.mkvmerge, whole)
         if part.by_chapters:          # DVD: find the real cut points in the rip's chapters
             pieces = (parts or {}).get(part.parent_id) or wanted
             total = probe.duration if probe and probe.duration else parent.duration
             playlist.place_on_chapters(pieces, tools.mkvmerge, whole, total,
                                        cfg.series.min_episode_seconds, cfg.series.max_episode_seconds)
+        subs = _dvd_subtitle_fixes(cfg, tools, sc, whole, probe.duration if probe else parent.duration, choice,
+                                   every_sub, ui)
+        check_cancel(ui)
+        if subs is not None:          # the pieces' subtitles are renumbered: the counts above don't fit them
+            cut[("pictures", part.parent_id)] = None
         try:
-            cut[part.parent_id] = playlist.split_title(tools.mkvmerge, whole, wanted)
+            ui.rip_eta(None)          # the rip's time left doesn't hold for the cut
+            cut[part.parent_id] = playlist.split_title(tools.mkvmerge, whole, wanted, subs,
+                                                       on_progress=ui.rip_progress)
         except playlist.SplitError:
             check_cancel(ui)          # Cancel stops mkvmerge too: say "cancelled", not "cut failed"
             raise
         check_cancel(ui)
-        whole.unlink(missing_ok=True)       # every wanted piece is its own file now
+        # the whole rip is deleted once every piece has passed its check (below): when one fails,
+        # it is still there to cut again, without ripping the disc again
+        cut[("whole", part.parent_id)] = (whole, set(cut[part.parent_id]))
     check_cancel(ui)
     piece = cut[part.parent_id][part.id]
-    p = verify_probe(piece, cfg.languages, tools.mkvmerge, tools.ffprobe,
-                     f"piece {part.index + 1} of title {part.parent_id}", part.duration)
+    try:
+        p = verify_probe(piece, cfg.languages, tools.mkvmerge, tools.ffprobe,
+                         f"piece {part.index + 1} of title {part.parent_id}", part.duration)
+    except VerifyError:
+        whole, _ = cut.get(("whole", part.parent_id), (None, None))
+        if whole is not None and whole.exists():
+            log.warning("The whole rip is kept at %s, so it can be cut again without ripping the disc", whole)
+        raise
+    whole, waiting = cut.get(("whole", part.parent_id), (None, set()))
+    waiting.discard(part.id)
+    if whole is not None and not waiting:
+        whole.unlink(missing_ok=True)       # every wanted piece is its own, checked file now
     choice = tracks.check_against_file(choice, p.tracks if p else None)
     if choice and choice.by_lines:
         choice = tracks.apply_line_counts(choice, *cut.get(("lines", part.parent_id), (None, None)))
+    choice = tracks.drop_empty_subtitles(choice, cut.get(("pictures", part.parent_id)))
     return piece, choice
+
+
+def _dvd_subtitle_fixes(cfg: Config, tools: Toolset, sc, whole: Path, seconds: float | None,
+                        choice: tracks.TrackChoice | None, every_sub: bool = False, ui: UI | None = None):
+    """For a DVD title about to be cut: drop empty subtitle tracks and re-tag a mislabelled one
+    (see playlist.subtitle_fixes). every_sub: the rip has every subtitle track of the disc, so
+    the ones not in your languages (or this disc's extras) are dropped too. Returns what
+    split_title needs, or None when nothing changes."""
+    if sc.kind != "dvd" or tools.mkvmerge is None:
+        return None
+    try:
+        subs = playlist.subtitle_lines(tools.mkvmerge, whole)
+        if not subs and every_sub:      # not counted: still keep only the wanted languages
+            subs = playlist.subtitle_tracks(tools.mkvmerge, whole)
+    except (OSError, ValueError) as exc:
+        log.info("Could not count the subtitle lines of %s: %s", whole.name, exc)
+        if not every_sub:
+            return None
+        log.warning("Keeping every subtitle track of %s: the ones in other languages couldn't be sorted out",
+                    whole.name)
+        return None
+    langs = cfg.languages
+    subs, read_as, confirmed = _read_subtitle_languages(cfg, tools, whole, subs, seconds)
+
+    def choose(lang: str, candidates) -> int | None:
+        names = ", ".join(f"track {s.id} (tagged {s.lang}, {s.lines} lines)" for s in candidates)
+        log.info("The %s subtitles of %s are empty, and the line counts can't tell which track holds them: %s",
+                 tracks.lang_name(lang), whole.name, names)
+        answer = ui.ask_subtitle_language(lang, whole, candidates) if ui is not None else None
+        if answer is None:
+            log.warning("Nobody picked the %s subtitle track: the tracks are kept as they are tagged (%s)",
+                        tracks.lang_name(lang), names)
+        elif answer == playlist.NONE_OF_THEM:
+            log.info("None of them holds the %s subtitles, you said: their tags are left as they are",
+                     tracks.lang_name(lang))
+        return answer
+
+    keep, relabel = playlist.subtitle_fixes(subs, langs.own_subtitles(), (seconds or 0) / 3600,
+                                            wanted=langs.subtitles if every_sub else None,
+                                            keep_untagged=langs.keep_untagged, choose=choose,
+                                            confirmed=confirmed)
+    relabel = {**read_as, **relabel}
+    if len(keep) == len(subs) and not relabel:
+        return None
+    floor = max(5, playlist.EMPTY_SUBS_PER_HOUR * (seconds or 0) / 3600)
+    for s in subs:
+        if s.id not in keep and 0 <= s.lines < floor:
+            log.warning("Subtitle track %d (tagged %s) has only %d line(s): it is left out", s.id, s.lang, s.lines)
+        elif s.id not in keep:
+            log.info("Subtitle track %d (%s) is not one of your languages: it is left out", s.id, s.lang)
+        elif s.id in relabel and s.id not in read_as:
+            log.warning("Subtitle track %d is tagged %s but the %s track is empty: it holds the %s subtitles "
+                        "(%d lines), so it is kept as %s", s.id, s.lang, relabel[s.id], relabel[s.id], s.lines,
+                        relabel[s.id])
+    if choice is not None:              # the subtitle numbering changes: keep every remaining subtitle
+        choice.subtitles = None
+        choice.by_lines = []
+        langs = {s.id: relabel.get(s.id, s.lang) for s in subs if s.id in keep}
+        choice.expected["subtitle"] = [langs[i] for i in keep]
+    return keep, relabel
+
+
+def _read_subtitle_languages(cfg: Config, tools: Toolset, whole: Path, subs: list, seconds: float | None):
+    """Read a sample of each subtitle track with lines as text (sublang) and believe the text over
+    the tag. Returns (the tracks with their real languages, {track id: language read, where it
+    differs from the tag}, ids whose language the text confirmed)."""
+    from dataclasses import replace as _replace
+    from discrip import sublang
+    from discrip.verify import norm_lang
+    if not cfg.languages.check_subtitle_text or getattr(tools, "subtitleedit", None) is None or not subs:
+        return subs, {}, set()
+    floor = max(5, playlist.EMPTY_SUBS_PER_HOUR * (seconds or 0) / 3600)
+    worth = {s.id for s in subs if s.lines >= floor or s.lines < 0}      # empty ones: nothing to read
+    try:
+        guesses = sublang.check_tracks(tools.mkvmerge, tools.subtitleedit, whole, [(s.id, s.codec) for s in subs],
+                                       seconds, only=worth)
+    except (OSError, ValueError) as exc:
+        log.info("Could not read the subtitles of %s as text: %s", whole.name, exc)
+        return subs, {}, set()
+    read_as, confirmed, out = {}, set(), []
+    for s in subs:
+        g = guesses.get(s.id)
+        tag = norm_lang(s.lang) if s.lang not in ("", "und") else ""
+        if g is None or g.lang is None:
+            out.append(s)
+        elif g.lang == sublang.NOT_LATIN:
+            if tag in sublang.WORDS:
+                log.warning("Subtitle track %d is tagged %s, but its text is not in Latin letters: the tag is "
+                            "left as it is; check it", s.id, tracks.lang_name(tag))
+            else:
+                confirmed.add(s.id)
+            out.append(s)
+        elif g.lang != tag:
+            log.warning("Subtitle track %d is tagged %s, but it reads as %s: it is kept as %s", s.id,
+                        tracks.lang_name(tag or "und"), tracks.lang_name(g.lang), tracks.lang_name(g.lang))
+            read_as[s.id] = g.lang
+            confirmed.add(s.id)
+            out.append(_replace(s, lang=g.lang))
+        else:
+            confirmed.add(s.id)
+            out.append(s)
+    return out, read_as, confirmed
 
 
 def _track_fields(choice: tracks.TrackChoice | None) -> dict:
@@ -307,8 +456,8 @@ def _track_fields(choice: tracks.TrackChoice | None) -> dict:
 
 def rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipOptions, ui: UI,
              db_client: TheDiscDB | None = None) -> RipResult:
-    from discrip import power
-    with power.keep_awake(cfg.behavior.keep_awake):
+    from discrip import power, ripmark
+    with power.keep_awake(cfg.behavior.keep_awake), ripmark.ripping(cfg.state_dir, opts.source or cfg.makemkv.drive):
         return _rip_disc(cfg, tools, queue, opts, ui, db_client)
 
 
@@ -318,10 +467,10 @@ def _rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipO
     source = opts.source or cfg.makemkv.drive
     if opts.extra_languages:
         cfg = replace(cfg, languages=cfg.languages.with_extra(opts.extra_languages))
-        log.info("This disc also keeps: %s (one time)", ", ".join(opts.extra_languages))
+        log.info("This disc also keeps: %s (one time)", describe_extra(opts.extra_languages))
         if cfg.makemkv.selection_rule:
             log.warning("[makemkv] selection_rule is set by hand, so MakeMKV won't pick up %s; only the encode "
-                        "will. Clear selection_rule to rip them too.", ", ".join(opts.extra_languages))
+                        "will. Clear selection_rule to rip them too.", describe_extra(opts.extra_languages))
     retry_with = None
     with _rip_slot(queue, cfg), makemkv.language_rule(cfg, tools.makemkvcon) as extra:
         sc = identify.scan(cfg, tools.makemkvcon, source, extra, db_client, on_progress=ui.rip_progress)
@@ -415,16 +564,31 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
 
 # --------------------------------------------------------------------------- a subtitle picked by hand
 
+def retag_subtitles_for_disc(mkvmerge, queue: EncodeQueue, job: Job, languages: dict[int, str]) -> int:
+    """A subtitle tagged with the wrong language, corrected in the check window: the tag is fixed in
+    every waiting rip from the same disc (same tracks) before it is encoded. Returns how many."""
+    changed = 0
+    for j in _same_disc_waiting(queue, job):
+        if Path(j.src).is_file():
+            subcheck.set_subtitle_languages(mkvmerge, Path(j.src), languages)
+            changed += 1
+    return changed
+
+
+def _same_disc_waiting(queue: EncodeQueue, job: Job) -> list[Job]:
+    return [j for j in list(queue.jobs)
+            if (j is job or j.id == job.id or (job.disc_key and j.disc_key == job.disc_key and j.layout == job.layout))
+            and j.status in (PENDING, HELD)]
+
+
 def use_subtitles_for_disc(cfg: Config, queue: EncodeQueue, job: Job, picks: list[int]) -> int:
     """Subtitle tracks picked in the check window for a waiting encode: used for every waiting
     encode from the same disc (same tracks), and remembered for the show's later discs.
     Returns how many encodes were changed."""
     changed = 0
-    for j in list(queue.jobs):
-        same_disc = j is job or (job.disc_key and j.disc_key == job.disc_key and j.layout == job.layout)
-        if same_disc and j.status in (PENDING, HELD):
-            queue.update(j, subtitle_tracks=list(picks))
-            changed += 1
+    for j in _same_disc_waiting(queue, job):
+        queue.update(j, subtitle_tracks=list(picks))
+        changed += 1
     if job.kind != "movie" and job.layout and cfg.series.remember_tracks:
         store = series.SessionStore(cfg.state_dir)
         session = store.active()

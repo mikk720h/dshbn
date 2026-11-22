@@ -95,8 +95,10 @@ def parse_ffprobe(data: dict) -> list[Track]:
     return out
 
 
-def check_tracks(tracks: list[Track], langs: LanguagesConfig, stage: str) -> tuple[list[str], list[str]]:
-    """Return (errors, warnings). Errors: no video / no wanted audio. Warnings: unexpected extras."""
+def check_tracks(tracks: list[Track], langs: LanguagesConfig, stage: str,
+                 any_subtitles: bool = False) -> tuple[list[str], list[str]]:
+    """Return (errors, warnings). Errors: no video / no wanted audio. Warnings: unexpected extras.
+    any_subtitles: every subtitle track was ripped on purpose (they are sorted out later)."""
     errors, warnings = [], []
     audio = [t for t in tracks if t.type == "audio"]
     subs = [t for t in tracks if t.type == "subtitle"]
@@ -108,7 +110,8 @@ def check_tracks(tracks: list[Track], langs: LanguagesConfig, stage: str) -> tup
         msg = f"{stage}: no {'/'.join(langs.audio)} audio track" + (f" (found: {found})" if audio else " (no audio at all)")
         # Untagged audio might be the right language; that's a warning, no audio at all is an error.
         (warnings if audio and langs.keep_untagged and any(not t.lang for t in audio) else errors).append(msg)
-    for kind, lst, wanted in (("audio", audio, langs.audio), ("subtitle", subs, langs.subtitles)):
+    for kind, lst, wanted in (("audio", audio, langs.audio), ("subtitle", [] if any_subtitles else subs,
+                                                              langs.subtitles)):
         extra = sorted({t.lang for t in lst if t.lang and t.lang not in wanted})
         if extra:
             warnings.append(f"{stage}: unexpected {kind} languages kept: {', '.join(extra)}")
@@ -135,7 +138,8 @@ def verify_file(path: Path, langs: LanguagesConfig, mkvmerge: Tool | None, ffpro
 
 
 def verify_probe(path: Path, langs: LanguagesConfig, mkvmerge: Tool | None, ffprobe: Tool | None,
-                 stage: str, expected_duration: int | None = None, tolerance: float = 5.0) -> Probe | None:
+                 stage: str, expected_duration: int | None = None, tolerance: float = 5.0,
+                 any_subtitles: bool = False) -> Probe | None:
     """Like verify_file, but returns the Probe (with .warnings set); None if it couldn't be probed."""
     p = probe(path, mkvmerge, ffprobe)
     if p is None:
@@ -143,7 +147,7 @@ def verify_probe(path: Path, langs: LanguagesConfig, mkvmerge: Tool | None, ffpr
         return None
     dur = f", {p.duration / 60:.1f} min" if p.duration else ""
     log.info("%s: %s%s", stage, summarize(p.tracks), dur)
-    errors, warnings = check_tracks(p.tracks, langs, stage)
+    errors, warnings = check_tracks(p.tracks, langs, stage, any_subtitles)
     if expected_duration and p.duration and abs(p.duration - expected_duration) > tolerance:
         errors.append(f"{stage}: length is {p.duration:.0f} s but the title is {expected_duration} s")
     for w in warnings:

@@ -11,6 +11,8 @@ makemkvcon  = ""                   # blank = auto-detect
 handbrake   = ""                   # blank = auto-detect (HandBrakeCLI, also the Flatpak)
 mkvmerge    = ""                   # optional, used to verify tracks after ripping
 ffprobe     = ""                   # optional, fallback verifier
+subtitleedit = ""                  # optional (Subtitle Edit): reads subtitle pictures as text to check
+                                   # their language, e.g. a DVD track tagged Japanese that is English
 
 [makemkv]
 min_length_seconds = 3600          # skip extras/trailers
@@ -37,6 +39,8 @@ read_retries = 10
 audio         = ["dan", "eng"]     # ISO 639-2 codes
 subtitles     = ["dan", "eng"]
 keep_untagged = true               # keep tracks with no language tag
+keep_commentary = true             # rip commentary audio tracks (false = leave them out; safer for
+                                   # DVD play-all titles whose commentary covers only one episode)
 preferred     = "dan"
 # When a disc has two or more tracks in the same language (e.g. English + English commentary,
 # or two English subtitle tracks): "all" keeps them all, "first" keeps only the first one,
@@ -55,6 +59,10 @@ duplicate_subtitles = "all"
 # off). false = drop them when that language has a full subtitle track; a language that only has
 # a forced track keeps it.
 keep_forced_subtitles = true
+# DVDs: read a few minutes of every subtitle track as text (needs Subtitle Edit, see [paths]) and
+# re-tag a track whose text is in another language than its tag (One Piece: tagged Japanese, but
+# English). false = trust the tags.
+check_subtitle_text = true
 
 [handbrake]
 # Blank = the presets you made in the HandBrake window (HandBrake's own presets.json is found

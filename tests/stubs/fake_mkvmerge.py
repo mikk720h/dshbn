@@ -37,12 +37,33 @@ def identify(path):
     return 0
 
 
-def split(out, spec, src):
+def split(out, spec, src, opts=()):
+    """opts: --subtitle-tracks 2,4 / --no-subtitles / --language 4:eng, applied to every piece."""
     if os.environ.get("FAKE_MKVMERGE_FAIL"):
         print("Error: fake split failure")
         return 2
     with open(src + ".tracks.json") as fh:
         info = json.load(fh)
+    opts, keep, langs, drop = list(opts), None, {}, set()
+    while opts:
+        o = opts.pop(0)
+        if o == "--no-subtitles":
+            keep = set()
+        elif o == "--subtitle-tracks":
+            keep = {int(x) for x in opts.pop(0).split(",")}
+        elif o == "--language":
+            tid, lang = opts.pop(0).split(":")
+            langs[int(tid)] = lang
+        elif o in ("-D", "-A"):
+            drop.add({"-D": "video", "-A": "audio"}[o])
+    tracks = []
+    for i, t in enumerate(info["tracks"]):
+        if t["type"] == "subtitles" and keep is not None and i not in keep:
+            continue
+        if t["type"] in drop:
+            continue
+        tracks.append({**t, "lang": langs.get(i, t["lang"])})
+    info = {**info, "tracks": tracks}
     if not spec.startswith("parts:"):
         print(f"Error: unsupported split mode {spec}")
         return 2
@@ -82,8 +103,9 @@ def main(argv):
         return remux(argv[1], argv[2], argv[3], argv[4])
     if len(argv) == 4 and argv[0] == "-o" and argv[2] == "--no-subtitles":
         return remux(argv[1], argv[2], "", argv[3])
-    if len(argv) == 5 and argv[0] == "-o" and argv[2] == "--split":
-        return split(argv[1], argv[3], argv[4])
+    if len(argv) >= 5 and argv[0] == "-o" and "--split" in argv:
+        at = argv.index("--split")
+        return split(argv[1], argv[at + 1], argv[-1], argv[2:at] + argv[at + 2:-1])
     print("usage: fake_mkvmerge -J file | -o out --split parts:... src")
     return 2
 

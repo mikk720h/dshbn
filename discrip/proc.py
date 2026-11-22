@@ -86,12 +86,15 @@ def _reader(stream, split_cr: bool, out: queue.Queue) -> None:
 
 
 def stream(cmd: list[str], on_line: Callable[[str], None], *, split_cr: bool = False,
-           merge_stderr: bool = True, check: bool = True, keep_tail: int = 40) -> int:
+           merge_stderr: bool = True, check: bool = True, keep_tail: int = 40,
+           on_start: Callable[[subprocess.Popen], None] | None = None) -> int:
     """Run cmd, calling on_line for every output line. Kills the child if we're interrupted.
 
     Ends when the program ends, even when a helper it started keeps running and holds the output
     open (MakeMKV's Java helper for BD+ / BD-J discs does): that helper is then stopped."""
     p = _popen(cmd, merge_stderr)
+    if on_start:
+        on_start(p)
     tail: list[str] = []
     lines: queue.Queue = queue.Queue()
     threading.Thread(target=_reader, args=(p.stdout, split_cr, lines), name="child-output", daemon=True).start()
@@ -174,6 +177,51 @@ def _descendants(pid: int) -> list[tuple[int, str]]:
             return out
         out += found
         parents |= {c for c, _ in found}
+
+
+def _io_operations(pid: int) -> int | None:
+    """Read + other (device command) operations a process has done so far; None if unknown."""
+    if IS_WINDOWS:
+        import ctypes
+        from ctypes import wintypes
+
+        class IoCounters(ctypes.Structure):
+            _fields_ = [(name, ctypes.c_ulonglong) for name in (
+                "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+                "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        k32.GetProcessIoCounters.argtypes = (wintypes.HANDLE, ctypes.POINTER(IoCounters))
+        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        handle = k32.OpenProcess(0x1000, False, pid)              # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return None
+        try:
+            io = IoCounters()
+            if not k32.GetProcessIoCounters(handle, ctypes.byref(io)):
+                return None
+            return int(io.ReadOperationCount + io.OtherOperationCount)
+        finally:
+            k32.CloseHandle(handle)
+    try:
+        with open(f"/proc/{pid}/io", encoding="ascii") as fh:
+            fields = dict(line.split(":", 1) for line in fh if ":" in line)
+        return int(fields["syscr"])
+    except (OSError, KeyError, ValueError):
+        return None
+
+
+def read_count(pid: int) -> int | None:
+    """How many reads a program and the helpers it started have made so far (Windows: also
+    device commands, which is how a disc drive is asked for data). Rising while a rip shows no
+    progress = the drive is still being asked, i.e. re-reading a hard spot, not hung. None when
+    the system won't tell."""
+    first = _io_operations(pid)
+    if first is None:
+        return None
+    return first + sum(n for child, _ in _descendants(pid) if (n := _io_operations(child)) is not None)
 
 
 def _kill_pid(pid: int) -> None:

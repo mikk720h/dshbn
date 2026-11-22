@@ -205,6 +205,140 @@ def read_chapters(mkvmerge: Tool, src: Path) -> list[float]:
         return parse_simple_chapters(out.read_text(encoding="utf-8", errors="replace"))
 
 
+# --------------------------------------------------------------------------- empty / mislabelled subtitles (DVD)
+
+EMPTY_SUBS_PER_HOUR = 20       # fewer lines than this per hour of video (at least 5): an empty subtitle track
+
+
+@dataclass
+class SubTrack:
+    id: int            # mkvmerge track id
+    lang: str          # ISO 639-2 as tagged on the disc
+    lines: int         # subtitle packets (one per line shown; for VobSub one per picture)
+    codec: str = ""    # mkvmerge's codec name, e.g. "VobSub"
+    number: int = 0    # 1-based among the file's subtitle tracks (what VLC and HandBrake count)
+    sample: float | None = None    # seconds into the file where this track shows a line (to look at it)
+
+
+NONE_OF_THEM = -1      # answer to "which track holds the English subtitles?": none of these
+
+
+_COUNTED: dict[tuple, list[SubTrack] | None] = {}
+
+
+def count_subtitles(mkvmerge: Tool, src: Path) -> list[SubTrack] | None:
+    """Every subtitle track of src with its number of lines; None when they can't be counted.
+    Reads the whole file once; asking again about the same, unchanged file costs nothing (a DVD
+    title is counted for empty tracks and for mislabelled ones: one pass serves both)."""
+    import json
+    try:
+        st = Path(src).stat()
+        key = (str(Path(src).resolve()), st.st_size, st.st_mtime_ns)
+    except OSError:
+        key = None
+    if key is not None and key in _COUNTED:
+        return _COUNTED[key]
+    r = proc.capture(mkvmerge.cmd("-J", src))
+    info = json.loads(r.stdout or "{}")
+    subs = [(t["id"], (t.get("properties") or {}).get("language") or "und", t.get("codec") or "")
+            for t in info.get("tracks") or [] if t.get("type") == "subtitles"]
+    result: list[SubTrack] | None = []
+    if subs:
+        with tempfile.TemporaryDirectory(prefix="discrip-") as tmp:
+            outs = {tid: Path(tmp) / f"t{tid}.txt" for tid, _, _ in subs}
+            r = proc.capture(mkvextract_tool(mkvmerge).cmd(src, "timestamps_v2",
+                                                           *[f"{tid}:{p}" for tid, p in outs.items()]))
+            if r.returncode >= 2 or not all(p.exists() for p in outs.values()):
+                result = None
+            else:
+                result = []
+                for n, (tid, lang, codec) in enumerate(subs, 1):
+                    text = outs[tid].read_text(encoding="utf-8", errors="replace")
+                    stamps = [x for x in text.splitlines() if x.strip() and not x.startswith("#")]
+                    sample = None
+                    if stamps:
+                        try:
+                            sample = float(stamps[len(stamps) // 10]) / 1000     # a tenth in: past the opening
+                        except ValueError:
+                            pass
+                    result.append(SubTrack(tid, lang, len(stamps), codec, n, sample))
+    if key is not None:
+        if len(_COUNTED) > 16:
+            _COUNTED.clear()
+        _COUNTED[key] = result
+    return result
+
+
+def subtitle_tracks(mkvmerge: Tool, src: Path) -> list[SubTrack]:
+    """Every subtitle track of src, not counted (lines = -1)."""
+    import json
+    info = json.loads(proc.capture(mkvmerge.cmd("-J", src)).stdout or "{}")
+    subs = [t for t in info.get("tracks") or [] if t.get("type") == "subtitles"]
+    return [SubTrack(t["id"], (t.get("properties") or {}).get("language") or "und", -1, t.get("codec") or "", n)
+            for n, t in enumerate(subs, 1)]
+
+
+def subtitle_lines(mkvmerge: Tool, src: Path) -> list[SubTrack]:
+    """Every subtitle track of src with its number of lines ([] when they can't be counted:
+    never treat that as "empty")."""
+    return count_subtitles(mkvmerge, src) or []
+
+
+def subtitle_fixes(subs: list[SubTrack], own: list[str], hours: float, wanted: list[str] | None = None,
+                   keep_untagged: bool = True, choose=None,
+                   confirmed: set[int] = frozenset()) -> tuple[list[int], dict[int, str]]:
+    """(subtitle track ids to keep, {track id: new language}) for a DVD whose subtitle tracks are
+    empty or tagged with the wrong language. `own`: the languages from Settings, in order.
+
+    One Piece S1: the track tagged English holds 2 lines, the one tagged Japanese holds the real
+    English subtitles (290 lines an episode). Empty tracks are dropped. When every track of one of
+    your languages is empty and exactly one track with lines is left that is not one of your
+    languages, that is the subtitle the disc meant: it is kept, tagged with your language (a full
+    Danish track is never re-tagged English). Nothing changes when no track is empty.
+
+    wanted: when every subtitle track of the disc was ripped (to find a mislabelled one), the
+    languages to keep: yours plus this disc's one-time extras. The other tracks are dropped.
+    A track that couldn't be counted (lines < 0) is never taken for empty. A track in one of the
+    extras is what you asked for, so it is never taken for a mislabelled one by itself.
+
+    When the line counts can't tell (two foreign tracks with lines, or the only one is in an
+    extra language: is the "Japanese" track Japanese, or the English?), choose(lang, candidates)
+    is asked: it returns the track id that holds `lang`, NONE_OF_THEM, or None when nobody can
+    answer; then the candidates are kept as they are tagged, so nothing is thrown away.
+    confirmed: tracks whose language was read from their text (sublang): never a candidate."""
+    from discrip.verify import norm_lang
+    asked = {norm_lang(c) for c in (wanted or []) if c not in own}
+    floor = max(5, EMPTY_SUBS_PER_HOUR * hours)
+    full = [s for s in subs if s.lines >= floor or s.lines < 0]
+    relabel: dict[int, str] = {}
+    unsure: set[int] = set()                 # unanswered: kept as tagged
+    if len(full) == len(subs) or not full:
+        kept = list(subs)                    # nothing empty, or everything "empty" (a disc without dialogue?)
+    else:
+        kept = full
+        for lang in own:
+            mine = [s for s in subs if s.lang == lang]
+            if not mine or any(s in full for s in mine):
+                continue                     # not on the disc, or it has a real track
+            candidates = [s for s in full if s.id not in relabel and s.lang not in own and s.id not in confirmed]
+            spare = [s for s in candidates if norm_lang(s.lang) not in asked]
+            if len(spare) == 1:
+                relabel[spare[0].id] = lang
+                continue
+            if not candidates:
+                continue
+            answer = choose(lang, candidates) if choose else None
+            if answer is None:
+                unsure.update(s.id for s in candidates)
+            elif answer != NONE_OF_THEM and any(s.id == answer for s in candidates):
+                relabel[answer] = lang
+    if wanted is not None:
+        want = {norm_lang(c) for c in wanted}
+        kept = [s for s in kept if s.id in relabel or s.id in unsure or norm_lang(s.lang) in want
+                or (keep_untagged and norm_lang(s.lang) in ("", "und"))]
+    return [s.id for s in kept], relabel
+
+
 def chapter_cuts(chapters: list[float], total: float, count: int, min_episode: int, max_episode: int)         -> list[float] | None:
     """The chapter marks to cut at for `count` episodes, or None when they don't line up."""
     each = total / count
@@ -251,13 +385,27 @@ def _ts(seconds: float) -> str:
     return f"{ms // 3600000:02d}:{ms % 3600000 // 60000:02d}:{ms % 60000 // 1000:02d}.{ms % 1000:03d}"
 
 
-def split_command(mkvmerge: Tool, src: Path, parts: list[TitlePart], out: Path) -> list[str]:
+def split_command(mkvmerge: Tool, src: Path, parts: list[TitlePart], out: Path,
+                  subtitles: tuple[list[int], dict[int, str]] | None = None) -> list[str]:
+    """subtitles: (track ids to keep, {track id: language}) from subtitle_fixes, or None."""
     ranges = ",".join(f"{_ts(p.start)}-{_ts(p.end) if p.end is not None else ''}" for p in parts)
-    return mkvmerge.cmd("-o", out, "--split", f"parts:{ranges}", src)
+    opts: list[str] = []
+    if subtitles is not None:
+        keep, relabel = subtitles
+        opts += ["--subtitle-tracks", ",".join(map(str, keep))] if keep else ["--no-subtitles"]
+        for tid, lang in relabel.items():
+            opts += ["--language", f"{tid}:{lang}"]
+    return mkvmerge.cmd("-o", out, "--split", f"parts:{ranges}", *opts, src)
 
 
-def split_title(mkvmerge: Tool | None, src: Path, parts: list[TitlePart]) -> dict[int, Path]:
-    """Cut src into one file per piece (in the same folder). Returns {piece id: file}."""
+_PROGRESS = re.compile(r"Progress:\s*(\d+)%")
+
+
+def split_title(mkvmerge: Tool | None, src: Path, parts: list[TitlePart],
+                subtitles: tuple[list[int], dict[int, str]] | None = None,
+                on_progress=None) -> dict[int, Path]:
+    """Cut src into one file per piece (in the same folder). Returns {piece id: file}.
+    on_progress(fraction, status): mkvmerge's progress, for the rip bar."""
     if mkvmerge is None:
         raise SplitError("cutting a title into episodes needs mkvmerge (MKVToolNix); install it or untick the "
                          "pieces")
@@ -265,9 +413,19 @@ def split_title(mkvmerge: Tool | None, src: Path, parts: list[TitlePart]) -> dic
     out = src.with_name(f"{src.stem}-part.mkv")
     for old in src.parent.glob(f"{out.stem}-*.mkv"):
         old.unlink()
-    log.info("Cutting %s into %d episode file(s)", src.name, len(parts))
+    status = f"Cutting {src.name} into {len(parts)} episode file(s)"
+    log.info("%s", status)
     lines: list[str] = []
-    rc = proc.stream(split_command(mkvmerge, src, parts, out), lines.append, split_cr=True, check=False)
+
+    def on_line(line: str) -> None:
+        lines.append(line)
+        m = _PROGRESS.search(line)
+        if m and on_progress:
+            on_progress(min(int(m.group(1)), 100) / 100, status)
+
+    if on_progress:
+        on_progress(0.0, status)
+    rc = proc.stream(split_command(mkvmerge, src, parts, out, subtitles), on_line, split_cr=True, check=False)
     if rc != 0 and rc != 1:                     # mkvmerge: 1 = warnings, 2 = error; stopped = other
         for f in src.parent.glob(f"{out.stem}-*.mkv"):
             f.unlink(missing_ok=True)           # half-written pieces; the full rip stays

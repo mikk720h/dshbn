@@ -32,9 +32,11 @@ def watch_loop(cfg: Config, tools: Toolset, queue: EncodeQueue, source: str, sto
     """Rip discs until `stop` is set. Returns the number of discs handled."""
     ui = ui or pipeline.UI()
     interval = cfg.behavior.poll_interval_seconds
+    from discrip import ripmark
+    busy = lambda: bool(ripmark.others(cfg.state_dir))   # noqa: E731 - a rip in another DiscRip process
     handled = 0
     while not stop.is_set() and (max_discs is None or handled < max_discs):
-        drive = discplatform.wait_for_disc(tools.makemkvcon, source, interval, stop)
+        drive = discplatform.wait_for_disc(tools.makemkvcon, source, interval, stop, busy)
         if drive is None:
             break
         log.info("Disc found: %s", drive.disc_name or "(no label)")
@@ -58,7 +60,7 @@ def watch_loop(cfg: Config, tools: Toolset, queue: EncodeQueue, source: str, sto
         if result is not None or error is not None:
             from discrip import sounds
             sounds.disc_done(cfg, ok=error is None)
-        discplatform.wait_for_removal(tools.makemkvcon, source, drive, interval, stop)
+        discplatform.wait_for_removal(tools.makemkvcon, source, drive, interval, stop, busy)
         pending = queue.counts().get("pending", 0)
         if pending:
             log.info("%d encode(s) waiting. Insert the next disc.", pending)

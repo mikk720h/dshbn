@@ -100,12 +100,20 @@ poll_interval_seconds = 2
     def test_extra_language_button_is_one_time(self):
         from discrip.gui.dialogs import ExtraLanguageDialog
         dlg = ExtraLanguageDialog(["dan", "eng"], [])
-        self.assertNotIn("dan", dlg.boxes)
-        dlg.boxes["ger"].setChecked(True)
+        self.assertNotIn("dan", dlg.audio_boxes)
+        dlg.audio_boxes["ger"].setChecked(True)
+        dlg.sub_boxes["ger"].setChecked(True)
         dlg.other.setText("hun, nope")
         self.assertIsNone(dlg.values())                          # 'nope' isn't a code
         dlg.other.setText("hun")
         self.assertEqual(dlg.values(), ["ger", "hun"])
+        dlg.clear()
+        dlg.audio_boxes["jpn"].setChecked(True)                  # Japanese audio, no Japanese subtitles
+        dlg.sub_boxes["swe"].setChecked(True)
+        self.assertEqual(dlg.values(), ["swe/s", "jpn/a"])
+        again = ExtraLanguageDialog(["dan", "eng"], ["jpn/a", "ger"])   # reopened: the ticks come back
+        self.assertTrue(again.audio_boxes["jpn"].isChecked() and not again.sub_boxes["jpn"].isChecked())
+        self.assertTrue(again.audio_boxes["ger"].isChecked() and again.sub_boxes["ger"].isChecked())
         with mock.patch("discrip.gui.mainwindow.ExtraLanguageDialog") as D:
             D.return_value.exec.return_value = QDialog.Accepted
             D.return_value.values.return_value = ["ger"]
@@ -278,6 +286,39 @@ poll_interval_seconds = 2
         self.assertEqual(dlg.picks(), [3])
         queue_dlg = SubtitleCheckDialog(Path("r.mkv"), reports, moments, "queue")
         self.assertIn("this disc", queue_dlg.bb.button(QDialogButtonBox.Ok).text())
+
+    def test_subtitle_check_fixes_a_wrong_language_tag(self):
+        from discrip import subcheck
+        from discrip.gui.dialogs import SubtitleCheckDialog
+        reports = [subcheck.TrackReport(1, 3, "eng"), subcheck.TrackReport(2, 4, "jpn")]
+        dlg = SubtitleCheckDialog(Path("ep.mkv"), reports, [], "file")
+        self.assertEqual(dlg.languages(), {})                              # nothing changed yet
+        self.assertIn("Japanese", dlg.lang_boxes[1].currentText())
+        dlg.lang_boxes[1].setCurrentIndex(dlg.lang_boxes[1].findData("eng"))
+        self.assertEqual(dlg.languages(), {2: "eng"})
+        from discrip.sublang import Guess
+        read = SubtitleCheckDialog(Path("ep.mkv"), reports, [], "file", read_as={1: Guess("eng", 200),
+                                                                                  2: Guess("eng", 180)})
+        self.assertEqual(read.languages(), {2: "eng"})        # "Japanese" reads as English: suggested
+        disc = SubtitleCheckDialog(Path("s.mkv"), reports, [], "disc")
+        self.assertEqual(disc.lang_boxes, [])                              # a disc sample: nothing to re-tag
+
+    def test_which_subtitle_is_english_window(self):
+        from discrip import playlist
+        from discrip.gui.dialogs import SubtitleLanguageDialog
+        cands = [playlist.SubTrack(4, "jpn", 290, "VobSub", 2, 61.0), playlist.SubTrack(5, "jpn", 280, "VobSub", 3, 70.0)]
+        d = SubtitleLanguageDialog("eng", Path("title.mkv"), cands, vlc="vlc.exe")
+        self.assertIn("English", d.windowTitle())
+        self.assertEqual(d.answer(), 4)
+        d.choices[1][0].setChecked(True)
+        self.assertEqual(d.answer(), 5)
+        d.choices[-1][0].setChecked(True)
+        self.assertEqual(d.answer(), playlist.NONE_OF_THEM)
+        calls = []
+        d._play = lambda *a: calls.append(a)
+        from PySide6.QtWidgets import QPushButton
+        d.findChildren(QPushButton)[1].click()
+        self.assertEqual(calls[-1], ("vlc.exe", Path("title.mkv"), 70.0, 3))
 
     def test_subtitle_check_plays_moments_in_vlc(self):
         from discrip import subcheck

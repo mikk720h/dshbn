@@ -297,6 +297,46 @@ def line_counts(mkvmerge: Tool | None, path: Path) -> dict[int, int] | None:
         return None
 
 
+def vobsub_counts(mkvmerge: Tool | None, path: Path) -> dict[int, int] | None:
+    """{subtitle number (1-based, file order): pictures} for the DVD (VobSub) subtitle tracks of a
+    file; None if they can't be read. Reads the file once, shared with playlist.subtitle_lines
+    (about a minute for a DVD rip)."""
+    from discrip.playlist import count_subtitles
+    if mkvmerge is None:
+        return None
+    try:
+        log.info("Counting the DVD subtitles of %s", path.name)
+        subs = count_subtitles(mkvmerge, path)
+    except (OSError, ValueError, KeyError) as exc:
+        log.warning("Could not count the DVD subtitles in %s: %s", path.name, exc)
+        return None
+    if subs is None:
+        log.warning("Could not count the DVD subtitles in %s", path.name)
+        return None
+    return {n: s.lines for n, s in enumerate(subs, 1) if "VOBSUB" in s.codec.upper().replace(" ", "")}
+
+
+def set_subtitle_languages(mkvmerge: Tool | None, path: Path, languages: dict[int, str]) -> None:
+    """Re-tag subtitle tracks of an .mkv in place: {subtitle number (1-based, file order): language},
+    e.g. {2: "eng"} when the track tagged Japanese holds English. Only the tag changes."""
+    if not languages:
+        return
+    if mkvmerge is None:
+        raise SubCheckError("changing a subtitle's language needs MKVToolNix (mkvpropedit)")
+    if Path(path).suffix.lower() != ".mkv":
+        raise SubCheckError(f"{Path(path).name}: a subtitle's language can only be changed in an .mkv file "
+                            f"(not {Path(path).suffix}); fix it in the waiting rip before it is encoded")
+    from discrip.tracknames import mkvtoolnix_tool
+    args = []
+    for n, lang in sorted(languages.items()):
+        args += ["--edit", f"track:s{n}", "--set", f"language={lang}"]
+    r = proc.capture(mkvtoolnix_tool(mkvmerge, "mkvpropedit").cmd(path, *args))
+    if r.returncode >= 2:
+        raise SubCheckError(f"mkvpropedit couldn't change {Path(path).name}: {(r.stdout or r.stderr).strip()[-200:]}")
+    log.info("%s: %s", Path(path).name, ", ".join(f"subtitle {n} is now tagged {lang}"
+                                                  for n, lang in sorted(languages.items())))
+
+
 def keep_subtitles(mkvmerge: Tool | None, path: Path, keep: list[int]) -> Path:
     """Rewrite a finished .mkv with only the subtitle tracks `keep` (1-based, file order); video,
     audio and chapters stay, nothing is re-encoded. The new file is checked before it replaces

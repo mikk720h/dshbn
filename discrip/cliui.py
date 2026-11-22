@@ -75,6 +75,33 @@ def ask_tracks(title, groups) -> dict[int, list[int]] | None:
     return out
 
 
+def ask_subtitle_language(lang: str, path, candidates) -> int | None:
+    """Which track holds the `lang` subtitles (its track id), NONE_OF_THEM, or None (nobody / Enter)."""
+    from discrip.playlist import NONE_OF_THEM
+    from discrip.tracks import lang_name
+    if not sys.stdin or not sys.stdin.isatty():
+        return None
+    name = lang_name(lang)
+    print(f"\nThe {name} subtitle track of {path} is empty. One of these may hold the {name} subtitles:")
+    for s in candidates:
+        at = f", e.g. at {fmt_duration(s.sample)}" if s.sample is not None else ""
+        print(f"  {s.number or s.id}  tagged {lang_name(s.lang)}, {s.lines} lines{at}")
+    numbers = {s.number or s.id: s.id for s in candidates}
+    while True:
+        try:
+            answer = input(f"Which is the {name} one? Number, 'none', Enter = keep the tags as they are: ")
+        except EOFError:
+            return None
+        answer = answer.strip().lower()
+        if not answer:
+            return None
+        if answer == "none":
+            return NONE_OF_THEM
+        if answer.isdigit() and int(answer) in numbers:
+            return numbers[int(answer)]
+        print(f"Choose from: {', '.join(map(str, numbers))}, or 'none'")
+
+
 # --------------------------------------------------------------------------- series
 
 REVIEW_HELP = """Commands:

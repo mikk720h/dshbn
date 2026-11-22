@@ -6,6 +6,7 @@ import platform
 import re
 import shutil
 import threading
+from collections.abc import Callable
 
 from discrip import makemkv, proc
 from discrip.logsetup import log
@@ -63,10 +64,27 @@ def _drive_for(tool: Tool, source: str) -> Drive | None:
     return None
 
 
-def wait_for_disc(tool: Tool, source: str, interval: float, stop: threading.Event) -> Drive | None:
-    """Poll `makemkvcon info disc:9999` until the drive has a disc. None if stopped."""
-    announced = False
+def _hold_off(busy: Callable[[], bool] | None, said: list[bool]) -> bool:
+    """True while another DiscRip process is ripping: don't ask MakeMKV about the drive then (it
+    interrupts that rip's reads, and the disc in the drive is already being ripped)."""
+    if busy is None or not busy():
+        said[0] = False
+        return False
+    if not said[0]:
+        log.info("Another DiscRip is ripping a disc; waiting until it is done before checking the drive")
+        said[0] = True
+    return True
+
+
+def wait_for_disc(tool: Tool, source: str, interval: float, stop: threading.Event,
+                  busy: Callable[[], bool] | None = None) -> Drive | None:
+    """Poll `makemkvcon info disc:9999` until the drive has a disc. None if stopped.
+    `busy`: True while another process is ripping (the drive is left alone then)."""
+    announced, holding = False, [False]
     while not stop.is_set():
+        if _hold_off(busy, holding):
+            stop.wait(interval)
+            continue
         drive = _drive_for(tool, source)
         if drive is None and not announced:
             log.warning("Drive %s not found; still waiting", source)
@@ -79,10 +97,14 @@ def wait_for_disc(tool: Tool, source: str, interval: float, stop: threading.Even
     return None
 
 
-def wait_for_removal(tool: Tool, source: str, previous: Drive, interval: float, stop: threading.Event) -> None:
+def wait_for_removal(tool: Tool, source: str, previous: Drive, interval: float, stop: threading.Event,
+                     busy: Callable[[], bool] | None = None) -> None:
     """Don't rip the same disc twice if ejecting failed: wait until it's gone or changed."""
-    announced = False
+    announced, holding = False, [False]
     while not stop.is_set():
+        if _hold_off(busy, holding):
+            stop.wait(interval)
+            continue
         drive = _drive_for(tool, source)
         if drive is None or not drive.has_disc or drive.disc_name != previous.disc_name:
             return

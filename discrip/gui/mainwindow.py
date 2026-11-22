@@ -19,9 +19,10 @@ from discrip.config import Config, load_config
 from discrip.gui.bridge import Bridge, GuiUI, QtLogHandler, Request
 from discrip.gui.dialogs import (AddFilesDialog, EpisodeReviewDialog, ExtraLanguageDialog, SettingsDialog, SubtitleCheckDialog,
                                  WatchLaterDialog, StartSessionDialog, TitlePickerDialog,
-                                 TrackPickerDialog)
+                                 SubtitleLanguageDialog, TrackPickerDialog)
 from discrip.jobqueue import DONE, FAILED, PENDING, RUNNING, EncodeQueue, EncodeWorker
 from discrip.logsetup import log
+from discrip.config import describe_extra
 from discrip.progress import EtaEstimator, fmt_duration
 from discrip.tools import ToolNotFound, detect_tools
 from discrip.watcher import watch_loop
@@ -378,6 +379,7 @@ class MainWindow(QMainWindow):
         b.log_line.connect(self.append_log)
         b.rip_label.connect(self.rip_label.setText)
         b.rip_progress.connect(self.on_rip_progress)
+        b.rip_eta.connect(self.on_rip_eta)
         b.encode_progress.connect(self.on_encode_progress)
         b.queue_changed.connect(self.refresh_queue)
         b.request.connect(self.on_request)
@@ -468,6 +470,10 @@ class MainWindow(QMainWindow):
             if self.tools.makemkvcon is None:
                 self.drive_status.setText("makemkvcon not found (File → Settings)")
             return
+        from discrip import ripmark
+        if ripmark.others(self.cfg.state_dir):     # e.g. `discrip rip` in a terminal: leave its drive alone
+            self.drive_status.setText("Another DiscRip is ripping a disc; the drive is checked again when it's done")
+            return
         self._polling = True
 
         def run():
@@ -517,7 +523,7 @@ class MainWindow(QMainWindow):
         always = ", ".join(self.cfg.languages.audio)
         text = always
         if self.extra_languages:
-            text += f" <b style='color:#1565c0'>+ {', '.join(self.extra_languages)}</b>"
+            text += f" <b style='color:#1565c0'>+ {describe_extra(self.extra_languages)}</b>"
         picked = getattr(self, "subtitle_pick", [])
         if picked:
             text += f" · <b style='color:#1565c0'>subtitle {', '.join(map(str, picked))}</b>"
@@ -621,6 +627,9 @@ class MainWindow(QMainWindow):
         self.rip_bar.setRange(0, 0)  # busy indicator until the first progress
         self.rip_thread.start()
 
+    def on_rip_eta(self, seconds):
+        self._rip_known_eta = seconds
+
     def on_rip_progress(self, fraction: float, status: str):
         if self._disc is not None and self._disc["stage"] == "scan" and not status.startswith("Scanning"):
             self._disc["stage"] = "rip"
@@ -633,10 +642,17 @@ class MainWindow(QMainWindow):
             self._rip_eta.reset()
         else:
             eta = self._rip_eta.update(fraction)
+            known = getattr(self, "_rip_known_eta", None)
+            if known is not None:           # from the rip itself: drive pauses counted
+                eta = known
             if eta is not None and fraction < 1.0:
                 from datetime import datetime, timedelta
                 end = datetime.now() + timedelta(seconds=eta)
                 left = f"  —  about {fmt_duration(eta)} left (done around {end:%H:%M})"
+        from discrip.makemkv import is_pause_status
+        if is_pause_status(status):         # the drive is working on a hard spot: show it moving
+            from discrip.progress import spinner
+            status = f"{spinner(time.monotonic())} {status}"
         self.rip_bar.setFormat(f"{fraction * 100:.1f}%{left}  {status}".rstrip())
 
     def on_rip_finished(self, result, error):
@@ -674,7 +690,7 @@ class MainWindow(QMainWindow):
         if result.ripped:
             sounds.disc_done(self.cfg)
         if self.extra_languages and result.ripped:
-            log.info("Extra language %s was for that disc only; back to %s.", ", ".join(self.extra_languages),
+            log.info("Extra language %s was for that disc only; back to %s.", describe_extra(self.extra_languages),
                      ", ".join(self.cfg.languages.audio))
             self.set_extra_languages([])           # one time: the next disc uses Settings again
         if self.subtitle_pick and result.ripped:
@@ -758,6 +774,10 @@ class MainWindow(QMainWindow):
             elif req.kind == "tracks":
                 d = TrackPickerDialog(*req.args, parent=self)
                 req.result = d.selection() if d.exec() == QDialog.Accepted else None
+            elif req.kind == "sublang":
+                from discrip import vlcplay
+                d = SubtitleLanguageDialog(*req.args, vlc=vlcplay.find_vlc(), parent=self)
+                req.result = d.answer() if d.exec() == QDialog.Accepted else None
         finally:
             req.done.set()
 
@@ -1176,14 +1196,22 @@ class MainWindow(QMainWindow):
             if not name:
                 return
             path, mode = Path(name), "file"
-        tools = self.tools
-        self._background(f"Reading the subtitles of {path.name}…", lambda: self._read_subtitles(tools, path),
+        tools, read = self.tools, self.cfg.languages.check_subtitle_text
+        self._background(f"Reading the subtitles of {path.name}…", lambda: self._read_subtitles(tools, path, read),
                          lambda result: self._show_subtitles(path, mode, job, result))
 
     @staticmethod
-    def _read_subtitles(tools, path):
-        from discrip import subcheck, vlcplay
+    def _read_subtitles(tools, path, read_text=True):
+        from discrip import subcheck, sublang, vlcplay
         reports = subcheck.check_file(tools.mkvmerge, path)
+        read_as = {}
+        if read_text and getattr(tools, "subtitleedit", None) is not None and reports:
+            try:                                # what language each track's text is really in
+                order = [(t["id"], t.get("codec", "")) for t in subcheck.subtitle_tracks(tools.mkvmerge, path)]
+                guesses = sublang.check_tracks(tools.mkvmerge, tools.subtitleedit, path, order)
+                read_as = {r.number: guesses[r.track_id] for r in reports if r.track_id in guesses}
+            except (OSError, ValueError, subcheck.SubCheckError) as exc:
+                log.info("Could not read the subtitles of %s as text: %s", path.name, exc)
         audio = subcheck.audio_tracks(tools.mkvmerge, path)
         vlc = vlcplay.find_vlc()
         moments = subcheck.sample_moments(reports)
@@ -1192,36 +1220,52 @@ class MainWindow(QMainWindow):
                 e = subcheck.shown_at(r, t)
                 if e is not None:
                     e.render()
-        return reports, moments, audio, vlc
+        return reports, moments, audio, vlc, read_as
 
     def _show_subtitles(self, path, mode, job, result):
         if isinstance(result, Exception):
             QMessageBox.warning(self, "Check subtitles", str(result))
             return
-        reports, moments, audio, vlc = result
+        reports, moments, audio, vlc, read_as = result
         if not reports:
             QMessageBox.information(self, "Check subtitles", f"{path.name} has no subtitle tracks.")
             return
-        dlg = SubtitleCheckDialog(path, reports, moments, mode, self, audio=audio, vlc=vlc)
+        dlg = SubtitleCheckDialog(path, reports, moments, mode, self, audio=audio, vlc=vlc, read_as=read_as)
         if dlg.exec() != QDialog.Accepted:
             return
-        picks = dlg.picks()
+        picks, langs = dlg.picks(), dlg.languages()
+        from discrip import subcheck
+        from discrip.tracks import lang_name
+        tools = self.tools
+        retagged = ", ".join(f"subtitle {n} is now {lang_name(c)}" for n, c in sorted(langs.items()))
         if mode == "queue":
             n = pipeline.use_subtitles_for_disc(self.cfg, self.queue, job, picks)
             self.refresh_queue()
-            QMessageBox.information(self, "Check subtitles",
-                                    f"Subtitle {', '.join(map(str, picks))} will be kept in {n} waiting encode(s)"
-                                    + (" and on later discs of this show." if job.kind != "movie" else "."))
+            text = (f"Subtitle {', '.join(map(str, picks))} will be kept in {n} waiting encode(s)"
+                    + (" and on later discs of this show." if job.kind != "movie" else "."))
+            if not langs:
+                QMessageBox.information(self, "Check subtitles", text)
+                return
+            queue = self.queue
+            self._background("Fixing the subtitle languages of the waiting rips…",
+                             lambda: pipeline.retag_subtitles_for_disc(tools.mkvmerge, queue, job, langs),
+                             lambda r: QMessageBox.warning(self, "Check subtitles", f"{text}\n\n{r}")
+                             if isinstance(r, Exception)
+                             else QMessageBox.information(self, "Check subtitles",
+                                                          f"{text}\n\nIn {r} waiting rip(s): {retagged}."))
             return
-        if len(picks) == len(reports):
-            return                                  # everything ticked: nothing to remove
-        from discrip import subcheck
-        tools = self.tools
-        self._background(f"Removing the other subtitle tracks from {path.name}…",
-                         lambda: subcheck.keep_subtitles(tools.mkvmerge, path, picks),
+        if len(picks) == len(reports) and not langs:
+            return                                  # everything ticked, nothing re-tagged: nothing to do
+
+        def work():
+            subcheck.set_subtitle_languages(tools.mkvmerge, path, langs)    # numbers stay: before removing
+            if len(picks) < len(reports):
+                subcheck.keep_subtitles(tools.mkvmerge, path, picks)
+        done = (f"{path.name} now keeps subtitle {', '.join(map(str, picks))}."
+                if len(picks) < len(reports) else f"{path.name}:") + (f" {retagged}." if langs else "")
+        self._background(f"Changing the subtitles of {path.name}…", work,
                          lambda r: QMessageBox.warning(self, "Check subtitles", str(r)) if isinstance(r, Exception)
-                         else QMessageBox.information(self, "Check subtitles",
-                                                      f"{path.name} now keeps subtitle {', '.join(map(str, picks))}."))
+                         else QMessageBox.information(self, "Check subtitles", done))
 
     def _background(self, text, work, done, status: dict | None = None):
         """Run work() in a thread while a busy indicator shows; then done(result or exception).
@@ -1449,7 +1493,7 @@ class MainWindow(QMainWindow):
         from PySide6.QtWidgets import QApplication
         from discrip.gui import theme
         theme.apply(QApplication.instance(), cfg.behavior.theme)
-        self.set_extra_languages([c for c in self.extra_languages if c not in cfg.languages.audio])
+        self.set_extra_languages([c for c in self.extra_languages if c.partition("/")[0] not in cfg.languages.audio])
         if self.worker:
             self.worker.cfg, self.worker.tools = cfg, self.tools   # used from the next job on
         log.info("Settings saved.")

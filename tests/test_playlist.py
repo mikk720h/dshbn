@@ -382,6 +382,119 @@ class DvdSplitTests(SplitRipTests):
                                 ScriptedUI(confirm=True))
         self.assertEqual(len(res.jobs), 1)
 
+    def _one_piece_subtitles(self, *more):
+        """English tagged but empty, the real English on the track tagged Japanese (+ more languages)."""
+        info = json.loads((self.dir / "disc.json").read_text())
+        big = info["titles"][0]
+        big["streams"] = [["Video", "", "", "V_MPEG2", "Mpeg2", 0, ""],
+                          ["Audio", "dan", "Danish", "A_AC3", "DD", 0, "2.0"],
+                          ["Subtitles", "eng", "English", "S_VOBSUB", "VobSub", 0, ""],
+                          ["Subtitles", "jpn", "Japanese", "S_VOBSUB", "VobSub", 0, ""]]
+        big["stream_lines"] = {"2": 3, "3": 1200}
+        for code, name in more:
+            big["stream_lines"][str(len(big["streams"]))] = 1000
+            big["streams"].append(["Subtitles", code, name, "S_VOBSUB", "VobSub", 0, ""])
+        (self.dir / "disc.json").write_text(json.dumps(info))
+        self.cfg = make_config(self.dir, handbrake={"preset_file": str(PRESET), "preset_name": "My Preset"},
+                               languages={"audio": ["dan"], "subtitles": ["dan", "eng"]})
+        SessionStore(self.cfg.state_dir).start("Show", 1)
+
+    def _cut_subtitles(self, res):
+        return [[(t["lang"], t["lines"]) for t in json.loads(Path(str(p) + ".tracks.json").read_text())["tracks"]
+                 if t["type"] == "subtitles"] for p in res.ripped]
+
+    def test_mislabelled_subtitle_is_ripped_and_retagged(self):
+        """The track tagged Japanese is ripped although Japanese isn't wanted, and kept as English."""
+        self._one_piece_subtitles()
+        res = pipeline.rip_disc(self.cfg, self.tools, self.queue,
+                                pipeline.RipOptions(source=self.source, mode="series", episodes=4), ScriptedUI())
+        self.assertEqual(self._cut_subtitles(res), [[("eng", 1200)]] * 4)
+
+    def test_one_time_extra_language_survives_the_cut(self):
+        """German asked for this disc: kept, and not mistaken for the mislabelled English."""
+        self._one_piece_subtitles(("ger", "German"))
+        opts = pipeline.RipOptions(source=self.source, mode="series", episodes=4, extra_languages=["ger"])
+        res = pipeline.rip_disc(self.cfg, self.tools, self.queue, opts, ScriptedUI())
+        self.assertEqual(self._cut_subtitles(res), [[("eng", 1200), ("ger", 1000)]] * 4)
+
+    def test_you_say_which_japanese_track_is_english(self):
+        """Japanese asked for, two tracks tagged Japanese: the counts can't tell, so you are asked."""
+        self._one_piece_subtitles(("jpn", "Japanese"))
+        asked = []
+
+        class Answer(ScriptedUI):
+            def ask_subtitle_language(self, lang, path, candidates):
+                asked.append((lang, [(c.lang, c.number, c.sample is not None) for c in candidates]))
+                return candidates[0].id
+        opts = pipeline.RipOptions(source=self.source, mode="series", episodes=4, extra_languages=["jpn"])
+        res = pipeline.rip_disc(self.cfg, self.tools, self.queue, opts, Answer())
+        self.assertEqual(asked, [("eng", [("jpn", 2, True), ("jpn", 3, True)])])      # asked once, not per episode
+        self.assertEqual(self._cut_subtitles(res), [[("eng", 1200), ("jpn", 1000)]] * 4)
+
+    def test_nobody_to_ask_keeps_the_tracks_as_tagged(self):
+        self._one_piece_subtitles(("fre", "French"))
+        res = pipeline.rip_disc(self.cfg, self.tools, self.queue,
+                                pipeline.RipOptions(source=self.source, mode="series", episodes=4), ScriptedUI())
+        self.assertEqual(self._cut_subtitles(res), [[("jpn", 1200), ("fre", 1000)]] * 4)
+
+    def _reading(self, text):
+        """Subtitle Edit installed: the tracks' text reads as {stream index: language}."""
+        from dataclasses import replace
+        from tests.helpers import stub_tool
+        info = json.loads((self.dir / "disc.json").read_text())
+        info["titles"][0]["stream_text"] = text
+        (self.dir / "disc.json").write_text(json.dumps(info))
+        self.tools = replace(self.tools, subtitleedit=stub_tool("subtitleedit", "fake_subtitleedit.py"))
+
+    def _never_asked(self):
+        test = self
+
+        class NoQuestion(ScriptedUI):
+            def ask_subtitle_language(self, lang, path, candidates):
+                test.fail("asked although the text said it")
+        return NoQuestion()
+
+    def test_text_says_the_japanese_track_is_english(self):
+        self._one_piece_subtitles(("fre", "French"))         # two foreign tracks: counts alone can't tell
+        self._reading({"3": "eng", "4": "fre"})
+        res = pipeline.rip_disc(self.cfg, self.tools, self.queue,
+                                pipeline.RipOptions(source=self.source, mode="series", episodes=4), self._never_asked())
+        self.assertEqual(self._cut_subtitles(res), [[("eng", 1200)]] * 4)
+
+    def test_text_tells_the_real_japanese_from_the_english(self):
+        self._one_piece_subtitles(("jpn", "Japanese"))
+        self._reading({"3": "eng", "4": "jpn"})
+        opts = pipeline.RipOptions(source=self.source, mode="series", episodes=4, extra_languages=["jpn"])
+        res = pipeline.rip_disc(self.cfg, self.tools, self.queue, opts, self._never_asked())
+        self.assertEqual(self._cut_subtitles(res), [[("eng", 1200), ("jpn", 1000)]] * 4)
+
+    def test_wrong_tag_fixed_even_when_your_track_is_full(self):
+        """English is there, and a track tagged German reads as Danish: kept, as Danish."""
+        self._one_piece_subtitles(("ger", "German"))
+        info = json.loads((self.dir / "disc.json").read_text())
+        info["titles"][0]["stream_lines"]["2"] = 1100              # the English track has lines here
+        (self.dir / "disc.json").write_text(json.dumps(info))
+        self._reading({"2": "eng", "3": "jpn", "4": "dan"})
+        res = pipeline.rip_disc(self.cfg, self.tools, self.queue,
+                                pipeline.RipOptions(source=self.source, mode="series", episodes=4), self._never_asked())
+        self.assertEqual(self._cut_subtitles(res), [[("eng", 1100), ("dan", 1000)]] * 4)
+
+    def test_reading_can_be_turned_off(self):
+        from dataclasses import replace
+        self._one_piece_subtitles(("fre", "French"))
+        self._reading({"3": "eng", "4": "fre"})
+        self.cfg = replace(self.cfg, languages=replace(self.cfg.languages, check_subtitle_text=False))
+        res = pipeline.rip_disc(self.cfg, self.tools, self.queue,
+                                pipeline.RipOptions(source=self.source, mode="series", episodes=4), ScriptedUI())
+        self.assertEqual(self._cut_subtitles(res), [[("jpn", 1200), ("fre", 1000)]] * 4)   # nobody asked: as tagged
+
+    def test_own_selection_rule_is_left_alone(self):
+        self._one_piece_subtitles(("fre", "French"))
+        self.cfg.makemkv.selection_rule = "-sel:all,+sel:video,+sel:audio,+sel:(subtitle&eng)"
+        res = pipeline.rip_disc(self.cfg, self.tools, self.queue,
+                                pipeline.RipOptions(source=self.source, mode="series", episodes=4), ScriptedUI())
+        self.assertEqual([[lang for lang, _ in subs] for subs in self._cut_subtitles(res)], [["eng"]] * 4)
+
     def rip(self, ui=None, names=("Eight", "Nine", "Ten", "Eleven")):
         return pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(source=self.source),
                                  ui or ScriptedUI(), db_client=FakeDB(list(names)))

@@ -71,6 +71,13 @@ _SPECS: dict[str, tuple[list[str], list[Path], list[Path], str]] = {
         [Path("/usr/bin/ffprobe")],
         "Optional: install FFmpeg for post-rip track verification.",
     ),
+    "subtitleedit": (
+        ["SubtitleEdit"],
+        [d / "SubtitleEdit.exe" for d in _win_dirs("Subtitle Edit")],
+        [],
+        "Optional: install Subtitle Edit (nikse.dk) so DiscRip can read each subtitle track and check its "
+        "language.",
+    ),
 }
 
 _FLATPAK_HANDBRAKE = ("flatpak", "run", "--command=HandBrakeCLI", "fr.handbrake.ghb")
@@ -142,6 +149,7 @@ class Toolset:
     handbrake: Tool | None
     mkvmerge: Tool | None
     ffprobe: Tool | None
+    subtitleedit: Tool | None = None
 
     def require(self, *names: str) -> None:
         missing = [n for n in names if getattr(self, n) is None]
@@ -170,4 +178,5 @@ def detect_tools(cfg: Config) -> Toolset:
         handbrake=get("handbrake", cfg.paths.handbrake),
         mkvmerge=get("mkvmerge", cfg.paths.mkvmerge),
         ffprobe=get("ffprobe", cfg.paths.ffprobe),
+        subtitleedit=get("subtitleedit", cfg.paths.subtitleedit),
     )

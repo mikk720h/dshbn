@@ -137,13 +137,25 @@ class TerminalUI(UI):
         self.finish()
         return cliui.ask_tracks(title, groups)
 
+    def ask_subtitle_language(self, lang, path, candidates):
+        from discrip import cliui
+        self.finish()
+        return cliui.ask_subtitle_language(lang, path, candidates)
+
     def rip_started(self, label, index, total):
         self.finish()
         self.bar = ProgressBar(f"Ripping {index}/{total}" if total > 1 else "Ripping")
+        self._eta = None
+
+    def rip_eta(self, seconds):
+        self._eta = seconds
 
     def rip_progress(self, fraction, status):
+        from discrip.makemkv import is_pause_status
         if self.bar:
-            self.bar.update(fraction, status[:30])
+            paused = is_pause_status(status)
+            self.bar.update(fraction, status if paused or status.startswith("Cutting") else status[:30], eta=getattr(self, "_eta", None),
+                            pulse=paused)
 
     def finish(self):
         if self.bar:

@@ -27,23 +27,31 @@ def _alts(codes: list[str], keep_untagged: bool) -> str:
     return "|".join(items)
 
 
-def build_selection(langs: LanguagesConfig) -> str:
+def build_selection(langs: LanguagesConfig, all_subtitles: bool = False) -> str:
     """Generate the rule from [languages].
 
     Same lists for audio and subtitles -> the compact form from the plan:
       -sel:all,+sel:video,+sel:((audio|subtitle)&(dan|eng|nolang)),-sel:mvcvideo,-sel:core
     Different lists -> one clause per track type.
+    all_subtitles: every subtitle track, whatever its language (a DVD title that is cut into
+    episodes: its tracks are sorted out after the rip, see playlist.subtitle_fixes).
     """
     parts = ["-sel:all", "+sel:video"]
     audio = _alts(langs.audio, langs.keep_untagged)
     subs = _alts(langs.subtitles, langs.keep_untagged) if langs.subtitles else ""
-    if subs and langs.audio == langs.subtitles:
+    if subs and all_subtitles:
+        if audio:
+            parts.append(f"+sel:(audio&({audio}))")
+        parts.append("+sel:subtitle")
+    elif subs and langs.audio == langs.subtitles:
         parts.append(f"+sel:((audio|subtitle)&({audio}))")
     else:
         if audio:
             parts.append(f"+sel:(audio&({audio}))")
         if subs:
             parts.append(f"+sel:(subtitle&({subs}))")
+    if not getattr(langs, "keep_commentary", True):
+        parts.append("-sel:(audio&special)")       # MakeMKV's "special": director's comments
     parts += ["-sel:mvcvideo", "-sel:core"]
     return ",".join(parts)
 
@@ -112,6 +120,12 @@ class TrackDecision:
     merged: bool = False      # kept, but inside the track before it (no track of its own in the file)
 
 
+def _is_special(s: Stream) -> bool:
+    """What MakeMKV's 'special' token matches: the director's-comments flags (not a name)."""
+    from discrip.robot import FLAG_ALT_DIRECTORS_COMMENTS, FLAG_DIRECTORS_COMMENTS
+    return bool(s.flags & (FLAG_DIRECTORS_COMMENTS | FLAG_ALT_DIRECTORS_COMMENTS))
+
+
 def predict_tracks(title: Title, langs: LanguagesConfig) -> list[TrackDecision]:
     """What the generated rule will keep, computed in Python for logging + tests."""
     out = []
@@ -127,6 +141,9 @@ def predict_tracks(title: Title, langs: LanguagesConfig) -> list[TrackDecision]:
             continue
         if s.is_core:
             out.append(TrackDecision(s, False, "duplicate core audio"))
+            continue
+        if s.type == "audio" and _is_special(s) and not getattr(langs, "keep_commentary", True):
+            out.append(TrackDecision(s, False, "commentary (keep_commentary = false)"))
             continue
         wanted = langs.audio if s.type == "audio" else langs.subtitles
         if s.untagged:

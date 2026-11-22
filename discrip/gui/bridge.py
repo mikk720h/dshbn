@@ -20,6 +20,7 @@ class Bridge(QObject):
     log_line = Signal(str, int)                       # message, level
     rip_label = Signal(str)
     rip_progress = Signal(float, str)
+    rip_eta = Signal(object)                          # seconds left (drive pauses counted) or None
     encode_progress = Signal(str, str, float, str, object)   # job id, label, fraction, status, eta
     queue_changed = Signal()
     request = Signal(object)                          # Request
@@ -73,12 +74,19 @@ class GuiUI(UI):
     def ask_tracks(self, title, groups):
         return self._ask("tracks", title, groups)
 
+    def ask_subtitle_language(self, lang, path, candidates):
+        return self._ask("sublang", lang, path, candidates)
+
     def disc_identified(self, name, year, kind, note=""):
         self.bridge.identified.emit(name, year, kind, note)
 
     def rip_started(self, label, index, total):
         self.bridge.rip_label.emit(f"Ripping {label}" + (f"  ({index}/{total})" if total > 1 else ""))
+        self.bridge.rip_eta.emit(None)
         self.bridge.rip_progress.emit(0.0, "")
+
+    def rip_eta(self, seconds):
+        self.bridge.rip_eta.emit(seconds)
 
     def rip_progress(self, fraction, status):
         self.bridge.rip_progress.emit(fraction, status)

@@ -255,9 +255,10 @@ def main(argv):
         t = titles[tid]
         print(f'PRGT:5018,0,"Saving to MKV file"')
         print(f'PRGC:5017,0,"Saving to MKV file"')
+        pause = float(os.environ.get("FAKE_MAKEMKV_PAUSE", "0"))    # seconds stuck at 25% (a hard spot)
         for k in range(0, 65537, 16384):
             print(f"PRGV:{k},{k},65536", flush=True)
-            time.sleep(0.01)
+            time.sleep(pause if k == 16384 else 0.01)
         for _ in range(int(os.environ.get("FAKE_MAKEMKV_READ_ERRORS", "0"))):
             print('MSG:2003,0,3,"Error \'Scsi error - MEDIUM ERROR:L-EC UNCORRECTABLE ERROR\' occurred while '
                   'reading \'/BDMV/STREAM/00800.m2ts\' at offset \'1048576\'","%1","x"')
@@ -270,7 +271,9 @@ def main(argv):
             fh.write(b"\x1a\x45\xdf\xa3" + b"\0" * 4096)
         sel = apply_rule(rule, t["streams"], fav)
         tracks, prev_sub = [], None
-        for s, keep in zip(t["streams"], sel):
+        stream_lines = t.get("stream_lines", {})       # {stream index: lines}, whichever tracks are written
+        stream_text = t.get("stream_text", {})         # {stream index: language its text is really in}
+        for n, (s, keep) in enumerate(zip(t["streams"], sel)):
             if not keep:
                 continue
             if s[0] == "Subtitles":
@@ -280,10 +283,11 @@ def main(argv):
                     continue
                 prev_sub = s
             tracks.append({"type": {"Subtitles": "subtitles"}.get(s[0], s[0].lower()), "lang": s[1] or "und",
-                           "codec": s[4]})
+                           "codec": s[4], **({"lines": stream_lines[str(n)]} if str(n) in stream_lines else {}),
+                           **({"text": stream_text[str(n)]} if str(n) in stream_text else {})})
         sub_lines = iter(t.get("sub_lines", []))      # lines per written subtitle track (subtitle checks)
         for tr in tracks:
-            if tr["type"] == "subtitles":
+            if tr["type"] == "subtitles" and "lines" not in tr:
                 tr["lines"] = next(sub_lines, 3)
         duration = secs(t["duration"]) + float(os.environ.get("FAKE_MAKEMKV_DURATION_OFFSET", "0"))
         with open(out + ".tracks.json", "w") as fh:

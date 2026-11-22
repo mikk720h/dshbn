@@ -101,6 +101,56 @@ class TrackPickerDialog(QDialog):
         return {gi: [n for n, c in row if c.isChecked()] for gi, row in enumerate(self.boxes)}
 
 
+class SubtitleLanguageDialog(QDialog):
+    """A DVD's subtitle track in your language is empty and the line counts can't tell which other
+    track holds it (One Piece: the English subtitles are on the track tagged Japanese). Pick it;
+    ▶ VLC shows a moment of each track. Cancel keeps every track as it is tagged."""
+
+    def __init__(self, lang: str, path, candidates, vlc: str | None = None, parent=None):
+        super().__init__(parent)
+        from discrip import vlcplay
+        from discrip.playlist import NONE_OF_THEM
+        from discrip.tracks import lang_name
+        self.path, self.vlc = Path(path), vlc
+        self._play = vlcplay.play_moment          # (tests replace it)
+        name = lang_name(lang)
+        self.setWindowTitle(f"Which subtitle is the {name} one?")
+        lay = QVBoxLayout(self)
+        intro = QLabel(f"The subtitle track tagged <b>{name}</b> on this disc is empty. One of these tracks may "
+                       f"hold the {name} subtitles under another language tag.<br>"
+                       + ("Press ▶ VLC to look at a moment of each track, then pick the " + name + " one."
+                          if vlc else "Install VLC (videolan.org) to look at each track first.")
+                       + f"<br>The track you pick is tagged {name}; the others keep their tags.")
+        intro.setWordWrap(True)
+        intro.setTextFormat(Qt.RichText)
+        lay.addWidget(intro)
+        self.choices: list[tuple[QRadioButton, int]] = []
+        grid = QGridLayout()
+        for row, s in enumerate(candidates):
+            radio = QRadioButton(f"Subtitle {s.number or s.id}: tagged {lang_name(s.lang)}"
+                                 + (f", {s.lines} lines" if s.lines >= 0 else ""))
+            grid.addWidget(radio, row, 0)
+            self.choices.append((radio, s.id))
+            if vlc and s.sample is not None:
+                play = QPushButton("▶ VLC")
+                play.setToolTip(f"Play a moment with subtitle {s.number} in VLC")
+                play.clicked.connect(lambda _=False, s=s: self._play(self.vlc, self.path, s.sample, s.number))
+                grid.addWidget(play, row, 1)
+        none = QRadioButton(f"None of them: they are what they are tagged")
+        grid.addWidget(none, len(candidates), 0)
+        self.choices.append((none, NONE_OF_THEM))
+        lay.addLayout(grid)
+        self.choices[0][0].setChecked(True)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Cancel).setToolTip("Keep every track as it is tagged")
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def answer(self) -> int:
+        return next(tid for radio, tid in self.choices if radio.isChecked())
+
+
 # --------------------------------------------------------------------------- episode review
 
 class EpisodeReviewDialog(QDialog):
@@ -371,25 +421,43 @@ COMMON_LANGUAGES = (("swe", "Swedish"), ("nor", "Norwegian"), ("ger", "German"),
 class ExtraLanguageDialog(QDialog):
     """Pick languages to keep on the next rip only, on top of the ones in Settings."""
 
+    COLUMNS = 2           # languages side by side, each: name, Audio, Subtitles
+
     def __init__(self, always: list[str], chosen: list[str], parent=None):
+        from discrip.config import split_extra
         super().__init__(parent)
         self.setWindowTitle("Extra language for the next rip")
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel(f"Always kept: <b>{', '.join(always) or 'none'}</b>.<br>"
-                             "Tick the languages this disc should <b>also</b> keep (audio and subtitles). "
-                             "This is for the next rip only; afterwards it goes back to normal."))
+        intro = QLabel(f"Always kept: <b>{', '.join(always) or 'none'}</b>.<br>"
+                       "Tick what this disc should <b>also</b> keep: the language's audio, its "
+                       "subtitles, or both. This is for the next rip only; afterwards it goes back "
+                       "to normal.")
+        intro.setWordWrap(True)
+        lay.addWidget(intro)
+        audio, subs = split_extra(chosen)
         grid = QGridLayout()
-        self.boxes: dict[str, QCheckBox] = {}
+        for col in range(self.COLUMNS):
+            grid.addWidget(QLabel("<b>Audio</b>"), 0, col * 4 + 1)
+            grid.addWidget(QLabel("<b>Subtitles</b>"), 0, col * 4 + 2)
+        self.audio_boxes: dict[str, QCheckBox] = {}
+        self.sub_boxes: dict[str, QCheckBox] = {}
         shown = [(c, n) for c, n in COMMON_LANGUAGES if c not in always]
         for i, (code, name) in enumerate(shown):
-            box = QCheckBox(f"{name} ({code})")
-            box.setChecked(code in chosen)
-            self.boxes[code] = box
-            grid.addWidget(box, i // 4, i % 4)
+            row, col = 1 + i // self.COLUMNS, (i % self.COLUMNS) * 4
+            a, s = QCheckBox(), QCheckBox()
+            a.setToolTip(f"Keep {name} audio"), s.setToolTip(f"Keep {name} subtitles")
+            a.setChecked(code in audio)
+            s.setChecked(code in subs)
+            self.audio_boxes[code], self.sub_boxes[code] = a, s
+            grid.addWidget(QLabel(f"{name} ({code})"), row, col)
+            grid.addWidget(a, row, col + 1, Qt.AlignHCenter)
+            grid.addWidget(s, row, col + 2, Qt.AlignHCenter)
+            if col == 0:
+                grid.setColumnMinimumWidth(3, 24)          # gap between the two halves
         lay.addLayout(grid)
-        others = [c for c in chosen if c not in self.boxes]
-        self.other = QLineEdit(", ".join(others))
-        self.other.setPlaceholderText("other 3-letter codes, e.g. hun, cze")
+        others = [c for c in chosen if c.partition("/")[0] not in self.audio_boxes]
+        self.other = QLineEdit(", ".join(c.partition("/")[0] for c in others))
+        self.other.setPlaceholderText("other 3-letter codes, e.g. hun, cze (audio and subtitles)")
         form = QFormLayout()
         form.addRow("Other", self.other)
         lay.addLayout(form)
@@ -405,7 +473,7 @@ class ExtraLanguageDialog(QDialog):
         self._always = always
 
     def clear(self):
-        for box in self.boxes.values():
+        for box in [*self.audio_boxes.values(), *self.sub_boxes.values()]:
             box.setChecked(False)
         self.other.clear()
 
@@ -414,12 +482,17 @@ class ExtraLanguageDialog(QDialog):
             self.accept()
 
     def values(self) -> list[str] | None:
-        """The chosen codes, or None (with a message shown) if 'Other' has something that isn't a code."""
+        """The chosen entries ("jpn" both, "jpn/a" audio only, "jpn/s" subtitles only), or None (with
+        a message shown) if 'Other' has something that isn't a code."""
         codes, bad = parse_language_codes(self.other.text())
         if bad:
             self.error.setText(f"Not a 3-letter language code: {', '.join(bad)}")
             return None
-        picked = [c for c, box in self.boxes.items() if box.isChecked()]
+        picked = []
+        for code in self.audio_boxes:
+            a, s = self.audio_boxes[code].isChecked(), self.sub_boxes[code].isChecked()
+            if a or s:
+                picked.append(code if a and s else f"{code}/{'a' if a else 's'}")
         return list(dict.fromkeys(c for c in picked + codes if c not in self._always))
 
 
@@ -434,7 +507,8 @@ class SubtitleCheckDialog(QDialog):
 
     SAMPLE_WIDTH = 380
 
-    def __init__(self, path, reports, moments, mode: str = "file", parent=None, audio=None, vlc: str | None = None):
+    def __init__(self, path, reports, moments, mode: str = "file", parent=None, audio=None, vlc: str | None = None,
+                 read_as: dict | None = None):
         super().__init__(parent)
         from discrip import subcheck, vlcplay
         self.reports, self.path, self.vlc = reports, Path(path), vlc
@@ -472,15 +546,38 @@ class SubtitleCheckDialog(QDialog):
         grid = QGridLayout(grid_host)
         busiest = max(reports, key=lambda r: r.lines) if reports else None
         self.boxes: list[QCheckBox] = []
+        self.lang_boxes: list[QComboBox] = []        # "really is": fix a wrong language tag (not for a disc sample)
+        from discrip import sublang
+        from discrip.tracks import lang_name
+        from discrip.verify import norm_lang
+        read_as = read_as or {}
         for c, r in enumerate(reports, 1):
+            g = read_as.get(r.number)
+            reads = ""
+            suggest = None
+            if g is not None and g.lang == sublang.NOT_LATIN:
+                reads = "<br>reads as: not Latin letters (Japanese, Chinese …)"
+            elif g is not None and g.lang:
+                reads = f"<br>reads as <b>{lang_name(g.lang)}</b>"
+                if g.lang != norm_lang(r.language):
+                    reads = f"<br><b style='color:#c62828'>reads as {lang_name(g.lang)}</b>"
+                    suggest = g.lang
             box = QCheckBox(f"Subtitle {r.number}" + (f"  ({r.language})" if r.language else ""))
             box.setChecked(r is busiest)
             self.boxes.append(box)
             grid.addWidget(box, 0, c)
             info = QLabel(f"<b>{r.lines}</b> lines, {r.on_screen / 60:.1f} min on screen"
-                          + (f"<br>{r.name}" if r.name else "") + ("<br>forced" if r.forced else ""))
+                          + (f"<br>{r.name}" if r.name else "") + ("<br>forced" if r.forced else "") + reads)
             info.setTextFormat(Qt.RichText)
-            grid.addWidget(info, 1, c)
+            if mode == "disc":
+                grid.addWidget(info, 1, c)
+            else:
+                cell = QWidget()
+                cl = QVBoxLayout(cell)
+                cl.setContentsMargins(0, 0, 0, 0)
+                cl.addWidget(info)
+                cl.addWidget(self._language_box(r.language, suggest))
+                grid.addWidget(cell, 1, c)
         for i, t in enumerate(moments, 2):
             grid.addWidget(QLabel(subcheck._clock(t)), i, 0, Qt.AlignTop)
             for c, r in enumerate(reports, 1):
@@ -523,6 +620,33 @@ class SubtitleCheckDialog(QDialog):
             box.toggled.connect(self._update_ok)
         lay.addWidget(self.bb)
         self._update_ok()
+
+    def _language_box(self, tagged: str, suggest: str | None = None) -> QWidget:
+        from discrip.tracks import _LANG_NAMES, lang_name
+        from discrip.verify import norm_lang
+        row = QWidget()
+        rl = QHBoxLayout(row)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.addWidget(QLabel("Really:"))
+        box = QComboBox()
+        box.setToolTip("When the text is in another language than the tag says (tagged Japanese, but it is "
+                       "English), pick the right one: the track is re-tagged")
+        tagged = norm_lang(tagged) if tagged not in ("", "und") else "und"
+        box.addItem(f"as tagged ({lang_name(tagged)})", tagged)
+        for code in sorted((c for c in _LANG_NAMES if c and c != tagged), key=lang_name):
+            box.addItem(lang_name(code), code)
+        if suggest and box.findData(suggest) < 0:
+            box.addItem(lang_name(suggest), suggest)
+        if suggest:
+            box.setCurrentIndex(box.findData(suggest))      # the text says so: you only confirm it
+        rl.addWidget(box, 1)
+        self.lang_boxes.append(box)
+        box.currentIndexChanged.connect(self._update_ok)
+        return row
+
+    def languages(self) -> dict[int, str]:
+        """{subtitle number: language} for the tracks whose tag you corrected."""
+        return {r.number: box.currentData() for r, box in zip(self.reports, self.lang_boxes) if box.currentIndex() > 0}
 
     def _update_ok(self):
         self.bb.button(QDialogButtonBox.Ok).setEnabled(bool(self.picks()))
@@ -634,6 +758,7 @@ class SettingsDialog(QDialog):
             ("HandBrakeCLI", line("paths", "handbrake", browse="file")),
             ("mkvmerge", line("paths", "mkvmerge", browse="file")),
             ("ffprobe", line("paths", "ffprobe", browse="file")),
+            ("Subtitle Edit", line("paths", "subtitleedit", browse="file")),
         ), "Folders")
         tabs.addTab(page(
             ("Preset file", line("handbrake", "preset_file", browse="file", filt="HandBrake presets (*.json)")),
@@ -662,6 +787,9 @@ class SettingsDialog(QDialog):
             ("Same-language audio tracks", combo("languages", "duplicate_audio", "all", ["all", "first", "best", "ask"])),
             ("Same-language subtitles", combo("languages", "duplicate_subtitles", "all", ["all", "first", "best", "most", "dub", "ask"])),
             ("Keep forced subtitles", check("languages", "keep_forced_subtitles", True)),
+            ("Check DVD subtitle languages by reading them (Subtitle Edit)",
+             check("languages", "check_subtitle_text", True)),
+            ("Keep commentary audio", check("languages", "keep_commentary", True)),
             ("Minimum movie length (s)", spin("makemkv", "min_length_seconds", 3600, 0, 36000)),
             ("Title choice", combo("makemkv", "title_mode", "longest", ["longest", "all", "ask"])),
             ("Drive", line("makemkv", "drive", "disc:0")),

@@ -51,6 +51,27 @@ class EtaEstimator:
         return elapsed / done * (1.0 - fraction)
 
 
+PULSE = "<=>"
+
+
+def pulse_track(width: int, now: float) -> str:
+    """The empty part of a bar with PULSE bouncing to and fro in it (moves 4 cells a second)."""
+    if width < len(PULSE) + 1:
+        return "-" * max(0, width)
+    span = width - len(PULSE)
+    step = int(now * 4) % (2 * span)
+    pos = step if step <= span else 2 * span - step
+    return "-" * pos + PULSE + "-" * (span - pos)
+
+
+SPINNER = "|/-\\"
+
+
+def spinner(now: float) -> str:
+    """One frame of a spinner that turns about 4 times a second."""
+    return SPINNER[int(now * 4) % len(SPINNER)]
+
+
 _active: "ProgressBar | None" = None
 
 
@@ -76,7 +97,9 @@ class ProgressBar:
         self.suffix = ""
         self._visible = False
 
-    def update(self, fraction: float, suffix: str = "", eta: float | None = None) -> None:
+    def update(self, fraction: float, suffix: str = "", eta: float | None = None, pulse: bool = False) -> None:
+        """pulse: the drive is busy without progress (a hard spot): a marker slides along the empty
+        part of the bar so it is plain that it is working. The percentage stays the real one."""
         fraction = max(0.0, min(1.0, fraction))
         self.fraction, self.suffix = fraction, suffix
         if not self.enabled:
@@ -92,7 +115,7 @@ class ProgressBar:
         info = f" {fraction * 100:5.1f}%  ETA {fmt_duration(eta)} {suffix}".rstrip()
         bar_w = max(10, width - len(self.label) - len(info) - 4)
         filled = int(bar_w * fraction)
-        line = f"{self.label} [{'#' * filled}{'-' * (bar_w - filled)}]{info}"
+        line = f"{self.label} [{'#' * filled}{pulse_track(bar_w - filled, now) if pulse else '-' * (bar_w - filled)}]{info}"
         global _active
         with self._lock:
             self.stream.write("\r" + line[: width - 1])

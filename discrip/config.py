@@ -34,6 +34,7 @@ class PathsConfig:
     handbrake: str = ""
     mkvmerge: str = ""
     ffprobe: str = ""
+    subtitleedit: str = ""      # optional: reads DVD/Blu-ray subtitle pictures as text, to check their language
 
 
 @dataclass
@@ -66,13 +67,47 @@ class LanguagesConfig:
     # Forced subtitles (only signs / foreign-language lines). False = drop them when the same
     # language has a full subtitle track (a language with only a forced track keeps it).
     keep_forced_subtitles: bool = True
+    # Read a few minutes of each DVD subtitle track as text (with Subtitle Edit, when it is installed)
+    # and re-tag a track whose text is in another language than its tag (One Piece: tagged Japanese,
+    # but English). False = trust the tags (and the line counts).
+    check_subtitle_text: bool = True
+    # Commentary audio (MakeMKV's "director's comments" tracks). False = not ripped at all. A
+    # commentary that runs for only part of a DVD play-all title (One Piece: episode 1 only) breaks
+    # the timestamps of an episode cut where it has no audio, so false is the safe choice for those.
+    keep_commentary: bool = True
+    extra: list[str] = field(default_factory=list)    # one-time languages added for this disc (with_extra)
 
     def with_extra(self, codes: list[str]) -> LanguagesConfig:
-        """A copy that also keeps `codes` (audio and subtitles), e.g. German for one disc."""
+        """A copy that also keeps `codes`, e.g. German for one disc: "ger" = audio and subtitles,
+        "ger/a" = audio only, "ger/s" = subtitles only (see split_extra)."""
         if not codes:
             return self
-        add = lambda lst: lst + [c for c in codes if c not in lst]   # noqa: E731
-        return replace(self, audio=add(self.audio), subtitles=add(self.subtitles))
+        audio, subs = split_extra(codes)
+        add = lambda lst, new: lst + [c for c in new if c not in lst]   # noqa: E731
+        return replace(self, audio=add(self.audio, audio), subtitles=add(self.subtitles, subs),
+                       extra=add(self.extra, list(dict.fromkeys(audio + subs))))
+
+    def own_subtitles(self) -> list[str]:
+        """The subtitle languages from Settings, without this disc's one-time extras."""
+        return [c for c in self.subtitles if c not in self.extra]
+
+
+def split_extra(codes: list[str]) -> tuple[list[str], list[str]]:
+    """(audio codes, subtitle codes) from one-time extras: "jpn" both, "jpn/a" audio, "jpn/s" subtitles."""
+    audio, subs = [], []
+    for entry in codes:
+        code, _, kind = entry.partition("/")
+        if kind in ("", "a") and code not in audio:
+            audio.append(code)
+        if kind in ("", "s") and code not in subs:
+            subs.append(code)
+    return audio, subs
+
+
+def describe_extra(codes: list[str]) -> str:
+    """'jpn (audio), ger' for the window and the log."""
+    names = {"a": " (audio)", "s": " (subtitles)"}
+    return ", ".join(c.partition("/")[0] + names.get(c.partition("/")[2], "") for c in codes)
 
 
 def parse_language_codes(text: str) -> tuple[list[str], list[str]]:
@@ -378,6 +413,7 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         handbrake=s.str("handbrake"),
         mkvmerge=s.str("mkvmerge"),
         ffprobe=s.str("ffprobe"),
+        subtitleedit=s.str("subtitleedit"),
     )
     s.warn_unknown(warnings)
 
@@ -405,6 +441,8 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         duplicate_audio=s.choice("duplicate_audio", "all", DUPLICATE_MODES),
         duplicate_subtitles=s.choice("duplicate_subtitles", "all", SUBTITLE_MODES),
         keep_forced_subtitles=s.bool("keep_forced_subtitles", True),
+        check_subtitle_text=s.bool("check_subtitle_text", True),
+        keep_commentary=s.bool("keep_commentary", True),
     )
     if not langs.audio:
         errors.append("[languages] audio must list at least one language")

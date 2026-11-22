@@ -3,6 +3,7 @@
 
   mkvextract <file> chapters --simple <out>     chapter times ("chapters": [seconds, ...])
   mkvextract <file> tracks <id>:<out.sup> ...   a PGS stream with that track's "lines" events
+  mkvextract <file> timestamps_v2 <id>:<out> ... one timestamp per "lines" event
 """
 
 import json
@@ -36,6 +37,17 @@ def main(argv):
             t = tracks[int(tid)]
             with open(out, "wb") as fh:
                 fh.write(make_sup(int(t.get("lines", 3))))
+            if t.get("text"):                           # the language its pictures read as (fake_subtitleedit)
+                with open(out + ".text", "w") as fh:
+                    fh.write(t["text"])
+        return 0
+    if argv[1] == "timestamps_v2":
+        tracks = info["tracks"]
+        for spec in argv[2:]:
+            tid, out = spec.split(":", 1)
+            with open(out, "w") as fh:
+                fh.write("# timestamp format v2\n")
+                fh.writelines(f"{i * 1000}\n" for i in range(int(tracks[int(tid)].get("lines", 3))))
         return 0
     print(f"unsupported: {argv[1:]}")
     return 2

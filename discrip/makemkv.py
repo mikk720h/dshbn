@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import tempfile
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -97,12 +98,111 @@ def is_read_error(text: str) -> bool:
     return any(w in t for w in READ_ERROR_WORDS)
 
 
+PAUSE_AFTER = 20.0      # seconds without progress before the drive counts as paused on a hard spot
+
+
+PAUSE_TEXT = "Drive is re-reading a hard-to-read spot"
+
+
+def is_pause_status(status: str) -> bool:
+    return status.startswith(PAUSE_TEXT)
+
+
+STUCK_AFTER = 180.0     # seconds without a single read from the drive before it "may be stuck"
+READ_SAMPLE = 5.0       # how often the drive's read count is looked at during a pause
+
+
+def pause_message(seconds: float, reads: int | None = None, silent: float | None = None) -> str:
+    """What the progress line says while the drive is stuck re-reading a spot. `reads`: reads
+    MakeMKV made in the last minute; `silent`: seconds since its last read (None: unknown)."""
+    text = f"{PAUSE_TEXT}: paused {fmt_duration(seconds)}"
+    if silent is not None and silent >= STUCK_AFTER:
+        return f"{text}; no answer from the drive for {fmt_duration(silent)}: it may be stuck (Ctrl-C stops the rip)"
+    if reads:
+        return f"{text}; the drive is still trying ({reads} read{'s' if reads != 1 else ''} in the last minute)"
+    return f"{text}; it carries on by itself"
+
+
+class DriveActivity:
+    """Watches MakeMKV's read count during a pause: still rising = the drive is being asked
+    again and again (a hard spot); flat for STUCK_AFTER = the drive may have hung."""
+
+    def __init__(self, count: Callable[[], int | None], clock=time.monotonic):
+        self.count, self.clock = count, clock
+        self.samples: list[tuple[float, int]] = []
+        self.changed: float | None = None
+        self.next_at = 0.0
+
+    def reset(self) -> None:
+        self.samples, self.changed, self.next_at = [], None, 0.0
+
+    def sample(self) -> None:
+        now = self.clock()
+        if now < self.next_at:
+            return
+        self.next_at = now + READ_SAMPLE
+        n = self.count()
+        if n is None:
+            return
+        if not self.samples or n != self.samples[-1][1]:
+            self.changed = now
+        self.samples.append((now, n))
+        while len(self.samples) > 2 and self.samples[1][0] <= now - 60:
+            del self.samples[0]             # keep one sample from a minute ago, or the oldest
+
+    def reads_last_minute(self) -> int | None:
+        if len(self.samples) < 2:
+            return None
+        return self.samples[-1][1] - self.samples[0][1]
+
+    def silent_for(self) -> float | None:
+        if len(self.samples) < 2 or self.changed is None:
+            return None
+        return self.clock() - self.changed
+
+
+class RipEta:
+    """Time left for a rip, measured only while the drive moves: a pause on a hard-to-read spot
+    doesn't make the rest of the rip look slow (nor the pause itself count as speed)."""
+
+    def __init__(self, clock=time.monotonic, min_progress: float = 0.01, min_seconds: float = 3.0):
+        self.clock = clock
+        self.min_progress, self.min_seconds = min_progress, min_seconds
+        self.t0: float | None = None
+        self.f0 = 0.0
+        self.paused_total = 0.0
+
+    def pause_ended(self, seconds: float) -> None:
+        self.paused_total += seconds
+
+    def update(self, fraction: float, waiting: float | None = None) -> float | None:
+        """Seconds left; `waiting`: how long the drive has been paused now (None = it moves)."""
+        now = self.clock()
+        fraction = max(0.0, min(1.0, fraction))
+        if fraction >= 1.0:
+            return 0.0
+        if self.t0 is None:
+            if fraction <= 0:
+                return None
+            self.t0, self.f0 = now, fraction
+        moving = now - self.t0 - self.paused_total - (waiting or 0.0)
+        done = fraction - self.f0
+        if done < self.min_progress or moving < self.min_seconds:
+            return None
+        return moving / done * (1.0 - fraction)
+
+
 def rip_title(tool: Tool, source: str, title: Title, out_dir: Path, min_length: int,
               extra: list[str] | None = None, on_progress: ProgressCallback | None = None,
-              stats: dict | None = None) -> Path:
+              stats: dict | None = None, on_eta: Callable[[float | None], None] | None = None) -> Path:
     """`makemkvcon -r --progress=-same mkv <source> <id> <dir>`; returns the new .mkv.
 
     Progress goes to `on_progress` (UI-independent); without one a terminal bar is drawn.
+    While the drive makes no progress for PAUSE_AFTER seconds (a scratch or a hard-to-read spot
+    it retries by itself), the status says so and counts the time; every such pause is added to
+    stats["pauses"] as {"at": fraction, "seconds": ...}. The time left (the pauses left out of the
+    speed) goes to `on_eta` (seconds, or None while it's too early to tell) right before each
+    progress call.
     """
     out_dir = long_path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -110,13 +210,60 @@ def rip_title(tool: Tool, source: str, title: Title, out_dir: Path, min_length: 
     bar = None if on_progress else ProgressBar(f"Ripping title {title.id}")
     state = ProgressState()
     errors: list[str] = []
+    lock = threading.Lock()
+    moved = {"value": -1.0, "at": time.monotonic(), "paused": False}
+    done = threading.Event()
+    eta = RipEta()
+    child: dict = {}
+    activity = DriveActivity(lambda: proc.read_count(child["pid"]) if "pid" in child else None)
+
+    def show(fraction: float, status: str) -> None:
+        waiting = time.monotonic() - moved["at"] if moved["paused"] else None
+        left = eta.update(fraction, waiting)
+        if on_progress:
+            if on_eta:
+                on_eta(left)
+            on_progress(fraction, status)
+        else:
+            bar.update(fraction, status if moved["paused"] else status[:30], eta=left, pulse=moved["paused"])
+
+    def end_pause(now: float) -> None:
+        seconds = now - moved["at"]
+        eta.pause_ended(seconds)
+        activity.reset()
+        moved.pop("stuck_said", None)
+        log.info("The drive paused %s at %.1f%% (a hard-to-read spot) and carried on", fmt_duration(seconds),
+                 moved["value"] * 100)
+        if stats is not None:
+            stats.setdefault("pauses", []).append({"at": round(moved["value"], 4), "seconds": round(seconds)})
+
+    def watch() -> None:
+        while not done.wait(0.25):      # often enough for the moving marker to look smooth
+            with lock:
+                now = time.monotonic()
+                if not 0 < moved["value"] < 0.999 or now - moved["at"] < PAUSE_AFTER:
+                    continue            # not while MakeMKV opens the disc or finishes the file
+                if not moved["paused"]:
+                    log.warning("No progress for %d s at %.1f%%: the drive is re-reading a hard-to-read spot",
+                                PAUSE_AFTER, moved["value"] * 100)
+                moved["paused"] = True
+                activity.sample()
+                silent = activity.silent_for()
+                if silent is not None and silent >= STUCK_AFTER and not moved.get("stuck_said"):
+                    moved["stuck_said"] = True
+                    log.warning("The drive hasn't answered MakeMKV for %s: it may be stuck. Ctrl-C stops the "
+                                "rip; clean the disc and try again", fmt_duration(silent))
+                show(moved["value"], pause_message(now - moved["at"], activity.reads_last_minute(), silent))
 
     def on_line(line: str) -> None:
         if state.feed(line):
-            if on_progress:
-                on_progress(state.total, state.current_task)
-            else:
-                bar.update(state.total, state.current_task[:30])
+            with lock:
+                now = time.monotonic()
+                if (state.total, state.current) != moved.get("seen"):
+                    if moved["paused"]:
+                        end_pause(now)
+                    moved.update(value=state.total, seen=(state.total, state.current), at=now, paused=False)
+                show(state.total, state.current_task)
             return
         m = message_text(line)
         if m:
@@ -131,9 +278,15 @@ def rip_title(tool: Tool, source: str, title: Title, out_dir: Path, min_length: 
     cmd = tool.cmd("-r", "--progress=-same", *(extra or []), f"--minlength={min_length}",
                    "mkv", source, str(title.id), str(out_dir))
     log.info("Ripping title %d to %s", title.id, out_dir)
+    threading.Thread(target=watch, name="rip-pause-watch", daemon=True).start()
     try:
-        rc = proc.stream(cmd, on_line, check=False)
+        rc = proc.stream(cmd, on_line, check=False, on_start=lambda p: child.update(pid=p.pid))
     finally:
+        done.set()
+        with lock:
+            if moved["paused"]:
+                end_pause(time.monotonic())
+                moved["paused"] = False
         if bar:
             bar.done()
     new = sorted((p for p in out_dir.glob("*.mkv") if p.name not in before), key=lambda p: p.stat().st_mtime)
@@ -179,8 +332,47 @@ def language_rule(cfg: Config, tool: Tool):
         yield []
 
 
+@contextlib.contextmanager
+def every_subtitle(cfg: Config, tool: Tool, extra: list[str]):
+    """Inside language_rule: rip every subtitle track (any language) for the rips in this block.
+    Yields (makemkvcon args, True) — or (extra, False) when the rule can't be changed (a
+    selection_rule set by hand, or a profile that can't be rewritten)."""
+    if cfg.makemkv.selection_rule or not cfg.languages.subtitles:
+        yield extra, False
+        return
+    rule = build_selection(cfg.languages, all_subtitles=True)
+    if any(a.startswith("--profile=") for a in extra):
+        default_xml, _ = _PROFILE_SUPPORT.get(tuple(tool.argv), (None, None))
+        if default_xml is None:
+            yield extra, False
+            return
+        with tempfile.TemporaryDirectory(prefix="discrip-") as tmp:
+            path = Path(tmp) / "discrip-subtitles.mmcp.xml"
+            path.write_text(make_profile(default_xml, rule), encoding="utf-8")
+            log.info("MakeMKV track rule for this title: %s", rule)
+            yield [a for a in extra if not a.startswith("--profile=")] + [f"--profile={path}"], True
+        return
+    backend = settings_backend(cfg.makemkv.settings_file)
+    saved = backend.read([KEY_SELECTION])
+    log.info("MakeMKV track rule for this title: %s", rule)
+    backend.write({KEY_SELECTION: rule})      # language_rule's backup still holds your own setting
+    try:
+        yield extra, True
+    finally:
+        backend.write(saved)
+
+
+_PROFILE_SUPPORT: dict[tuple, tuple[str | None, bool | None]] = {}   # per makemkvcon: (default xml, --profile works)
+
+
 def _try_profile(tool: Tool, rule: str, tmp: Path, required: bool) -> list[str] | None:
-    default_xml = find_default_profile(tool)
+    """Looked up once per makemkvcon: asking makemkvcon whether it knows --profile starts it, which
+    takes seconds, and every disc needs the answer twice (scan, then rip)."""
+    key = tuple(tool.argv)
+    default_xml, supported = _PROFILE_SUPPORT.get(key, (None, None))
+    if key not in _PROFILE_SUPPORT:
+        default_xml = find_default_profile(tool)
+    _PROFILE_SUPPORT[key] = (default_xml, supported)
     if default_xml is None:
         if required:
             raise MakeMKVError("selection_method = 'profile' but MakeMKV's default.mmcp.xml was not found")
@@ -188,7 +380,10 @@ def _try_profile(tool: Tool, rule: str, tmp: Path, required: bool) -> list[str] 
         return None
     path = tmp / "discrip.mmcp.xml"
     path.write_text(make_profile(default_xml, rule), encoding="utf-8")
-    if not profile_supported(tool, path):
+    if supported is None:
+        supported = profile_supported(tool, path)
+        _PROFILE_SUPPORT[key] = (default_xml, supported)
+    if not supported:
         if required:
             raise MakeMKVError("This makemkvcon does not support --profile; use selection_method = 'settings'")
         log.debug("makemkvcon has no --profile; using the settings method")
