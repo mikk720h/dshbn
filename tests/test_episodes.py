@@ -170,9 +170,56 @@ class RetryTests(unittest.TestCase):
             with mock.patch.object(makemkv, "rip_title", rip):
                 out = pipeline._rip_with_retry(cfg, tools, sc, SimpleNamespace(id=0), raw, [], ScriptedUI())
             self.assertEqual(out.name, "whole_t00.mkv")
-            self.assertEqual(seen, [None, pipeline.RETRY_READS])
+            self.assertEqual(seen, ["10", str(pipeline.RETRY_READS)])     # few re-reads first, many on the retry
             self.assertFalse((raw / "half_t00.mkv").exists())
             self.assertIsNone(backend.read([mkvsettings.KEY_READ_RETRIES]).get(mkvsettings.KEY_READ_RETRIES))
+
+    def test_own_high_retry_count_is_used_only_on_the_second_try(self):
+        # MakeMKV set to 99 re-reads: the first try still uses 10 (fast), the retry uses the 99
+        from unittest import mock
+        from discrip import makemkv, mkvsettings
+        with tempfile.TemporaryDirectory() as d:
+            cfg = make_config(Path(d))
+            backend = mkvsettings.settings_backend(cfg.makemkv.settings_file)
+            backend.write({mkvsettings.KEY_READ_RETRIES: "99"})
+            seen = []
+            raw = Path(d) / "raw"
+            raw.mkdir()
+
+            def rip(*a, stats=None, **k):
+                seen.append(backend.read([mkvsettings.KEY_READ_RETRIES]).get(mkvsettings.KEY_READ_RETRIES))
+                if len(seen) == 1:
+                    stats["read_errors"] = 3
+                    raise makemkv.MakeMKVError("failed")
+                out = raw / "ok_t00.mkv"
+                out.write_bytes(b"y")
+                return out
+            with mock.patch.object(makemkv, "rip_title", rip):
+                pipeline._rip_with_retry(cfg, SimpleNamespace(makemkvcon="x"), SimpleNamespace(stats={}, source="disc:0"),
+                                         SimpleNamespace(id=0), raw, [], ScriptedUI())
+            self.assertEqual(seen, ["10", "99"])
+            self.assertEqual(backend.read([mkvsettings.KEY_READ_RETRIES])[mkvsettings.KEY_READ_RETRIES], "99")
+
+    def test_read_retries_zero_leaves_makemkv_alone(self):
+        from unittest import mock
+        from discrip import makemkv, mkvsettings
+        with tempfile.TemporaryDirectory() as d:
+            cfg = make_config(Path(d), makemkv={"read_retries": 0})
+            backend = mkvsettings.settings_backend(cfg.makemkv.settings_file)
+            backend.write({mkvsettings.KEY_READ_RETRIES: "99"})
+            seen = []
+            raw = Path(d) / "raw"
+            raw.mkdir()
+
+            def rip(*a, stats=None, **k):
+                seen.append(backend.read([mkvsettings.KEY_READ_RETRIES]).get(mkvsettings.KEY_READ_RETRIES))
+                out = raw / "ok_t00.mkv"
+                out.write_bytes(b"y")
+                return out
+            with mock.patch.object(makemkv, "rip_title", rip):
+                pipeline._rip_with_retry(cfg, SimpleNamespace(makemkvcon="x"), SimpleNamespace(stats={}, source="disc:0"),
+                                         SimpleNamespace(id=0), raw, [], ScriptedUI())
+            self.assertEqual(seen, ["99"])
 
     def test_failure_without_read_errors_is_not_retried(self):
         from unittest import mock

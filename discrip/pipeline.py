@@ -159,34 +159,61 @@ def _episode_title_tag(session, plan) -> str:
     return f"{session.show} ({session.original_title}) {plan.code}" + (f" {plan.episode_title}" if plan.episode_title else "")
 
 
-RETRY_READS = "64"                  # MakeMKV's read retry count for the second try on a scratched disc
+RETRY_READS = 64                    # MakeMKV's read retry count for the second try on a scratched disc
+
+
+@contextlib.contextmanager
+def _read_retries(cfg: Config, count: int | None):
+    """MakeMKV's read retry count set to `count` while ripping, then put back. None = leave it."""
+    if not count:
+        yield
+        return
+    from discrip import mkvsettings
+    backend = mkvsettings.settings_backend(cfg.makemkv.settings_file)
+    saved = backend.read([mkvsettings.KEY_READ_RETRIES])
+    if str(saved.get(mkvsettings.KEY_READ_RETRIES) or "") == str(count):
+        yield
+        return
+    log.debug("MakeMKV read retries: %s for this rip (was %s)", count, saved.get(mkvsettings.KEY_READ_RETRIES))
+    backend.write({mkvsettings.KEY_READ_RETRIES: str(count)})
+    try:
+        yield
+    finally:
+        backend.write(saved)
+
+
+def _own_retries(cfg: Config) -> int:
+    """The read retry count MakeMKV is set to (0 when unknown)."""
+    from discrip import mkvsettings
+    try:
+        value = mkvsettings.settings_backend(cfg.makemkv.settings_file).read([mkvsettings.KEY_READ_RETRIES])
+        return int(value.get(mkvsettings.KEY_READ_RETRIES) or 0)
+    except (OSError, ValueError):
+        return 0
 
 
 def _rip_with_retry(cfg: Config, tools: Toolset, sc, title, raw_dir: Path, extra: list[str], ui: UI) -> Path:
-    """Rip a title. When it fails *with read errors*, try once more with MakeMKV re-reading every
-    bad spot many more times (slower, but often gets through a scratched disc)."""
-    from discrip import mkvsettings
+    """Rip a title, MakeMKV re-reading a bad spot only a few times ([makemkv] read_retries), so a
+    scratch doesn't stall the rip for minutes. When that fails *with read errors*, try once more
+    with MakeMKV re-reading every bad spot many more times (slower, but often gets through)."""
     before = sc.stats.get("read_errors", 0)
     files_before = {p.name for p in Path(raw_dir).glob("*.mkv")} if Path(raw_dir).is_dir() else set()
     try:
-        return makemkv.rip_title(tools.makemkvcon, sc.source, title, raw_dir, 0, extra,
-                                 on_progress=ui.rip_progress, stats=sc.stats)
+        with _read_retries(cfg, cfg.makemkv.read_retries):
+            return makemkv.rip_title(tools.makemkvcon, sc.source, title, raw_dir, 0, extra,
+                                     on_progress=ui.rip_progress, stats=sc.stats)
     except makemkv.MakeMKVError:
         if sc.stats.get("read_errors", 0) == before or ui.cancelled():
             raise
+    retries = max(RETRY_READS, _own_retries(cfg))      # your own MakeMKV setting when it is higher
     log.warning("Title %d failed with read errors: trying once more, letting MakeMKV re-read each bad spot up "
-                "to %s times (slower)", title.id, RETRY_READS)
+                "to %d times (slower)", title.id, retries)
     for p in Path(raw_dir).glob("*.mkv"):
         if p.name not in files_before:
             p.unlink(missing_ok=True)                  # the failed attempt's half file
-    backend = mkvsettings.settings_backend(cfg.makemkv.settings_file)
-    saved = backend.read([mkvsettings.KEY_READ_RETRIES])
-    backend.write({mkvsettings.KEY_READ_RETRIES: RETRY_READS})
-    try:
+    with _read_retries(cfg, retries):
         return makemkv.rip_title(tools.makemkvcon, sc.source, title, raw_dir, 0, extra,
                                  on_progress=ui.rip_progress, stats=sc.stats)
-    finally:
-        backend.write(saved)
 
 
 def check_cancel(ui: UI) -> None:

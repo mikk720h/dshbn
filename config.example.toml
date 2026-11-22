@@ -28,6 +28,10 @@ selection_method = "settings"
 # Leave blank to generate the rule from [languages]. Only set this if your MakeMKV version
 # rejects the generated rule (discrip stops and tells you if it does).
 selection_rule = ""
+# How often MakeMKV re-reads a bad spot on the first try (MakeMKV's own default is 10; 0 = use
+# what MakeMKV is set to). Kept low so a scratch doesn't stall the rip for minutes; when the
+# first try hits read errors, discrip tries once more re-reading many more times.
+read_retries = 10
 
 [languages]
 audio         = ["dan", "eng"]     # ISO 639-2 codes

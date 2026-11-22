@@ -45,6 +45,10 @@ class MakeMKVConfig:
     selection_method: str = "settings"
     settings_file: str = ""  # blank = OS default (~/.MakeMKV/settings.conf / registry)
     selection_rule: str = ""  # blank = generated from [languages]
+    # MakeMKV's read retry count for the first try of every rip (0 = leave MakeMKV's own setting).
+    # Low = a scratched spot doesn't stall the rip; when that try hits read errors, a second try
+    # re-reads many more times.
+    read_retries: int = 10
 
 
 @dataclass
@@ -386,6 +390,7 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         selection_method=s.choice("selection_method", "settings", SELECTION_METHODS),
         settings_file=s.str("settings_file"),
         selection_rule=s.str("selection_rule").strip(),
+        read_retries=s.int("read_retries", 10, minimum=0),
     )
     if not re.match(r"^(disc:\d+|dev:.+|iso:.+|file:.+)$", mk.drive):
         errors.append(f"[makemkv] drive must look like disc:0, dev:/dev/sr0, iso:<file> or file:<folder>; got {mk.drive!r}")
