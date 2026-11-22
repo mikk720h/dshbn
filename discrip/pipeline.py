@@ -229,8 +229,8 @@ def _rip_piece(cfg: Config, tools: Toolset, sc, part, todo, raw_dir: Path, extra
         parent = sc.info.title(part.parent_id)
         wanted = [p.title for p in todo
                   if isinstance(p.title, playlist.TitlePart) and p.title.parent_id == part.parent_id]
-        log.info("Title %d holds %d wanted piece(s); ripping it once (%s), then cutting it apart", parent.id,
-                 len(wanted), parent.source_file)
+        log.info("Title %d holds %d wanted piece(s); ripping it once%s, then cutting it apart", parent.id,
+                 len(wanted), f" ({parent.source_file})" if parent.source_file else "")
         makemkv.log_track_plan(parent, cfg)
         check_cancel(ui)
         whole = _rip_with_retry(cfg, tools, sc, parent, raw_dir, extra, ui)
@@ -552,8 +552,9 @@ def _split_into(cfg, sc, plans: list, count: int, season: int, first: int,
         if mine:
             p.include, p.kind = True, "episode"
     series.renumber(new, first)
-    log.info("This disc has %d episodes (%s): title %d (%s, %s) is cut into %d", count, why, tid,
-             sc.info.title(tid).source_file, fmt_duration(sc.info.title(tid).duration), count)
+    t = sc.info.title(tid)
+    log.info("This disc has %d episodes (%s): title %d (%s) is cut into %d", count, why, tid,
+             ", ".join(x for x in (t.source_file, fmt_duration(t.duration)) if x), count)
     return new, parts
 
 

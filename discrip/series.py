@@ -384,7 +384,7 @@ def _expand_parts(plans: list[EpisodePlan], parts: dict, sc: SeriesConfig, seaso
         if not pieces:
             out.append(p)
             continue
-        src = p.title.source_file
+        src = p.title.source_file or f"title {p.title.id}"      # DVD titles have no playlist file name
         episodes = [x for x in pieces if sc.min_episode_seconds <= x.duration <= sc.max_episode_seconds]
         names = [n.strip() for n in p.episode_title.split(" / ")] if p.title_from == "thediscdb" else []
         if len(names) != len(episodes):
