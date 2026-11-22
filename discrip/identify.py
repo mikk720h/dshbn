@@ -98,13 +98,14 @@ def size_differences(sc: "DiscScan") -> list[str]:
     return out
 
 
-def scan(cfg: Config, tool: Tool, source: str, extra: list[str], db_client: TheDiscDB | None = None) -> DiscScan:
+def scan(cfg: Config, tool: Tool, source: str, extra: list[str], db_client: TheDiscDB | None = None,
+         on_progress=None) -> DiscScan:
     """makemkvcon info (min length 0, so title ids match the rip) + ContentHash + TheDiscDB."""
     drive = resolve_drive(tool, source)
     if drive is not None and not drive.has_disc:
         raise makemkv.MakeMKVError(f"No disc in {drive.drive_name or source}")
     log.info("Scanning %s%s ...", source, f" ({drive.disc_name})" if drive and drive.disc_name else "")
-    info = makemkv.disc_info(tool, source, 0, extra)
+    info = makemkv.disc_info(tool, source, 0, extra, on_progress)
     sc = DiscScan(source, info, drive)
     log.info("Disc '%s': %d titles (%s)", sc.label, len(info.titles), info.attrs.get(1, "disc"))
 

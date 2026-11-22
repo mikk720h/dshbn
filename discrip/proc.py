@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import os
 import platform
+import queue
 import subprocess
 import threading
+import time
 from collections.abc import Callable, Iterator
 
 from discrip.logsetup import log
@@ -71,13 +73,45 @@ def _read_lines(stream, split_cr: bool) -> Iterator[str]:
         yield buf.decode("utf-8", errors="replace").rstrip("\r")
 
 
+AFTER_EXIT_GRACE = 3.0        # seconds to wait for the last output once the program itself has ended
+
+
+def _reader(stream, split_cr: bool, out: queue.Queue) -> None:
+    try:
+        for line in _read_lines(stream, split_cr):
+            out.put(line)
+    except (OSError, ValueError):
+        pass
+    out.put(None)                                     # end of output
+
+
 def stream(cmd: list[str], on_line: Callable[[str], None], *, split_cr: bool = False,
            merge_stderr: bool = True, check: bool = True, keep_tail: int = 40) -> int:
-    """Run cmd, calling on_line for every output line. Kills the child if we're interrupted."""
+    """Run cmd, calling on_line for every output line. Kills the child if we're interrupted.
+
+    Ends when the program ends, even when a helper it started keeps running and holds the output
+    open (MakeMKV's Java helper for BD+ / BD-J discs does): that helper is then stopped."""
     p = _popen(cmd, merge_stderr)
     tail: list[str] = []
+    lines: queue.Queue = queue.Queue()
+    threading.Thread(target=_reader, args=(p.stdout, split_cr, lines), name="child-output", daemon=True).start()
+    ended_at = None
     try:
-        for line in _read_lines(p.stdout, split_cr):
+        while True:
+            try:
+                line = lines.get(timeout=0.5)
+            except queue.Empty:
+                if p.poll() is None:
+                    continue
+                ended_at = ended_at or time.monotonic()
+                if time.monotonic() - ended_at < AFTER_EXIT_GRACE:
+                    continue
+                left = kill_leftovers(p.pid)
+                log.debug("%s ended but its output stayed open%s", os.path.basename(cmd[0]),
+                          f"; stopped what it left running: {', '.join(left)}" if left else "")
+                break
+            if line is None:
+                break
             tail.append(line)
             if len(tail) > keep_tail:
                 del tail[0]
@@ -88,7 +122,10 @@ def stream(cmd: list[str], on_line: Callable[[str], None], *, split_cr: bool = F
         raise
     finally:
         if p.stdout:
-            p.stdout.close()
+            try:
+                p.stdout.close()
+            except OSError:
+                pass
         _forget(p)
     if check and rc != 0:
         raise ProcessError(cmd, rc, tail)
@@ -102,9 +139,74 @@ def capture(cmd: list[str], timeout: float | None = None) -> subprocess.Complete
                           timeout=timeout, stdin=subprocess.DEVNULL, **child_flags())
 
 
+def _descendants(pid: int) -> list[tuple[int, str]]:
+    """(pid, program) of every process started by `pid`, and by those (Windows; else [])."""
+    if not IS_WINDOWS:
+        return []
+    import ctypes
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD),
+                    ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_char * 260)]
+
+    k32 = ctypes.windll.kernel32                                    # type: ignore[attr-defined]
+    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    snap = k32.CreateToolhelp32Snapshot(0x2, 0)                    # TH32CS_SNAPPROCESS
+    if not snap or snap == wintypes.HANDLE(-1).value:
+        return []
+    procs = []
+    try:
+        e = Entry()
+        e.dwSize = ctypes.sizeof(Entry)
+        ok = k32.Process32First(snap, ctypes.byref(e))
+        while ok:
+            procs.append((e.th32ProcessID, e.th32ParentProcessID, e.szExeFile.decode(errors="replace")))
+            ok = k32.Process32Next(snap, ctypes.byref(e))
+    finally:
+        k32.CloseHandle(snap)
+    out, parents = [], {pid}
+    while True:
+        found = [(c, name) for c, par, name in procs if par in parents and c not in parents and c != par]
+        if not found:
+            return out
+        out += found
+        parents |= {c for c, _ in found}
+
+
+def _kill_pid(pid: int) -> None:
+    if IS_WINDOWS:
+        import ctypes
+        k32 = ctypes.windll.kernel32                                # type: ignore[attr-defined]
+        h = k32.OpenProcess(0x0001, False, pid)                     # PROCESS_TERMINATE
+        if h:
+            try:
+                k32.TerminateProcess(h, 1)
+            finally:
+                k32.CloseHandle(h)
+    else:
+        import signal
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+
+
+def kill_leftovers(pid: int) -> list[str]:
+    """Stop what a (finished or stopping) child left running; returns their program names."""
+    left = _descendants(pid)
+    for child, _ in left:
+        _kill_pid(child)
+    return [name for _, name in left]
+
+
 def terminate(p: subprocess.Popen, grace: float = 5.0) -> None:
     if p.poll() is not None:
+        kill_leftovers(p.pid)
         return
+    kill_leftovers(p.pid)              # e.g. MakeMKV's Java helper: it holds the output open
     if p in _paused:                     # a frozen process can't act on a stop request
         resume([p])
     log.debug("stopping child process %s", p.pid)

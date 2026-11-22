@@ -18,6 +18,7 @@ from discrip import handbrake, identify, makemkv, playlist, proc, series, subche
 from discrip.config import Config
 from discrip.jobqueue import DONE, FAILED, HELD, PENDING, EncodeQueue, Job, move_output
 from discrip.logsetup import log
+from discrip.progress import fmt_duration
 from discrip.naming import clean_label, edition_label, long_path, movie_name, plan_movie_outputs, safe_name
 from discrip.thediscdb import TheDiscDB
 from discrip.titlepick import KnownDiscs, find_by_source, match_db_titles, remember
@@ -74,6 +75,7 @@ class RipOptions:
     encode: bool = True
     extra_languages: list[str] = field(default_factory=list)   # this disc only, on top of [languages]
     subtitle_pick: list[int] = field(default_factory=list)     # picked in the disc check (this rip only)
+    episodes: int = 0               # "this disc has N episodes": cut the play-all title into N (0 = find out)
 
 
 @dataclass
@@ -286,7 +288,7 @@ def _rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipO
                         "will. Clear selection_rule to rip them too.", ", ".join(opts.extra_languages))
     retry_with = None
     with _rip_slot(queue, cfg), makemkv.language_rule(cfg, tools.makemkvcon) as extra:
-        sc = identify.scan(cfg, tools.makemkvcon, source, extra, db_client)
+        sc = identify.scan(cfg, tools.makemkvcon, source, extra, db_client, on_progress=ui.rip_progress)
         other = missing_audio_languages(cfg, sc)
         if other:
             answer = ui.confirm(f"'{sc.label}' has no {'/'.join(cfg.languages.audio)} audio, only "
@@ -301,7 +303,11 @@ def _rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipO
     with _rip_slot(queue, cfg), makemkv.language_rule(cfg, tools.makemkvcon) as extra:
         store = series.SessionStore(cfg.state_dir)
         session = store.active()
-        guess = series.detect_mode(sc.info, sc.db, cfg.series, opts.mode, session_active=session is not None)
+        kind, why = ("", "")
+        if opts.mode not in ("movie", "series") and not (sc.db and sc.db.media_type) and session is None:
+            kind, why = series.name_kind(sc.label, cfg.tmdb.api_key)
+        guess = series.detect_mode(sc.info, sc.db, cfg.series, opts.mode, session_active=session is not None,
+                                   name_kind=kind, name_reason=why)
         mode = guess.mode
         if guess.confirm:
             other = "movie" if mode == "series" else "series"
@@ -423,6 +429,11 @@ def _series_session(cfg, ui, sc, store, session):
         if switch is not False:                    # yes, or nobody to ask: TheDiscDB knows best
             log.info("'%s' is season %d: switching the session to season %d", sc.label, db.season, db.season)
             return store.start(session.show, db.season, year=session.year or db.year), False
+    if session and series.label_season(sc.label) == session.season \
+            and series.same_show(series.show_from_label(sc.label), session.show):
+        log.info("'%s' is %s season %d: continuing the session (next episode %d)", sc.label, session.show,
+                 session.season, session.next_episode)
+        return session, False
     if session:
         keep = ui.confirm(f"Continue the series session '{session.show}' season {session.season} "
                           f"(next episode {session.next_episode})? No = start a new session")
@@ -436,12 +447,20 @@ def _series_session(cfg, ui, sc, store, session):
         season = seasons.most_common(1)[0][0] if seasons else 1
         log.info("Starting series session from TheDiscDB: %s season %d", db.media_title, season)
         return store.start(db.media_title, season, year=db.year), False
-    show = ui.ask_text("Show name", clean_label(sc.label))
+    named_season = series.label_season(sc.label)
+    if named_season is not None and series.label_starts_season(sc.label) and series.show_from_label(sc.label):
+        # 'ONE_PIECE_S1_P1_D1': show, season and first episode all come from the label
+        show = series.tmdb_show_name(cfg.tmdb.api_key, series.show_from_label(sc.label))
+        log.info("Starting series session from the disc name: %s season %d, from episode 1 (change it in the "
+                 "episode review)", show, named_season)
+        return store.start(show, named_season, 1), False
+    show = ui.ask_text("Show name", series.tmdb_show_name(cfg.tmdb.api_key, series.show_from_label(sc.label)))
+    label_season = named_season or 1
     if show is None:  # nobody to ask
-        s = store.start(clean_label(sc.label) or "Unknown Show", 1)
+        s = store.start(series.show_from_label(sc.label) or "Unknown Show", label_season)
         log.warning("No series session and nobody to ask: using '%s' season 1 — naming held for review", s.show)
         return s, True
-    season_txt = ui.ask_text("Season number", "1") or "1"
+    season_txt = ui.ask_text("Season number", str(label_season)) or str(label_season)
     try:
         season = int(season_txt)
     except ValueError:
@@ -467,6 +486,75 @@ def episode_parts(cfg: Config, sc) -> dict:
                          title.source_file or f"title {tid}", dt.episode, dt.episode_last)
                 parts[tid] = playlist.chapter_parts(title, count)
     return parts
+
+
+def play_all_parts(cfg: Config, sc, count: int) -> tuple[int, list] | None:
+    """(title id, pieces) to cut the disc's play-all title into `count` episodes: the longest title
+    long enough for them. On a Blu-ray whose playlist has exactly `count` clips, the clips are the
+    episodes; otherwise equal pieces moved onto the chapter marks after the rip."""
+    se = cfg.series
+    fits = [t for t in sc.info.titles if count * se.min_episode_seconds <= t.duration <= count * se.max_episode_seconds]
+    if not fits:
+        return None
+    title = max(fits, key=lambda t: (t.duration, -t.id))
+    if sc.kind in (None, "bluray") and sc.mount is not None:
+        clips = playlist.disc_clips(sc.mount, sc.info).get(title.id) or []
+        if len(clips) == count:
+            return title.id, playlist.make_parts(title, clips)
+    if title.chapters < count:
+        log.warning("%s has only %d chapters: it can't be cut into %d episodes",
+                    title.source_file or f"title {title.id}", title.chapters, count)
+        return None
+    return title.id, playlist.chapter_parts(title, count)
+
+
+PLAY_ALL_FIT = 0.15      # the play-all may be off by 15% of one episode from a whole number of them
+
+
+def guess_play_all_count(cfg: Config, sc, plans: list) -> int:
+    """How many episodes the play-all title holds, when it clearly holds more than the separate
+    episode titles found (a DVD with a 7-episode play-all and just one lone episode title); else 0.
+
+    The episode length is taken from the episode titles found; the longest title must be a whole
+    number of those long and have a chapter mark for each."""
+    se = cfg.series
+    found = [p for p in plans if p.include and p.kind == "episode"]
+    lengths = sorted(p.title.duration for p in found if se.min_episode_seconds <= p.title.duration <= se.max_episode_seconds)
+    if not lengths:
+        return 0
+    each = lengths[len(lengths) // 2]
+    longest = max(sc.info.titles, key=lambda t: (t.duration, -t.id))
+    count = round(longest.duration / each)
+    have = len(series.covered(found))
+    if count <= max(1, have) or abs(longest.duration - count * each) > PLAY_ALL_FIT * each:
+        return 0
+    if longest.chapters < count:
+        return 0
+    log.info("Title %d (%s) is about %d episodes long (%s each) but only %d separate episode title(s) were "
+             "found: it is cut into %d", longest.id, fmt_duration(longest.duration), count, fmt_duration(each),
+             have, count)
+    return count
+
+
+def _split_into(cfg, sc, plans: list, count: int, season: int, first: int,
+                why: str = "you said") -> tuple[list, dict] | None:
+    """The plans with the play-all title cut into `count` episodes, everything else left out."""
+    found = play_all_parts(cfg, sc, count)
+    if found is None:
+        return None
+    tid, pieces = found
+    parts = {tid: pieces}
+    new, _ = series.plan_episodes(sc.info, cfg.series, season, first, None, parts=parts)
+    for p in new:
+        mine = isinstance(p.title, playlist.TitlePart) and p.title.parent_id == tid
+        if p.kind == "episode" and not mine and p.include:
+            p.include, p.note = False, f"not ripped: title {tid} is cut into {count} episodes instead"
+        if mine:
+            p.include, p.kind = True, "episode"
+    series.renumber(new, first)
+    log.info("This disc has %d episodes (%s): title %d (%s, %s) is cut into %d", count, why, tid,
+             sc.info.title(tid).source_file, fmt_duration(sc.info.title(tid).duration), count)
+    return new, parts
 
 
 def _find_piece(parts: dict, source_file: str):
@@ -513,6 +601,23 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
         # (right even when disc 3 is ripped before disc 2)
         first = identify.first_episode_from_db(cfg, sc, db_client) or session.next_episode
         plans, source = series.plan_episodes(sc.info, cfg.series, session.season, first, sc.db, parts=parts)
+        have = len(series.covered([p for p in plans if p.include and p.kind == "episode"]))
+        if opts.episodes and have != opts.episodes:
+            split = _split_into(cfg, sc, plans, opts.episodes, session.season, first)
+            if split is None:
+                log.warning("You said this disc has %d episodes, but no title is long enough to hold them "
+                            "(found %d): ripping what was found", opts.episodes, have)
+            else:
+                (plans, parts), source = split, "you"
+        elif opts.episodes:
+            log.info("This disc has %d episodes (you said), and %d separate titles were found: nothing to cut",
+                     opts.episodes, have)
+        elif source == "heuristic" and not parts:
+            count = guess_play_all_count(cfg, sc, plans)
+            split = _split_into(cfg, sc, plans, count, session.season, first, "guessed from the play-all length") \
+                if count else None
+            if split is not None:
+                plans, parts = split
     if cfg.tmdb.api_key:
         series.tmdb_fill_titles(session, cfg.tmdb.api_key)
         if not session.original_language:

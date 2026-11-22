@@ -405,6 +405,26 @@ poll_interval_seconds = 2
         finally:
             theme.apply(app, "light")
 
+    def test_email_checkbox(self):
+        from discrip import mailer
+        from discrip.gui import mainwindow
+        with mock.patch.object(mainwindow.QMessageBox, "information") as told,                 mock.patch.object(self.win, "open_settings") as settings:
+            self.win.mail_box.setChecked(True)                    # no address/password yet
+        told.assert_called_once()
+        settings.assert_called_once()
+        self.assertFalse(self.win.mail_box.isChecked())
+        self.assertFalse(self.win.cfg.email.enabled)
+        self.win.cfg.email.address = "me@example.com"
+        mailer.save_password(self.win.cfg.state_dir, "app password")
+        text = self.cfg.source.read_text()
+        self.cfg.source.write_text(text + '\n[email]\naddress = "me@example.com"\n')
+        self.win.mail_box.setChecked(True)
+        self.assertTrue(self.win.cfg.email.enabled)
+        self.assertTrue(self.win.worker.cfg.email.enabled)
+        self.assertIn("enabled = true", self.cfg.source.read_text().split("[email]")[1])
+        self.win.mail_box.setChecked(False)
+        self.assertIn("enabled = false", self.cfg.source.read_text().split("[email]")[1])
+
     def test_drag_to_reorder_the_queue(self):
         from discrip.jobqueue import Job
         self.win.worker.stop()
@@ -498,16 +518,48 @@ poll_interval_seconds = 2
             return mock.Mock(mimeData=lambda: data)
         self.assertEqual(self.win._dropped(event(iso)), ("iso", iso))
         self.assertEqual(self.win._dropped(event(disc)), ("folder", disc))
-        self.assertEqual(self.win._dropped(event(mkv)), ("mkv", mkv))
+        self.assertEqual(self.win._dropped(event(mkv)), ("videos", [mkv]))
         self.assertIsNone(self.win._dropped(event(other)))
         with mock.patch.object(self.win, "start_rip") as start:
             self.win.dropEvent(event(iso))
             self.win.dropEvent(event(disc))
         self.assertEqual([c.args[0] for c in start.call_args_list], [f"iso:{iso}", f"file:{disc}"])
-        with mock.patch("PySide6.QtWidgets.QInputDialog.getText", return_value=("Some Film (2001)", True)):
+        from discrip.gui import mainwindow
+
+        def accept(dlg):
+            dlg.name_edits[0].setText("Some Film (2001)")
+            return QDialog.Accepted
+        with mock.patch.object(mainwindow.AddFilesDialog, "exec", accept):
             self.win.dropEvent(event(mkv))
         job = self.win.queue.jobs[-1]
         self.assertEqual((job.src, Path(job.dst).name, job.delete_raw), (str(mkv), "Some Film (2001).mkv", False))
+
+    def test_add_files_and_folders_to_encode(self):
+        from discrip.gui import mainwindow
+        folder = self.dir / "old rips"
+        (folder / "Season 01").mkdir(parents=True)
+        (folder / "The.Matrix.1999.1080p.BluRay.mkv").write_bytes(b"x")
+        (folder / "Season 01" / "Matador.S01E02.Title.mkv").write_bytes(b"x")
+        (folder / "notes.txt").write_text("x")
+        seen = {}
+
+        def accept(dlg):
+            seen["rows"] = [(e.kind, e.name) for e in dlg.values()]
+            dlg.disc_boxes[0].setCurrentIndex(1)                     # the episode came from a DVD
+            dlg.delete_box.setChecked(True)
+            return QDialog.Accepted
+        with mock.patch.object(mainwindow.AddFilesDialog, "exec", accept):
+            self.assertEqual(self.win.add_to_queue([folder]), 2)
+        self.assertEqual(seen["rows"], [("episode", "Matador - S01E02 - Title"), ("movie", "The Matrix (1999)")])
+        ep, movie = self.win.queue.jobs[-2:]
+        self.assertEqual(Path(ep.dst).relative_to(self.win.cfg.paths.series_dir).as_posix(),
+                         "Matador/Season 01/Matador - S01E02 - Title.mkv")
+        self.assertEqual(Path(movie.dst).name, "The Matrix (1999).mkv")
+        self.assertTrue(ep.delete_raw and movie.delete_raw)
+        self.assertEqual(ep.kind, "episode")
+        with mock.patch.object(mainwindow.QMessageBox, "information") as told:
+            self.assertEqual(self.win.add_to_queue([self.dir / "empty"]), 0)
+        told.assert_called_once()
 
     def test_double_click_plays_a_finished_file(self):
         from discrip.jobqueue import DONE, Job

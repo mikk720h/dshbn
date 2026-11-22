@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -33,11 +34,22 @@ def list_drives(tool: Tool) -> list[Drive]:
     return [d for d in parse_info(res.stdout.splitlines()).drives if d.present]
 
 
-def disc_info(tool: Tool, source: str, min_length: int, extra: list[str] | None = None) -> DiscInfo:
-    """Scan the disc (`makemkvcon -r info <source>`)."""
+def disc_info(tool: Tool, source: str, min_length: int, extra: list[str] | None = None,
+              on_progress: ProgressCallback | None = None) -> DiscInfo:
+    """Scan the disc (`makemkvcon -r info <source>`); progress (fraction, step) to on_progress."""
     lines: list[str] = []
-    cmd = tool.cmd("-r", *(extra or []), f"--minlength={min_length}", "info", source)
-    proc.stream(cmd, lines.append, check=False)
+    state = ProgressState()
+    started = time.monotonic()
+
+    def on_line(line: str) -> None:
+        if state.feed(line):
+            if on_progress:
+                on_progress(state.total, f"Scanning: {state.current_task}")
+            return
+        lines.append(line)
+    cmd = tool.cmd("-r", "--progress=-same", *(extra or []), f"--minlength={min_length}", "info", source)
+    proc.stream(cmd, on_line, check=False)
+    log.info("Disc scanned in %s", fmt_duration(time.monotonic() - started))
     info = parse_info(lines)
     for m in info.messages:
         _log_message(m.text)

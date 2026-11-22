@@ -224,6 +224,71 @@ class EpisodeReviewDialog(QDialog):
 
 # --------------------------------------------------------------------------- series session
 
+class AddFilesDialog(QDialog):
+    """Files to put in the encode queue: movie or episode, the name, and which preset (disc type)."""
+    KINDS = [("Movie", "movie"), ("Episode", "episode")]
+    DISCS = [("Blu-ray", "bluray"), ("DVD", "dvd")]
+
+    def __init__(self, entries, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Add files to encode")
+        self.resize(900, 420)
+        self.entries = list(entries)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("Check the names: a movie becomes <i>Name (Year)</i> in your movie folder, an episode "
+                             "<i>Show - S01E02 - Title</i> in your TV folder. DVD uses your DVD preset."))
+        self.table = QTableWidget(len(self.entries), 4)
+        self.table.setHorizontalHeaderLabels(["File", "Type", "Name", "Disc"])
+        self.table.verticalHeader().hide()
+        hh = self.table.horizontalHeader()
+        hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(2, QHeaderView.Stretch)
+        self.kind_boxes, self.name_edits, self.disc_boxes = [], [], []
+        for r, e in enumerate(self.entries):
+            item = QTableWidgetItem(e.path.name)
+            item.setToolTip(str(e.path))
+            item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+            self.table.setItem(r, 0, item)
+            kind = QComboBox()
+            for text, key in self.KINDS:
+                kind.addItem(text, key)
+            kind.setCurrentIndex([k for _, k in self.KINDS].index(e.kind))
+            self.table.setCellWidget(r, 1, kind)
+            name = QLineEdit(e.name)
+            self.table.setCellWidget(r, 2, name)
+            disc = QComboBox()
+            for text, key in self.DISCS:
+                disc.addItem(text, key)
+            disc.setCurrentIndex([k for _, k in self.DISCS].index(e.disc))
+            self.table.setCellWidget(r, 3, disc)
+            self.kind_boxes.append(kind)
+            self.name_edits.append(name)
+            self.disc_boxes.append(disc)
+        lay.addWidget(self.table)
+        self.delete_box = QCheckBox("Delete the original files after a verified encode")
+        lay.addWidget(self.delete_box)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText(f"Add {len(self.entries)} to the queue")
+        bb.accepted.connect(self._ok)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def values(self):
+        from discrip.addfiles import FileEntry
+        return [FileEntry(e.path, k.currentData(), n.text().strip(), d.currentData())
+                for e, k, n, d in zip(self.entries, self.kind_boxes, self.name_edits, self.disc_boxes)]
+
+    def _ok(self):
+        from discrip.addfiles import NAMED_EPISODE_RE
+        bad = [e.path.name for e in self.values()
+               if not e.name or (e.kind == "episode" and not NAMED_EPISODE_RE.match(e.name))]
+        if bad:
+            QMessageBox.warning(self, "Add files", "These need a name (an episode like "
+                                "\"Show - S01E02 - Title\"):\n" + "\n".join(bad))
+            return
+        self.accept()
+
+
 class WatchLaterDialog(QDialog):
     """Start Watch (or one rip) at a clock time, or after a wait of 1-24 hours."""
 

@@ -51,6 +51,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--year", type=int)
     s.add_argument("--title", type=int, action="append", help="rip this title id (repeatable); overrides everything")
     s.add_argument("--no-encode", action="store_true", help="only rip; queue nothing")
+    s.add_argument("--episodes", type=int, default=0, metavar="N",
+                   help="series: the disc has N episodes; the play-all title is cut into N if they aren't separate")
     s.add_argument("--no-eject", action="store_true")
     s.add_argument("--shutdown", action="store_true", help="shut the PC down when done (60-second warning; cancel with shutdown /a)")
     s.add_argument("--at", metavar="HH:MM", help="start the rip at this time (the next one: tomorrow if it has passed)")
@@ -355,7 +357,7 @@ def cmd_rip(cfg, args) -> int:
     ui = TerminalUI()
     source = args.drive or cfg.makemkv.drive
     opts = pipeline.RipOptions(source=source, name=args.name or "", year=args.year, titles=args.title,
-                               mode=args.mode, encode=not args.no_encode)
+                               mode=args.mode, encode=not args.no_encode, episodes=args.episodes)
     try:
         result = pipeline.rip_disc(cfg, tools, queue, opts, ui)
     finally:

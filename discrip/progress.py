@@ -17,6 +17,40 @@ def fmt_duration(seconds: float | None) -> str:
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
 
 
+class EtaEstimator:
+    """Guesses the time left from how fast the fraction has been moving.
+
+    The clock starts at the first update, so time spent before (scanning, waiting) doesn't
+    count. If the fraction goes backwards (a new title started), it starts over.
+    """
+
+    def __init__(self, min_progress: float = 0.01, min_seconds: float = 3.0, clock=time.monotonic):
+        self.min_progress = min_progress
+        self.min_seconds = min_seconds
+        self.clock = clock
+        self.reset()
+
+    def reset(self) -> None:
+        self._t0: float | None = None
+        self._f0 = 0.0
+        self._last = 0.0
+
+    def update(self, fraction: float) -> float | None:
+        """Returns the seconds left, or None while it's too early to guess."""
+        fraction = max(0.0, min(1.0, fraction))
+        now = self.clock()
+        if self._t0 is None or fraction < self._last - 0.02:
+            self._t0, self._f0 = now, fraction
+        self._last = fraction
+        done = fraction - self._f0
+        elapsed = now - self._t0
+        if fraction >= 1.0:
+            return 0.0
+        if done < self.min_progress or elapsed < self.min_seconds:
+            return None
+        return elapsed / done * (1.0 - fraction)
+
+
 _active: "ProgressBar | None" = None
 
 

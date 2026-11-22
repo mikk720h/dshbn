@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap, QRadialGradient
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QGridLayout, QGroupBox,
+from PySide6.QtWidgets import (QFileDialog, QSpinBox, QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QGridLayout, QGroupBox,
                                QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMainWindow, QMenu, QMessageBox,
                                QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QSystemTrayIcon,
                                QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
@@ -17,12 +17,12 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComb
 from discrip import discplatform, makemkv, pipeline, power, proc, series, sounds
 from discrip.config import Config, load_config
 from discrip.gui.bridge import Bridge, GuiUI, QtLogHandler, Request
-from discrip.gui.dialogs import (EpisodeReviewDialog, ExtraLanguageDialog, SettingsDialog, SubtitleCheckDialog,
+from discrip.gui.dialogs import (AddFilesDialog, EpisodeReviewDialog, ExtraLanguageDialog, SettingsDialog, SubtitleCheckDialog,
                                  WatchLaterDialog, StartSessionDialog, TitlePickerDialog,
                                  TrackPickerDialog)
 from discrip.jobqueue import DONE, FAILED, PENDING, RUNNING, EncodeQueue, EncodeWorker
 from discrip.logsetup import log
-from discrip.progress import fmt_duration
+from discrip.progress import EtaEstimator, fmt_duration
 from discrip.tools import ToolNotFound, detect_tools
 from discrip.watcher import watch_loop
 
@@ -160,6 +160,14 @@ class MainWindow(QMainWindow):
             modes.addWidget(rb)
             if key == "auto":
                 rb.setChecked(True)
+        modes.addSpacing(16)
+        modes.addWidget(QLabel("Episodes on disc:"))
+        self.episodes_spin = QSpinBox()
+        self.episodes_spin.setRange(0, 60)
+        self.episodes_spin.setSpecialValueText("find out")
+        self.episodes_spin.setToolTip("Series: when you know how many episodes the disc has, the play-all title is "
+                                      "cut into that many (if they aren't separate titles). Next rip only.")
+        modes.addWidget(self.episodes_spin)
         modes.addStretch()
         g.addLayout(modes, 1, 1)
         self.rip_btn = QPushButton("Rip disc")
@@ -258,6 +266,7 @@ class MainWindow(QMainWindow):
         self._enc_rate = None              # encoding seconds per second of video, from the running encode
         self._enc_seen: dict = {}          # job id -> (start time, first fraction)
         self._enc_eta = None
+        self._rip_eta = EtaEstimator()     # guesses the time left of the running rip
         self.setAcceptDrops(True)
 
         self.tabs = QTabWidget()
@@ -276,6 +285,10 @@ class MainWindow(QMainWindow):
         hh.setSectionResizeMode(2, QHeaderView.Stretch)
         ql.addWidget(self.queue_table)
         qb = QHBoxLayout()
+        self.add_files_btn = QPushButton("Add files…")
+        self.add_files_btn.setToolTip("Encode video files you already have (a folder: File > Add a folder…). "
+                                      "You can also drop files or folders on the window.")
+        self.add_files_btn.clicked.connect(self.add_files_clicked)
         self.retry_btn = QPushButton("Retry failed")
         self.clear_failed_btn = QPushButton("Clear failed")
         self.clear_failed_btn.setToolTip("Remove failed encodes from the list (raw files that are left stay on disk)")
@@ -284,7 +297,7 @@ class MainWindow(QMainWindow):
         self.rename_job_btn.setToolTip("Change the file name of the selected encode")
         self.remove_job_btn = QPushButton("Remove")
         self.remove_job_btn.setToolTip("Remove the selected encode from the list (no files are deleted)")
-        for b in (self.retry_btn, self.clear_failed_btn, self.clear_btn, self.rename_job_btn, self.remove_job_btn):
+        for b in (self.add_files_btn, self.retry_btn, self.clear_failed_btn, self.clear_btn, self.rename_job_btn, self.remove_job_btn):
             qb.addWidget(b)
         self.queue_table.setContextMenuPolicy(Qt.CustomContextMenu)
         qb.addStretch()
@@ -293,6 +306,12 @@ class MainWindow(QMainWindow):
                                      "60-second warning (you can cancel it). Not in Watch mode: it never ends.")
         self._work_seen = False
         qb.addWidget(self.shutdown_box)
+        self.mail_box = QCheckBox("E-mail me when the encodes are done")
+        self.mail_box.setToolTip("One e-mail when every encode in the queue has finished (address and app "
+                                 "password: Settings > Behaviour). Stays on until you untick it.")
+        self.mail_box.setChecked(self.cfg.email.enabled)
+        self.mail_box.toggled.connect(self.toggle_mail)
+        qb.addWidget(self.mail_box)
         ql.addLayout(qb)
         self.tabs.addTab(qw, "Encode queue")
         # series tab
@@ -324,6 +343,12 @@ class MainWindow(QMainWindow):
         menu = self.menuBar().addMenu("&File")
         act = QAction("Check &subtitles in a file…", self)
         act.triggered.connect(lambda: self.check_subtitles())
+        menu.addAction(act)
+        act = QAction("&Add files to encode…", self)
+        act.triggered.connect(self.add_files_clicked)
+        menu.addAction(act)
+        act = QAction("Add a &folder to encode…", self)
+        act.triggered.connect(self.add_folder_clicked)
         menu.addAction(act)
         act = QAction("&Settings…", self)
         act.triggered.connect(self.open_settings)
@@ -571,7 +596,9 @@ class MainWindow(QMainWindow):
         self.stop.clear()
         ui = GuiUI(self.bridge, self.stop, interactive=True)
         opts = pipeline.RipOptions(source=source or self.source, mode=self.mode,
-                                   extra_languages=list(self.extra_languages), subtitle_pick=list(self.subtitle_pick))
+                                   extra_languages=list(self.extra_languages), subtitle_pick=list(self.subtitle_pick),
+                                   episodes=self.episodes_spin.value())
+        self.episodes_spin.setValue(0)                  # next rip only
         drive = next((d for d in self.drives if d.source == opts.source), None)
         self._disc = {"label": (drive.disc_name if drive else "") or opts.source, "stage": "scan", "jobs": []}
         self._show_timeline()
@@ -590,17 +617,27 @@ class MainWindow(QMainWindow):
         self.rip_thread = threading.Thread(target=run, name="rip", daemon=True)
         self._set_busy(True)
         self.rip_label.setText("Scanning disc…")
+        self._rip_eta.reset()
         self.rip_bar.setRange(0, 0)  # busy indicator until the first progress
         self.rip_thread.start()
 
     def on_rip_progress(self, fraction: float, status: str):
-        if self._disc is not None and self._disc["stage"] == "scan":
+        if self._disc is not None and self._disc["stage"] == "scan" and not status.startswith("Scanning"):
             self._disc["stage"] = "rip"
             self._show_timeline()
         if self.rip_bar.maximum() == 0:
             self.rip_bar.setRange(0, 1000)
         self.rip_bar.setValue(int(fraction * 1000))
-        self.rip_bar.setFormat(f"{fraction * 100:.1f}%  {status}")
+        left = ""
+        if status.startswith("Scanning"):
+            self._rip_eta.reset()
+        else:
+            eta = self._rip_eta.update(fraction)
+            if eta is not None and fraction < 1.0:
+                from datetime import datetime, timedelta
+                end = datetime.now() + timedelta(seconds=eta)
+                left = f"  —  about {fmt_duration(eta)} left (done around {end:%H:%M})"
+        self.rip_bar.setFormat(f"{fraction * 100:.1f}%{left}  {status}".rstrip())
 
     def on_rip_finished(self, result, error):
         self._finish_rip(result, error)
@@ -969,16 +1006,20 @@ class MainWindow(QMainWindow):
     @staticmethod
     def _dropped(event):
         """(kind, path) for a dropped ISO, disc folder (BDMV/VIDEO_TS) or .mkv; else None."""
+        from discrip.addfiles import VIDEO_EXTS
         urls = event.mimeData().urls() if event.mimeData().hasUrls() else []
-        if len(urls) != 1 or not urls[0].isLocalFile():
+        paths = [Path(u.toLocalFile()) for u in urls if u.isLocalFile()]
+        if not paths:
             return None
-        p = Path(urls[0].toLocalFile())
+        if len(paths) > 1:
+            return ("videos", paths) if any(p.is_dir() or p.suffix.lower() in VIDEO_EXTS for p in paths) else None
+        p = paths[0]
         if p.is_file() and p.suffix.lower() == ".iso":
             return "iso", p
-        if p.is_file() and p.suffix.lower() == ".mkv":
-            return "mkv", p
         if p.is_dir() and any((p / n).is_dir() for n in ("BDMV", "VIDEO_TS", "bdmv", "video_ts")):
             return "folder", p
+        if p.is_dir() or p.suffix.lower() in VIDEO_EXTS:
+            return "videos", [p]
         return None
 
     def dragEnterEvent(self, event):
@@ -996,24 +1037,47 @@ class MainWindow(QMainWindow):
         elif kind == "folder":
             self.start_rip(f"file:{path}")
         else:
-            self.encode_dropped(path)
+            self.add_to_queue(path)
 
-    def encode_dropped(self, path: Path):
-        """A dropped .mkv: queue it as a movie, named after the file (editable)."""
-        from discrip.cli import _clean_file_title
-        from discrip.jobqueue import Job
-        from discrip.naming import movie_name, movie_path
-        name, ok = QInputDialog.getText(self, "Encode", f"Encode {path.name} as the movie:",
-                                        text=_clean_file_title(path.stem))
-        if not ok or not name.strip():
-            return
-        display = movie_name(self.cfg.behavior.naming, override=name.strip())[0]
-        pf, pn = self.cfg.handbrake.movie_preset(None)
-        from discrip import handbrake
-        ext = handbrake.output_ext_for(self.cfg.handbrake.output_ext, pf, pn)
-        self.queue.add(Job(src=str(path), dst=str(movie_path(self.cfg.paths.output_dir, display, ext)),
-                           preset_file=str(pf), preset_name=pn, delete_raw=False, label=display))
+    def add_files_clicked(self):
+        from discrip.addfiles import VIDEO_EXTS
+        pattern = " ".join(f"*{e}" for e in sorted(VIDEO_EXTS))
+        files, _ = QFileDialog.getOpenFileNames(self, "Add files to encode", str(self.cfg.paths.rip_dir),
+                                                f"Video files ({pattern});;All files (*)")
+        if files:
+            self.add_to_queue([Path(f) for f in files])
+
+    def add_folder_clicked(self):
+        folder = QFileDialog.getExistingDirectory(self, "Add a folder to encode (with its subfolders)",
+                                                  str(self.cfg.paths.rip_dir))
+        if folder:
+            self.add_to_queue([Path(folder)])
+
+    def add_to_queue(self, paths):
+        """Video files (or folders of them) you already have: check the names, then queue them."""
+        from discrip import addfiles, verify
+        files = addfiles.find_videos(paths)
+        if not files:
+            QMessageBox.information(self, "Add files", "No video files found there.")
+            return 0
+        dlg = AddFilesDialog([addfiles.guess(f) for f in files], self)
+        if dlg.exec() != QDialog.Accepted:
+            return 0
+        added = 0
+        for entry in dlg.values():
+            probe = verify.probe(entry.path, self.tools.mkvmerge, self.tools.ffprobe)
+            try:
+                job = addfiles.make_job(self.cfg, entry, dlg.delete_box.isChecked(),
+                                        probe.duration if probe else None)
+            except ValueError as exc:
+                log.warning("Not added: %s", exc)
+                continue
+            self.queue.add(job)
+            added += 1
+        log.info("Added %d file(s) to the encode queue.", added)
+        self.tabs.setCurrentIndex(self.tabs.indexOf(self.queue_table.parentWidget()))
         self.refresh_queue()
+        return added
 
     # ------------------------------------------------------------------ watch later
     def watch_later_clicked(self):
@@ -1338,6 +1402,33 @@ class MainWindow(QMainWindow):
         self._report_tools()
         self.poll_drives()
 
+    def toggle_mail(self, on):
+        """The e-mail switch: remembered in config.toml ([email] enabled)."""
+        from discrip import mailer
+        from discrip.tomledit import update_toml
+        if on and ("@" not in self.cfg.email.address or not mailer.load_password(self.cfg.state_dir)):
+            QMessageBox.information(self, "E-mail", "First give your e-mail address and app password in "
+                                    "Settings > Behaviour (and try \"Send test\").")
+            self.mail_box.blockSignals(True)
+            self.mail_box.setChecked(False)
+            self.mail_box.blockSignals(False)
+            self.open_settings()
+            on = "@" in self.cfg.email.address and bool(mailer.load_password(self.cfg.state_dir))
+            if not on:
+                return
+            self.mail_box.blockSignals(True)
+            self.mail_box.setChecked(True)
+            self.mail_box.blockSignals(False)
+        self.cfg.email.enabled = on                     # the worker shares this config: next queue end
+        if self.cfg.source is not None:
+            try:
+                path = self.cfg.source
+                path.write_text(update_toml(path.read_text(encoding="utf-8"), {"email": {"enabled": on}}),
+                                encoding="utf-8")
+            except OSError as exc:
+                log.warning("Could not save the e-mail setting: %s", exc)
+        log.info("E-mail when the encodes are done: %s", "on" if on else "off")
+
     def open_settings(self):
         if self.cfg.source is None:
             return
@@ -1351,6 +1442,9 @@ class MainWindow(QMainWindow):
         for w in warnings:
             log.warning("config: %s", w)
         self.cfg = cfg
+        self.mail_box.blockSignals(True)
+        self.mail_box.setChecked(cfg.email.enabled)          # Settings may have switched it
+        self.mail_box.blockSignals(False)
         self.tools = detect_tools(cfg)
         from PySide6.QtWidgets import QApplication
         from discrip.gui import theme

@@ -43,7 +43,8 @@ def episode_candidates(info: DiscInfo, sc: SeriesConfig) -> list[Title]:
 
 
 def detect_mode(info: DiscInfo, db: DbDisc | None, sc: SeriesConfig, requested: str = "auto",
-                session_active: bool = False) -> ModeGuess:
+                session_active: bool = False, name_kind: str = "", name_reason: str = "") -> ModeGuess:
+    """name_kind: what the disc's name says ("tv", "movie" or ""): see name_kind()."""
     if requested in ("movie", "series"):
         return ModeGuess(requested, False, f"--mode {requested}")
     if db and db.media_type:
@@ -53,11 +54,172 @@ def detect_mode(info: DiscInfo, db: DbDisc | None, sc: SeriesConfig, requested: 
     if len(eps) >= 3:
         lengths = [t.duration for t in eps]
         if max(lengths) <= min(lengths) * SIMILAR_LENGTH_RATIO:
-            return ModeGuess("series", not session_active,
-                             f"{len(eps)} titles of similar length ({min(lengths) // 60}-{max(lengths) // 60} min)")
+            # 3+ episodes of one length plus a TV name (label season or TMDB): sure enough not to ask
+            sure = session_active or name_kind == "tv"
+            return ModeGuess("series", not sure,
+                             f"{len(eps)} titles of similar length ({min(lengths) // 60}-{max(lengths) // 60} min)"
+                             + (f"; {name_reason}" if name_kind == "tv" else ""))
     if session_active:
         return ModeGuess("series", True, "a series session is active")
-    return ModeGuess("movie", False, "no episode-like titles")
+    if name_kind == "tv" and eps:
+        # the label itself names a season ("..._S1_..."): sure enough not to ask. TMDB alone is
+        # not: many movies share a name with a show (Fargo, Westworld, Snowpiercer)
+        if "names a season" in name_reason:
+            return ModeGuess("series", False, name_reason)
+        feature = _feature_title(info, eps, sc)
+        if feature is not None:      # a long title that isn't a play-all of the episodes: likely the movie
+            return ModeGuess("movie", True, f"{name_reason}, but title {feature.id} "
+                                            f"({feature.duration // 60} min) looks like a feature film")
+        if len(eps) < 2 and not _has_play_all(info, eps, sc):
+            # one episode-length title and nothing holding more: a short film (early One Piece films run 55 min)
+            return ModeGuess("movie", True, f"{name_reason}, but the disc holds just one title of episode length")
+        return ModeGuess("series", True, name_reason or "the name is a TV show")
+    if name_kind == "movie":
+        return ModeGuess("movie", False, name_reason or "the name is a movie")
+    if name_kind == "tv" and "names a season" in name_reason:   # season in the label, no episode title: ask
+        return ModeGuess("series", True, name_reason)
+    # TMDB says TV but nothing on the disc is episode length: a movie of the same name
+    return ModeGuess("movie", False, "no episode-like titles" + (f"; {name_reason}, but the disc holds no "
+                                                                  "episode-length titles" if name_kind else ""))
+
+
+def _has_play_all(info: DiscInfo, eps: list[Title], sc: SeriesConfig) -> bool:
+    """True when a title longer than an episode is a whole number (2+) of episodes long."""
+    if not eps:
+        return False
+    lengths = sorted(t.duration for t in eps)
+    each = lengths[len(lengths) // 2]
+    for t in info.titles:
+        count = round(t.duration / each)
+        if t.duration > sc.max_episode_seconds and count >= 2 and abs(t.duration - count * each) <= 0.15 * each:
+            return True
+    return False
+
+
+def _feature_title(info: DiscInfo, eps: list[Title], sc: SeriesConfig) -> Title | None:
+    """The longest title, when it is longer than an episode and not a whole number of episodes
+    long (so not a play-all); else None."""
+    longest = max(info.titles, key=lambda t: t.duration, default=None)
+    if longest is None or longest.duration <= sc.max_episode_seconds or longest in eps:
+        return None
+    lengths = sorted(t.duration for t in eps)
+    each = lengths[len(lengths) // 2]
+    count = round(longest.duration / each)
+    if count >= 2 and abs(longest.duration - count * each) <= 0.15 * each:
+        return None
+    return longest
+
+
+# --------------------------------------------------------------------------- what the name says
+
+# "S1", "S01", "SEASON_2", "SERIES 3", "S1D2", "S01E05" as a separate word of the label, after the
+# name (a label starting with it is a title: the movie "Series 7: The Contenders")
+_SEASON_RE = re.compile(r"\w[\s_.,-]+(?:S(?:EASON|ERIES)?[\s_.,-]?(\d{1,2}))(?:[DE]\d+)?(?=$|[\s_.,-])", re.IGNORECASE)
+# season, part, volume and disc words that are not part of the show's name
+_SHOW_NOISE_RE = re.compile(r"(?:^|[\s_.,-])(?:S(?:EASON|ERIES)?[\s_.,-]?\d{1,2}(?:[DE]\d+)?|P(?:ART|T)?[\s_.,-]?\d+"
+                            r"|VOL(?:UME)?[\s_.,-]?\d+|(?:DIS[CK]|D)[\s_.,-]?\d+)(?=$|[\s_.,-])", re.IGNORECASE)
+
+
+def label_season(label: str) -> int | None:
+    """The season number a disc label names ('ONE_PIECE_S1_P1_D1' -> 1), or None."""
+    m = _SEASON_RE.search(label or "")
+    return int(m.group(1)) if m else None
+
+
+_DISC_RE = re.compile(r"(?:^|[\s_.,-])(?:DIS[CK]|D)[\s_.,-]?(\d+)(?=$|[\s_.,-])|S\d{1,2}D(\d+)(?=$|[\s_.,-])", re.IGNORECASE)
+_PART_RE = re.compile(r"(?:^|[\s_.,-])(?:P(?:ART|T)?|VOL(?:UME)?)[\s_.,-]?(\d+)(?=$|[\s_.,-])", re.IGNORECASE)
+
+
+def label_disc(label: str) -> int | None:
+    """The disc number a label names ('..._D2', 'DISC_2', 'S01D2' -> 2), or None."""
+    m = _DISC_RE.search(label or "")
+    return int(m.group(1) or m.group(2)) if m else None
+
+
+def label_starts_season(label: str) -> bool:
+    """True when the label is the season's first disc: disc 1 (or no disc number) of part 1 (or no part)."""
+    part = _PART_RE.search(label or "")
+    return (label_disc(label) or 1) == 1 and (int(part.group(1)) if part else 1) == 1
+
+
+def show_from_label(label: str) -> str:
+    """The show's name from a disc label without season/part/disc words: 'ONE_PIECE_S1_P1_D1' -> 'One Piece'."""
+    from discrip.naming import clean_label
+    prev, s = None, label or ""
+    while prev != s:
+        prev, s = s, _SHOW_NOISE_RE.sub("", s).strip(" _.,-")
+    return clean_label(s) or clean_label(label)
+
+
+def tmdb_show_name(api_key: str, show: str, fetch: Callable | None = None) -> str:
+    """TMDB's spelling of a show ('KyleXY' -> 'Kyle XY') when its top TV result is that show; else
+    `show` unchanged. Never raises."""
+    if not api_key or not show:
+        return show
+    fetch = fetch or _urllib_fetch
+    headers, key_param = _tmdb_auth(api_key)
+    try:
+        q = urllib.parse.urlencode({**key_param, "query": show})
+        results = json.loads(fetch(f"{TMDB_API}/search/tv?{q}", None, headers, 10)).get("results") or []
+    except Exception as exc:  # noqa: BLE001 - optional, never fatal
+        log.info("TMDB show lookup failed: %s", exc)
+        return show
+    for r in results[:5]:
+        if same_show(r.get("name") or "", show):
+            return r["name"]
+    return show
+
+
+def same_show(a: str, b: str) -> bool:
+    """'Kyle XY' and 'KyleXY' (labels differ from disc to disc) are the same show."""
+    def key(s):
+        return re.sub(r"[\W_]+", "", s or "").lower()
+    return bool(key(a)) and key(a) == key(b)
+
+
+def tmdb_kind(api_key: str, query: str, fetch: Callable | None = None) -> str:
+    """Is `query` a movie or a TV show on TMDB? "tv", "movie", or "" when it can't tell. An exact
+    name match wins; otherwise the more popular top result. Never raises."""
+    if not api_key or not query:
+        return ""
+    fetch = fetch or _urllib_fetch
+    headers, key_param = _tmdb_auth(api_key)
+    want = re.sub(r"\W+", " ", query).strip().lower()
+    best = {}
+    for kind, name_key in (("movie", "title"), ("tv", "name")):
+        q = urllib.parse.urlencode({**key_param, "query": query})
+        try:
+            results = json.loads(fetch(f"{TMDB_API}/search/{kind}?{q}", None, headers, 10)).get("results") or []
+        except Exception as exc:  # noqa: BLE001 - optional, never fatal
+            log.info("TMDB %s search failed: %s", kind, exc)
+            return ""
+        exact = [r for r in results if re.sub(r"\W+", " ", r.get(name_key) or "").strip().lower() == want]
+        top = (exact or results[:1])
+        if top:
+            best[kind] = (bool(exact), float(top[0].get("popularity") or 0))
+    if not best:
+        return ""
+    return max(best, key=lambda k: best[k])
+
+
+def name_kind(label: str, api_key: str = "", fetch: Callable | None = None) -> tuple[str, str]:
+    """(kind, reason) from the disc's name: "tv" when the label names a season ('..._S1_...'),
+    else TMDB's answer for the name; ("", "") when unknown."""
+    if label_season(label) is not None:
+        return "tv", f"the disc name {label!r} names a season"
+    from discrip.naming import clean_label
+    # the whole name first ("Breaking Dawn Pt2" is a movie, "Breaking Dawn" a TV show), then without
+    # the part/volume words
+    for query in dict.fromkeys(q for q in (_part_word(clean_label(label)), show_from_label(label)) if q):
+        kind = tmdb_kind(api_key, query, fetch)
+        if kind:
+            return kind, f"TMDB: {query!r} is a {'TV show' if kind == 'tv' else 'movie'}"
+    return "", ""
+
+
+def _part_word(name: str) -> str:
+    """'Breaking Dawn Pt2' -> 'Breaking Dawn Part 2', the way TMDB writes it."""
+    return re.sub(r"\b(?:P|PT|PART)[\s.]?(\d+)\b", r"Part \1", name, flags=re.IGNORECASE)
 
 
 # --------------------------------------------------------------------------- sessions

@@ -11,9 +11,10 @@ WIN_MAX_PATH = 260
 
 # Trailing label noise: disc numbers, formats, regions, editions-in-label
 _NOISE = re.compile(
-    r"[\s_.-]+(?:DISC|DISK|D)[\s_.-]?\d+$"
-    r"|[\s_.-]+(?:BLU[\s_.-]?RAY|BLURAY|BD|BD25|BD50|BD66|BD100|DVD|DVD5|DVD9|UHD|4K|HD|3D|2D"
-    r"|WW|EU|UK|US|USA|DK|NORDIC|SCANDINAVIAN|SCAN|NTSC|PAL|WS|FS|R1|R2|R4|RA|RB|RC|SE)$",
+    r"[\s_.,-]+(?:DISC|DISK|D)[\s_.-]?\d+$"
+    r"|[\s_.,-]+(?:BLU[\s_.-]?RAY|BLURAY|BD|BD25|BD50|BD66|BD100|DVD|DVD5|DVD9|UHD|4K|HD|3D|2D"
+    r"|WW|EU|UK|US|USA|DK|NORDIC|SCANDINAVIAN|SCAN|NTSC|PAL|WS|FS|R1|R2|R4|RA|RB|RC|SE"
+    r"|GBR|DES|DEU|GER|FRA|ESP|ITA|NLD|SWE|NOR|DAN|ENG|JPN|AUS)$",
     re.IGNORECASE,
 )
 _SMALL_WORDS = {"a", "an", "and", "as", "at", "but", "by", "for", "in", "nor", "of", "on", "or",

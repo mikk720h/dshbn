@@ -67,9 +67,41 @@ class MailTests(unittest.TestCase):
         self.assertEqual(calls[1], ("starttls",))
         self.assertEqual(calls[2], ("login", "me@example.com", "secret"))
         _, to, subject, body = calls[3]
-        self.assertEqual((to, subject), ("me@example.com", "DiscRip: 1 encode(s) done, 1 failed"))
+        self.assertEqual((to, subject), ("me@example.com", "DiscRip: Show S01E01 done, 1 failed"))
         self.assertIn("Show S01E01", body)
         self.assertIn("disk full", body)
+
+    def test_mail_tells_what_is_done(self):
+        from tests.helpers import stub_tool
+        d = Path(self.tmp.name)
+        out = d / "Show - S01E01 - Pilot.mkv"
+        out.write_bytes(b"x" * 2048)
+        Path(str(out) + ".tracks.json").write_text(json.dumps({"duration": 1440, "tracks": [
+            {"type": "video", "lang": "und"},
+            {"type": "audio", "lang": "eng", "name": "English (dub)"},
+            {"type": "audio", "lang": "jpn", "name": "Japanese (original)"},
+            {"type": "subtitles", "lang": "eng"}]}))
+        raw = d / "raw.mkv"
+        raw.write_bytes(b"r")
+        jobs = [Job("r0", str(out), "p", "n", label="Show S01E01", status=DONE, flag="two cuts ripped",
+                    started="2026-11-22 12:00:00", finished="2026-11-22 12:18:00"),
+                Job(str(raw), str(d / "E02.mkv"), "p", "n", label="Show S01E02", status=FAILED, error="disk full")]
+        waiting = [Job("a", "b.mkv", "p", "n", label="Show S01E03")]
+        subject, body = mailer.summary(jobs, stub_tool("mkvmerge", "fake_mkvmerge.py"), waiting)
+        self.assertEqual(subject, "DiscRip: Show S01E01 done, 1 failed")
+        self.assertIn("1 encode(s) done, 1 failed", body)
+        self.assertIn(str(out), body)
+        self.assertIn("24 min long", body)
+        self.assertIn("encoded in 18 min (done 12:18)", body)
+        self.assertIn("Audio: English (dub), Japanese (original)", body)
+        self.assertIn("Subtitles: English", body)
+        self.assertIn("Check: two cuts ripped", body)
+        self.assertIn("Show S01E02 FAILED", body)
+        self.assertIn("disk full", body)
+        self.assertIn(f"The rip is kept: {raw}", body)
+        self.assertIn("Still waiting:\n  • Show S01E03", body)
+        many = [Job("a", f"/x/{i}.mkv", "p", "n", label=f"Ep {i}", status=DONE) for i in range(5)]
+        self.assertEqual(mailer.summary(many)[0], "DiscRip: Ep 0, Ep 1 and 3 more done")
 
     def test_no_password_or_switched_off(self):
         self.assertFalse(mailer.encodes_done(self.cfg, [Job("a", "b", "p", "n", status=DONE)], FakeSMTP))

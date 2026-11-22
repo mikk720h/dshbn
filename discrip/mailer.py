@@ -11,6 +11,7 @@ import os
 import smtplib
 import ssl
 import sys
+import time
 from email.message import EmailMessage
 from pathlib import Path
 
@@ -96,18 +97,117 @@ def send(cfg, subject: str, body: str, smtp_class=smtplib.SMTP) -> None:
         raise MailError(f"could not send the e-mail: {exc}") from exc
 
 
-def encodes_done(cfg, jobs: list, smtp_class=smtplib.SMTP) -> bool:
-    """The "everything is encoded" mail, listing what was done and what failed. Never raises."""
-    if not cfg.email.enabled or not jobs:
-        return False
+def _minutes(seconds: float | None) -> str:
+    if not seconds or seconds < 0:
+        return ""
+    m = round(seconds / 60)
+    return f"{m // 60} h {m % 60:02d} min" if m >= 60 else f"{m} min"
+
+
+def _gb(n: int) -> str:
+    return f"{n / 1e9:.1f} GB" if n >= 1e8 else f"{n / 1e6:.0f} MB"
+
+
+def _when(stamp: str) -> float | None:
+    try:
+        return time.mktime(time.strptime(stamp, "%Y-%m-%d %H:%M:%S"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _file_facts(mkvmerge, path: Path) -> tuple[float | None, str, str]:
+    """(length in seconds, audio, subtitles) of a finished file, from mkvmerge -J ('' when unknown)."""
+    if mkvmerge is None:
+        return None, "", ""
+    import json
+    from discrip import proc
+    from discrip.tracknames import LANGUAGES
+    try:
+        info = json.loads(proc.capture(mkvmerge.cmd("-J", path)).stdout)
+    except (OSError, ValueError):
+        return None, "", ""
+    ns = (info.get("container", {}).get("properties", {}) or {}).get("duration")
+
+    def names(kind):
+        out = []
+        for t in info.get("tracks", []):
+            if t.get("type") != kind:
+                continue
+            p = t.get("properties", {})
+            lang = p.get("language", "und")
+            text = p.get("track_name") or LANGUAGES.get(lang, lang)
+            if kind == "subtitles" and p.get("forced_track"):
+                text += " (forced)"
+            out.append(text)
+        return ", ".join(out)
+    return (ns / 1e9 if ns else None), names("audio"), names("subtitles")
+
+
+def summary(jobs: list, mkvmerge=None, waiting: list | None = None) -> tuple[str, str]:
+    """(subject, body) of the "encodes done" e-mail: every finished file with where it is, how big
+    and long it is, its audio and subtitles and how long the encode took; what failed and why;
+    and what still waits."""
     from discrip.jobqueue import DONE
     ok = [j for j in jobs if j.status == DONE]
     bad = [j for j in jobs if j.status != DONE]
-    subject = f"DiscRip: {len(ok)} encode(s) done" + (f", {len(bad)} failed" if bad else "")
-    lines = [f"✓ {j.label}\n   {j.dst}" + (f"\n   note: {j.flag}" if j.flag else "") for j in ok]
-    lines += [f"✗ {j.label}\n   {j.error}" for j in bad]
+    names = [j.label or Path(j.dst).stem for j in ok]
+    if len(names) <= 3:
+        what = ", ".join(names) or "nothing"
+    else:
+        what = f"{', '.join(names[:2])} and {len(names) - 2} more"
+    subject = f"DiscRip: {what} done" + (f", {len(bad)} failed" if bad else "")
+
+    lines, total_size, total_time = [], 0, 0.0
+    for j in ok:
+        dst = Path(j.dst)
+        size = dst.stat().st_size if dst.is_file() else 0
+        total_size += size
+        length, audio, subs = _file_facts(mkvmerge, dst) if dst.is_file() else (None, "", "")
+        length = length or j.expected_duration
+        took = (_when(j.finished) - _when(j.started)) if _when(j.finished) and _when(j.started) else None
+        total_time += took or 0
+        facts = " · ".join(x for x in (_gb(size) if size else "", _minutes(length) and f"{_minutes(length)} long",
+                                       took and f"encoded in {_minutes(took) or 'under a minute'}"
+                                       + f" (done {j.finished[11:16]})") if x)
+        lines.append(f"✓ {j.label or dst.stem}")
+        lines.append(f"    {dst}")
+        if facts:
+            lines.append(f"    {facts}")
+        if audio:
+            lines.append(f"    Audio: {audio}")
+        if subs:
+            lines.append(f"    Subtitles: {subs}")
+        if j.flag:
+            lines.append(f"    Check: {j.flag}")
+        if j.review:
+            lines.append("    The name is a guess: confirm it under Series > Review")
+        lines.append("")
+    for j in bad:
+        lines.append(f"✗ {j.label or Path(j.dst).stem} FAILED")
+        lines.append(f"    {j.error or 'no reason given'}")
+        if j.src and Path(j.src).is_file():
+            lines.append(f"    The rip is kept: {j.src} (Retry in DiscRip's queue)")
+        lines.append("")
+    head = f"{len(ok)} encode(s) done"
+    if bad:
+        head += f", {len(bad)} failed"
+    extra = " · ".join(x for x in (_gb(total_size) if total_size else "",
+                                   _minutes(total_time) and f"{_minutes(total_time)} of encoding") if x)
+    body = [head + (f" ({extra})" if extra else "") + ".", ""] + lines
+    if waiting:
+        body.append("Still waiting:")
+        body += [f"  • {j.label or Path(j.dst).stem}" + (" (name waits for review)" if j.review else "")
+                 for j in waiting]
+    return subject, "\n".join(body).rstrip() + "\n"
+
+
+def encodes_done(cfg, jobs: list, smtp_class=smtplib.SMTP, mkvmerge=None, waiting: list | None = None) -> bool:
+    """The "everything is encoded" mail, telling what was done (see summary). Never raises."""
+    if not cfg.email.enabled or not jobs:
+        return False
+    subject, body = summary(jobs, mkvmerge, waiting)
     try:
-        send(cfg, subject, "All encodes in the queue are finished.\n\n" + "\n".join(lines), smtp_class)
+        send(cfg, subject, body, smtp_class)
     except MailError as exc:
         log.warning("E-mail not sent: %s", exc)
         return False

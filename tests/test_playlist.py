@@ -365,6 +365,23 @@ class DvdSplitTests(SplitRipTests):
         SessionStore(self.cfg.state_dir).end()
         self.queue = EncodeQueue(self.cfg.state_dir / "queue.json")
 
+    def test_you_say_how_many_episodes(self):
+        """No TheDiscDB: one long title is all there is, and you know it holds 4 episodes."""
+        self.cfg = make_config(self.dir, handbrake={"preset_file": str(PRESET), "preset_name": "My Preset"})
+        SessionStore(self.cfg.state_dir).start("Show", 1)
+        opts = pipeline.RipOptions(source=self.source, mode="series", episodes=4)
+        res = pipeline.rip_disc(self.cfg, self.tools, self.queue, opts, ScriptedUI())
+        self.assertEqual([Path(j.dst).name[:13] for j in res.jobs],
+                         ["Show - S01E01", "Show - S01E02", "Show - S01E03", "Show - S01E04"])
+        cuts = [json.loads(Path(str(p) + ".tracks.json").read_text())["cut"] for p in res.ripped]
+        self.assertEqual(cuts, [[0, 1390], [1390, 2810], [2810, 4210], [4210, 5600]])
+        # too many for the title: rip what is there
+        SessionStore(self.cfg.state_dir).start("Show", 2)
+        res = pipeline.rip_disc(self.cfg, self.tools, self.queue,
+                                pipeline.RipOptions(source=self.source, mode="series", episodes=40),
+                                ScriptedUI(confirm=True))
+        self.assertEqual(len(res.jobs), 1)
+
     def rip(self, ui=None, names=("Eight", "Nine", "Ten", "Eleven")):
         return pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(source=self.source),
                                  ui or ScriptedUI(), db_client=FakeDB(list(names)))

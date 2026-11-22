@@ -50,6 +50,7 @@ class Job:
     error: str = ""
     attempts: int = 0
     created: str = field(default_factory=lambda: time.strftime("%Y-%m-%d %H:%M:%S"))
+    started: str = ""             # when the encode began (for "encoded in 18 min")
     finished: str = ""
     progress: float = 0.0         # not persisted meaningfully; for UIs
 
@@ -336,7 +337,8 @@ class EncodeWorker(threading.Thread):
         """The queue just ran empty: the e-mail (if wanted)."""
         batch, self.batch = self.batch, []
         from discrip import mailer
-        mailer.encodes_done(self.cfg, batch)
+        waiting = [j for j in self.queue.jobs if j.status not in (DONE, FAILED) and j not in batch]
+        mailer.encodes_done(self.cfg, batch, mkvmerge=getattr(self.tools, "mkvmerge", None), waiting=waiting)
 
     def stop(self) -> None:
         self._stop.set()
@@ -366,7 +368,8 @@ class EncodeWorker(threading.Thread):
                 self.queue.wait_for_work(timeout=2.0)
                 continue
             self.current = job
-            self.queue.update(job, status=RUNNING, attempts=job.attempts + 1, error="")
+            self.queue.update(job, status=RUNNING, attempts=job.attempts + 1, error="",
+                              started=time.strftime("%Y-%m-%d %H:%M:%S"))
             try:
                 from discrip import power
                 with power.keep_awake(self.cfg.behavior.keep_awake):
