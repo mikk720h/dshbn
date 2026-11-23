@@ -511,6 +511,59 @@ poll_interval_seconds = 2
         self.win._on_disc_ripped(SimpleNamespace(label="SHOW_D2", note="disc 2 of 6", jobs=[]))
         self.assertIn("Show (disc 2 of 6)", self.win.timeline_label.text())
 
+    def test_encode_poster_and_green_bars(self):
+        from PySide6.QtCore import QBuffer, QByteArray
+        from PySide6.QtGui import QImage
+        from discrip.gui.mainwindow import poster_key
+        img = QImage(20, 30, QImage.Format_RGB32)
+        img.fill(0x336699)
+        data = QByteArray()
+        buf = QBuffer(data)
+        buf.open(QBuffer.WriteOnly)
+        img.save(buf, "PNG")
+        cache = self.win.cfg.cache_dir / "posters" / "tv Show 2001.jpg"
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_bytes(bytes(data))
+        ep = SimpleNamespace(label="Show S01E03 Pilot", dst="x.mkv", kind="episode")
+        self.assertEqual(poster_key(ep), ("Show", None, "tv"))
+        self.assertEqual(poster_key(SimpleNamespace(label="Alien (1979)", dst="", kind="movie")),
+                         ("Alien", 1979, "movie"))
+        self.win._show_encode_poster(ep)
+        self.assertFalse(self.win.enc_poster.pixmap().isNull())
+        self.win._mark_done(self.win.rip_bar, True)
+        self.assertIn("#2e9d42", self.win.rip_bar.styleSheet())
+        self.win._mark_done(self.win.rip_bar, False)
+        self.assertEqual(self.win.rip_bar.styleSheet(), "")
+
+    def test_bars_red_when_suspect(self):
+        self.win._mark_done(self.win.rip_bar, True)
+        self.win._rip_suspect = "Check this disc: 40 read errors"
+        self.win._paint_bars()
+        for bar in (self.win.rip_bar, self.win.enc_bar):
+            self.assertIn("#d23f3f", bar.styleSheet())
+            self.assertIn("read errors", bar.toolTip())
+        self.win._rip_suspect = ""
+        job = SimpleNamespace(id="j1", label="Alien (1979)", status="failed", flag="")
+        self.win._disc = {"stage": "encode", "jobs": ["j1"]}
+        self.win._check_suspect_jobs([job])
+        self.assertIn("#d23f3f", self.win.enc_bar.styleSheet())
+        job.status = "done"
+        self.win._check_suspect_jobs([job])
+        self.assertIn("#2e9d42", self.win.rip_bar.styleSheet())
+        self.assertEqual(self.win.enc_bar.styleSheet(), "")
+
+    def test_bars_red_when_stuck(self):
+        import time
+        self.win._enc_moved = ("j1", 0.4, time.monotonic() - 3600)
+        self.win._stuck = self.win._stuck_why()
+        self.win._paint_bars()
+        self.assertIn("#d23f3f", self.win.rip_bar.styleSheet())
+        self.assertIn("Encoding looks stuck", self.win.enc_bar.toolTip())
+        self.win._enc_moved = ("j1", 0.4, time.monotonic())
+        self.win._stuck = self.win._stuck_why()
+        self.win._paint_bars()
+        self.assertNotIn("#d23f3f", self.win.enc_bar.styleSheet())
+
     def test_timeline_and_queue_total(self):
         from types import SimpleNamespace
         from discrip.jobqueue import DONE, RUNNING, Job

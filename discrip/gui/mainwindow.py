@@ -28,6 +28,26 @@ from discrip.tools import ToolNotFound, detect_tools
 from discrip.watcher import watch_loop
 
 STATUS_COLORS = {DONE: "#2e9d42", FAILED: "#d23f3f", RUNNING: "#3b82f6", PENDING: "#888", "held": "#b08a00"}
+DONE_BAR_STYLE = ("QProgressBar { border: 1px solid #888; border-radius: 3px; text-align: center; }"
+                  "QProgressBar::chunk { background-color: #2e9d42; }")
+RIP_STUCK_SECONDS = 10 * 60      # no rip progress this long: it looks stuck (bars red)
+ENC_STUCK_SECONDS = 5 * 60
+SUSPECT_BAR_STYLE = ("QProgressBar { border: 1px solid #888; border-radius: 3px; text-align: center; }"
+                     "QProgressBar::chunk { background-color: #d23f3f; }")
+
+
+def poster_key(job):
+    """(name, year, kind) to look a job's poster up by, from its label; None when there is no name."""
+    import re
+    label = (job.label or Path(job.dst).stem).strip()
+    if job.kind == "episode":
+        m = re.match(r"^(.*?)\s+S\d+E\d+", label, re.IGNORECASE)
+        name = (m.group(1) if m else label).strip()
+        return (name, None, "tv") if name else None
+    m = re.match(r"^(.*?)\s*\((\d{4})\)", label)
+    if m:
+        return m.group(1).strip(), int(m.group(2)), "movie"
+    return (label, None, "movie") if label and job.kind == "movie" else None
 
 
 class QueueTable(QTableWidget):
@@ -247,9 +267,20 @@ class MainWindow(QMainWindow):
         self.enc_bar = QProgressBar()
         self.enc_bar.setMinimumHeight(26)
         self.total_label = QLabel("")
-        self.poster_label = QLabel()
-        self.poster_label.setFixedWidth(110)
-        self.poster_label.setAlignment(Qt.AlignTop | Qt.AlignHCenter)
+        # posters: the disc being ripped next to the rip bar, the title being encoded next to the encode bar
+        self.rip_poster = QLabel()
+        self.enc_poster = QLabel()
+        for lab in (self.rip_poster, self.enc_poster):
+            lab.setFixedWidth(80)
+            lab.setAlignment(Qt.AlignTop | Qt.AlignHCenter)
+        self.poster_label = self.rip_poster
+        self._enc_poster_for = None        # (name, year, kind) the encode poster shows
+        self._bar_done = {}                # bar -> finished (green)
+        self._rip_suspect = ""             # why the last rip may have gone wrong (both bars red)
+        self._enc_suspect = ""             # why an encode of this disc may have gone wrong
+        self._stuck = ""                   # "looks stuck" note, worked out on each queue refresh
+        self._rip_moved = None             # (fraction, monotonic time it last changed) of the running rip
+        self._enc_moved = None             # (job id, fraction, time) of the running encode
         for lab in (self.rip_label, self.enc_label):
             f = lab.font()
             f.setPointSizeF(f.pointSizeF() * 1.15)
@@ -260,7 +291,8 @@ class MainWindow(QMainWindow):
         pg.addWidget(self.enc_label, 3, 0)
         pg.addWidget(self.enc_bar, 4, 0)
         pg.addWidget(self.total_label, 5, 0)
-        pg.addWidget(self.poster_label, 0, 1, 6, 1)
+        pg.addWidget(self.rip_poster, 0, 1, 3, 1)
+        pg.addWidget(self.enc_poster, 3, 1, 3, 1)
         pg.setColumnStretch(0, 1)
         root.addWidget(prog)
         self._disc = None                  # timeline of the current/last disc
@@ -624,6 +656,10 @@ class MainWindow(QMainWindow):
         self._set_busy(True)
         self.rip_label.setText("Scanning disc…")
         self._rip_eta.reset()
+        self._rip_suspect = ""
+        self._rip_moved = (-1.0, time.monotonic())
+        self._mark_done(self.rip_bar, False)
+        self.rip_poster.clear()
         self.rip_bar.setRange(0, 0)  # busy indicator until the first progress
         self.rip_thread.start()
 
@@ -634,6 +670,8 @@ class MainWindow(QMainWindow):
         if self._disc is not None and self._disc["stage"] == "scan" and not status.startswith("Scanning"):
             self._disc["stage"] = "rip"
             self._show_timeline()
+        if self._rip_moved is None or fraction != self._rip_moved[0]:
+            self._rip_moved = (fraction, time.monotonic())
         if self.rip_bar.maximum() == 0:
             self.rip_bar.setRange(0, 1000)
         self.rip_bar.setValue(int(fraction * 1000))
@@ -668,6 +706,7 @@ class MainWindow(QMainWindow):
 
     def _finish_rip(self, result, error):
         self.rip_thread = None
+        self._rip_moved = None
         self.rip_bar.setRange(0, 1000)
         self._set_busy(False)
         self.refresh_queue()
@@ -677,6 +716,8 @@ class MainWindow(QMainWindow):
                 self.rip_label.setText("Ripping: cancelled")
                 return
             self.rip_label.setText("Ripping: failed")
+            self._rip_suspect = f"The rip failed: {error}"
+            self._paint_bars()
             sounds.disc_done(self.cfg, ok=False)
             log.error("%s", error)
             QMessageBox.warning(self, "Rip failed", str(error))
@@ -685,6 +726,8 @@ class MainWindow(QMainWindow):
             self.rip_label.setText(f"Skipped: {result.skipped}")
             return
         self.rip_bar.setValue(1000)
+        self._rip_suspect = f"Check this disc: {result.flagged}" if result.flagged else ""
+        self._mark_done(self.rip_bar, bool(result.ripped))
         self.rip_label.setText(f"Ripped {len(result.ripped)} title(s) from {result.label}")
         self._on_disc_ripped(result)
         if result.ripped:
@@ -808,9 +851,15 @@ class MainWindow(QMainWindow):
         if job is not None and job.expected_duration and done > 0.02:
             self._enc_rate = (now - start[0]) / (done * job.expected_duration)
         self._enc_eta = eta
+        moved = self._enc_moved
+        if moved is None or moved[0] != job_id or moved[1] != fraction:
+            self._enc_moved = (job_id, fraction, now)
+        self._mark_done(self.enc_bar, False)
         self.enc_bar.setRange(0, 1000)
         self.enc_bar.setValue(int(fraction * 1000))
         self.enc_bar.setFormat(f"{fraction * 100:.1f}%")
+        if job is not None:
+            self._show_encode_poster(job)
         self.enc_label.setText(f"Encoding {label}  —  ETA {fmt_duration(eta)}" + (f"  ({status})" if status else ""))
 
     def selected_job(self):
@@ -914,18 +963,63 @@ class MainWindow(QMainWindow):
             self._disc = {"stage": "scan", "jobs": []}
         self._disc.update(name=name, note=note, label=name + (f" ({note})" if note else ""))
         self._show_timeline()
-        self._load_poster(name, year, kind)
+        self._load_poster(name, year, kind, self.rip_poster)
 
-    def _load_poster(self, name, year, kind):
+    def _show_encode_poster(self, job):
+        """The poster of the title being encoded, worked out from its name ("Alien (1979)", "Show S01E03 …")."""
+        key = poster_key(job)
+        if key is None or key == self._enc_poster_for:
+            return
+        self._enc_poster_for = key
+        self._load_poster(*key, self.enc_poster)
+
+    def _mark_done(self, bar, done: bool):
+        """A finished progress bar turns green."""
+        self._bar_done[bar] = done
+        self._paint_bars()
+
+    def _paint_bars(self):
+        """Both bars red while something may have gone wrong; otherwise a finished bar is green."""
+        why = "\n".join(r for r in (self._rip_suspect, self._enc_suspect, self._stuck) if r)
+        for bar in (self.rip_bar, self.enc_bar):
+            style = SUSPECT_BAR_STYLE if why else (DONE_BAR_STYLE if self._bar_done.get(bar) else "")
+            if bar.styleSheet() != style:
+                bar.setStyleSheet(style)
+            bar.setToolTip(why)
+
+    def _stuck_why(self) -> str:
+        """Ripping or encoding that has not moved for a long time."""
+        now, why = time.monotonic(), []
+        if self.rip_thread is not None and self._rip_moved and now - self._rip_moved[1] > RIP_STUCK_SECONDS:
+            why.append(f"Ripping looks stuck: no progress for {fmt_duration(now - self._rip_moved[1])}")
+        if self._enc_moved and now - self._enc_moved[2] > ENC_STUCK_SECONDS:
+            why.append(f"Encoding looks stuck: no progress for {fmt_duration(now - self._enc_moved[2])}")
+        return "\n".join(why)
+
+    def _check_suspect_jobs(self, jobs):
+        """A failed or flagged encode of the current disc (any failed one when there is no disc yet)."""
+        ids = set((self._disc or {}).get("jobs") or [])
+        if ids:
+            bad = [j for j in jobs if j.id in ids and (j.status == FAILED or j.flag)]
+        else:
+            bad = [j for j in jobs if j.status == FAILED]
+        self._enc_suspect = "; ".join(f"{j.label}: {'encode failed' if j.status == FAILED else j.flag}"
+                                      for j in bad[:3])
+        self._paint_bars()
+
+    def _load_poster(self, name, year, kind, target=None):
+        target = target if target is not None else self.rip_poster
         from discrip import series
         from discrip.naming import safe_name
         key = self.cfg.tmdb.api_key
         cache = self.cfg.cache_dir / "posters" / f"{safe_name(f'{kind} {name} {year or ''}')}.jpg"
+        if not cache.is_file() and not year:     # e.g. a show's episode: the poster saved when the disc was named
+            cache = next(iter(sorted(cache.parent.glob(f"{safe_name(f'{kind} {name}')} *.jpg"))), cache)
         if cache.is_file():
-            self._show_poster(cache.read_bytes())
+            self._show_poster(cache.read_bytes(), target)
             return
         if not key:
-            self.poster_label.clear()
+            target.clear()
             return
 
         def work():
@@ -943,15 +1037,16 @@ class MainWindow(QMainWindow):
             if t.is_alive():
                 QTimer.singleShot(200, poll)
                 return
-            self._show_poster(result.get("data") or b"")
+            self._show_poster(result.get("data") or b"", target)
         QTimer.singleShot(200, poll)
 
-    def _show_poster(self, data: bytes):
+    def _show_poster(self, data: bytes, target=None):
+        target = target if target is not None else self.rip_poster
         pix = QPixmap()
         if data and pix.loadFromData(data):
-            self.poster_label.setPixmap(pix.scaledToWidth(self.poster_label.width(), Qt.SmoothTransformation))
+            target.setPixmap(pix.scaledToWidth(target.width(), Qt.SmoothTransformation))
         else:
-            self.poster_label.clear()
+            target.clear()
 
     def _show_timeline(self, jobs=None):
         """One line for the current/last disc: scan › rip › encode n/m › done."""
@@ -1337,11 +1432,24 @@ class MainWindow(QMainWindow):
                 self.queue_table.setItem(r, c, it)
         self._update_queue_buttons()
         if not any(j.status == RUNNING for j in jobs):
+            self._enc_moved = None
             pending = sum(j.status == PENDING for j in jobs)
             self.enc_label.setText(f"Encoding: idle" + (f" ({pending} waiting)" if pending else ""))
-            if self.enc_bar.value() >= 1000 or not pending:
+            all_done = not pending and self.enc_bar.value() > 0 and any(j.status == DONE for j in jobs)
+            if all_done:                    # everything encoded: a full, green bar
+                self.enc_bar.setRange(0, 1000)
+                self.enc_bar.setValue(1000)
+                self.enc_bar.setFormat("Done")
+                self._mark_done(self.enc_bar, True)
+            elif self.enc_bar.value() >= 1000 or not pending:
+                self._mark_done(self.enc_bar, False)
                 self.enc_bar.setValue(0)
                 self.enc_bar.setFormat("")
+            if not all_done:
+                self._enc_poster_for = None
+                self.enc_poster.clear()
+        self._stuck = self._stuck_why()
+        self._check_suspect_jobs(jobs)
         self._check_shutdown(jobs)
         self._show_total(jobs)
         self._show_timeline(jobs)
