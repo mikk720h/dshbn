@@ -1,207 +1,141 @@
 # DiscRip
 
-Rip Blu-rays and DVDs with **MakeMKV**, keeping only **Danish and English** audio and subtitles, compress
-them with **your own HandBrake preset**, and file them Plex/Jellyfin-style. It works the same on Windows and
-Linux, handles movies and TV series, and can run unattended: insert a disc and it rips, ejects, and encodes in
-the background while you insert the next one.
+**Put in a Blu-ray or DVD, get a properly named movie or TV episode out.**
+
+DiscRip rips your discs with **MakeMKV**, keeps only the audio and subtitle languages you want (Danish and
+English by default), compresses them with **your own HandBrake preset**, and files them the way Plex and
+Jellyfin like:
 
 ```
-discrip rip        # one disc: rip -> encode -> organize
-discrip watch      # keep going: wait for disc, rip, eject, queue the encode, repeat
-discrip encode X   # encode MKVs you already have
+D:/Movies/Alien (1979)/Alien (1979).mkv
+D:/TV/Matador/Season 01/Matador - S01E03 - Title.mkv
 ```
+
+It runs on Windows and Linux, has a desktop app and a command line, and can work unattended: insert a disc,
+it rips, ejects and encodes in the background while you put in the next one.
+
+## What it does for you
+
+- **Finds the real movie** among the dozens of fake playlists many Blu-rays use.
+- **Names it correctly**, using [TheDiscDB](https://thediscdb.com), TMDB and IMDb. Disc lengths are
+  checked, so a remake is never mistaken for the original.
+- **TV series across many discs**: episode numbers carry on from disc to disc, and you check the list before
+  anything is ripped.
+- **Keeps only the languages you want** and never burns subtitles into the picture.
+- **Checks every file**: the raw rip is deleted only once the encoded file has the right length and tracks.
+- **Copes with real-world discs**: double features, several episodes in one title, scratched discs.
 
 ---
 
-## 1. Install the tools (not bundled)
+## Quick start
 
-| Tool | Windows | Linux |
+### 1. Install the tools
+
+DiscRip uses these free programs. Install them first; DiscRip finds them by itself.
+
+| Tool | Needed? | Where to get it |
 |---|---|---|
-| **MakeMKV** | [makemkv.com](https://www.makemkv.com/) installer (gives `makemkvcon64.exe`) | `makemkv-bin` + `makemkv-oss` (distro/AUR/PPA), or build from makemkv.com |
-| **HandBrakeCLI** | A **separate download** from the HandBrake GUI: handbrake.fr → Downloads → *Command Line Version*. Unzip `HandBrakeCLI.exe` next to `discrip.exe` or into `C:\Program Files\HandBrake\` | `handbrake-cli` package, or the Flatpak `fr.handbrake.ghb` (found automatically) |
-| mkvmerge *(optional)* | [MKVToolNix](https://mkvtoolnix.download/) | `mkvtoolnix` package |
-| ffprobe *(optional)* | FFmpeg | `ffmpeg` package |
+| **MakeMKV** | yes | [makemkv.com](https://www.makemkv.com/) |
+| **HandBrakeCLI** | yes | [handbrake.fr](https://handbrake.fr/) → Downloads → *Command Line Version* (a separate download from the HandBrake app) |
+| **MKVToolNix** or **FFmpeg** | recommended | [mkvtoolnix.download](https://mkvtoolnix.download/): lets DiscRip check every rip and encode |
 
-mkvmerge or ffprobe lets DiscRip **check every rip and encode**: the length must match the title, and
-Danish/English audio must be present. Without them those checks are skipped, so install one.
+On Linux: `makemkv-bin` + `makemkv-oss`, `handbrake-cli` (or the HandBrake Flatpak) and `mkvtoolnix` from
+your package manager. Nothing needs admin rights on Windows.
 
-Nothing needs admin rights. Tools are auto-detected; set a path in `config.toml` `[paths]` to override.
-`discrip check` shows what it found.
+### 2. Get DiscRip
 
-### Running DiscRip
-* **Prebuilt:** `discrip.exe` (Windows, in the `discrip` folder) or `discrip` (Linux, one file).
-* **From source:** Python 3.11+ (Windows: from **python.org**, not the Microsoft Store), then in this folder:
-  `python -m discrip ...` (no packages needed for the CLI). The GUI additionally needs `pip install PySide6`.
+- **Ready-made:** download the build and run `discrip-gui` (desktop app) or `discrip` (command line).
+  The builds aren't code-signed, so Windows may say *"Windows protected your PC"*: click
+  **More info → Run anyway**.
+- **From source:** install Python 3.11 or newer (on Windows from python.org, not the Microsoft Store), then:
 
-**Windows SmartScreen / antivirus:** the builds aren't code-signed, so Windows may say *"Windows protected your
-PC"*. Click **More info → Run anyway**. The Windows build is a folder rather than a single .exe because
-single-file builds trigger far more antivirus false positives.
+  ```
+  git clone https://github.com/mikk720h/dshbn.git
+  cd dshbn
+  python -m discrip --help
+  pip install PySide6          # only for the desktop app
+  ```
 
-## 2. Configure
+### 3. Set it up
 
 ```
-discrip init          # writes config.toml to %APPDATA%\discrip\ or ~/.config/discrip/
+discrip init       # creates your config.toml
+discrip check      # shows which tools it found and whether your settings are OK
 ```
-`config.toml` is also found next to the program or in the folder you run it from. Every setting is explained
-in [`config.example.toml`](config.example.toml). The important ones:
+
+Open `config.toml` (the desktop app has **File → Settings**) and set at least:
 
 ```toml
 [paths]
-rip_dir    = "D:/Rips"      # temporary raw MKVs - keep it short on Windows (260-character path limit)
+rip_dir    = "D:/Rips"     # temporary raw files, keep this path short on Windows
 output_dir = "D:/Movies"
 series_dir = "D:/TV"
 
-[languages]
-audio     = ["dan", "eng"]  # ISO 639-2 codes; add more later, e.g. "swe"
-subtitles = ["dan", "eng"]
-keep_untagged = true        # keep tracks without a language tag
-duplicate_audio     = "all" # two+ tracks in one language: "all", "first" or "ask"
-duplicate_subtitles = "all"
-
 [handbrake]
-preset_file = "my-preset.json"
-preset_name = "My Preset Name"
+preset_file = "my-preset.json"   # your preset, exported from HandBrake (Presets → Export)
+preset_name = "My Preset Name"   # exactly as HandBrake shows it
 ```
 
-### Export your HandBrake preset
-1. In the HandBrake GUI, select your preset, then open the **Audio** tab → **Selection Behavior**: choose
-   *All matching selected languages* and add **Danish** and **English** (add *Undetermined* too if you want to
-   keep untagged tracks).
-2. **Subtitles** tab → **Selection Behavior**: the same languages, *All matching selected languages*,
-   **Burn-In: None**.
-3. Save the preset, then use **Presets → Export** to save it as `my-preset.json` in this folder (or anywhere,
-   and point `preset_file` at it).
-4. Set `preset_name` to the name exactly as HandBrake shows it.
+**Optional:** for better names, get a free [TMDB API key](https://www.themoviedb.org/settings/api) and set
+`[tmdb] api_key`. IMDb's data files are downloaded automatically in the background.
 
-**Subtitles are never burned into the picture.** HandBrake's own presets have *Burn in Blu-ray/DVD subtitles*
-switched on, which burns the first subtitle in even when Burn-In is set to None, and then you can't turn it
-off. DiscRip encodes with a temporary copy of your preset that has burn-in off, so every subtitle stays a
-track you can switch on and off. Your preset file is not changed.
+### 4. Rip your first disc
 
-DiscRip never hard-codes encoder settings. It reads the preset and **warns** if its language settings would
-drop Danish/English tracks. In that case it adds `--audio-lang-list dan,eng --all-audio --subtitle-lang-list
-dan,eng --all-subtitles` for you (`force_language_override = true` always adds them).
+Put a disc in, then:
 
-The preset is picked by disc type: `preset_name` for Blu-ray (BD-ROM), `dvd_preset_name` for DVDs. TV series
-use the same choice unless you set `series_preset_name` (blank or `"auto"` = by disc type). Leave
-`preset_file` blank to use the presets you made in the HandBrake window. With `output_ext = "auto"` each
-file gets its preset's own container (an MP4 preset makes `.mp4`).
+```
+discrip scan       # look first: what's on the disc and what would be ripped (nothing is written)
+discrip rip        # rip, encode and file it
+```
 
-### Several tracks in the same language
-Many discs have two English audio tracks (the movie and a commentary) or two subtitle tracks in one language.
-`duplicate_audio` and `duplicate_subtitles` in `[languages]` (also in **Settings → Languages**) decide what
-happens:
+If DiscRip isn't sure which title is the movie or what the film is called, it asks you.
 
-* `all` (default): keep them all.
-* `first`: keep only the first track of each language. That is normally the main track.
-* `ask`: before ripping, DiscRip lists the tracks (codec, channels, *commentary*, ...) and you tick the ones
-  to keep. On a series disc you're asked once, not for every episode. In `watch` mode nobody is asked, so the
-  first one is kept.
+---
 
-Forced subtitles are counted separately from the full subtitles in the same language, so `first` never
-throws the full ones away. The choice is applied at the HandBrake step with exact track numbers, and your
-preset's audio settings (encoder, bitrate, mixdown) are passed along for each track. If the ripped file
-doesn't contain the tracks the scan predicted, DiscRip keeps all of them and logs a warning instead of
-guessing.
+## Everyday use
 
-### TMDB (optional)
-For episode titles that TheDiscDB doesn't have, get a free API key at
-[themoviedb.org](https://www.themoviedb.org/settings/api) and set `[tmdb] api_key`.
-
-## 3. Use it
-
-| Command | What it does |
+| You want to… | Run |
 |---|---|
-| `discrip check` | Validate config, list the tools found, check the preset |
-| `discrip scan` | Dry run: show the title table and what would be ripped |
-| `discrip rip [--name "Jagten (2012)"] [--title 3] [--mode movie\|series] [--no-encode]` | One disc |
-| `discrip watch` | Unattended: rip, eject, and encode in the background; Ctrl+C stops (encodes resume next time) |
-| `discrip encode <file or folder> [--name ...] [--delete]` | Encode existing MKVs (sources are kept unless `--delete`) |
-| `discrip queue [--retry] [--clear] [--clear-failed] [--run]` | Show/retry the encode queue |
-| `discrip series start "Show" --season 1 [--episode 5]` / `status` / `rename "New name" [--season N]` / `end` / `review` | TV seasons across discs |
-| `discrip gui` | Desktop GUI |
+| See what's on a disc without ripping | `discrip scan` |
+| Rip one disc | `discrip rip` |
+| Rip a pile of discs, one after another | `discrip watch` (Ctrl+C stops; encodes resume next time) |
+| Give the movie a name yourself | `discrip rip --name "Jagten (2012)"` |
+| Pick the title yourself | `discrip rip --title 3` |
+| Encode MKV files you already have | `discrip encode <file or folder>` |
+| See or retry the encode queue | `discrip queue` / `discrip queue --retry` |
+| Use the desktop app | `discrip-gui` (or `discrip gui`) |
 
-Results: `D:/Movies/Alien (1979)/Alien (1979).mkv`, `D:/TV/Matador/Season 01/Matador - S01E03 - Title.mkv`.
-The raw MKV is deleted only after the encode is **verified** (it exists, has the right length and the right
-tracks). If verification fails, the encode is kept as `*.CHECK-ME.mkv` and the raw file stays.
+### Ripping a TV series
 
-### Desktop GUI
-`discrip-gui` (or `discrip gui`) does everything the commands do:
-* **Main window:** drive status, a *Detect / Movie / Series* switch, **Rip disc** and **Watch**, rip and encode
-  progress with ETA, and the encode queue: retry failed, clear failed, clear finished, and **Rename…** /
-  **Remove** for the selected entry (also on right-click). Renaming a finished movie renames its file and
-  folder. Removing an entry never deletes files.
-* When DiscRip can't decide, it opens the **title picker** (the same table as the CLI) or the **episode review**
-  (drag to reorder, tick/untick, edit numbers and titles).
-* **Series** tab: start, **rename** or end a season session, see the discs done, and review unattended discs.
-  Renaming changes the show name and/or season and moves the episodes that are queued or already encoded.
-* **File → Settings** edits `config.toml`. Your comments in the file are kept, and nothing is saved if a value
-  is invalid.
-* **Log** tab, tray icon, and notifications ("Rip done — insert next disc", "Encode finished").
-* If you close the window while a job is running, you can minimise to the tray or cancel. Cancelling stops
-  MakeMKV/HandBrake and restores your MakeMKV settings; an interrupted encode resumes next time.
-
-On first start without a `config.toml` the GUI creates one from the example. Open Settings to fill it in.
-
-### How the right title is chosen
-Discs often hide the movie among dozens of fake playlists. DiscRip decides in this order:
-
-1. **known_discs.json**: you already decided for this disc before.
-2. **[TheDiscDB](https://thediscdb.com)**: the disc is identified by its *ContentHash* (file sizes on the
-   mounted disc, no decryption) and matched title by title on the source playlist. That gives the main
-   feature, the movie name and year, and episode numbers for series. If the API is down, its GitHub data
-   repository is used instead.
-3. **Scoring**: real playlists play their segments (almost) in order, fake ones scramble them. Chapter count
-   and wanted languages also count.
-4. **Ask you**: if it's close or there are several cuts (theatrical/extended), you get a table and pick. In
-   `watch` mode all top candidates are ripped and the disc is flagged in the log. Set
-   `[thediscdb] preferred_cut` to `theatrical` or `extended` to never be asked about cuts.
-
-`--title N` overrides all of this. For a disc TheDiscDB doesn't know yet, its MakeMKV log is saved under
-`logs/makemkv/<hash>.txt` in the DiscRip folder in case you want to contribute it. Nothing is uploaded
-automatically.
-
-### TV series
 ```
 discrip series start "Matador" --season 1
-discrip rip        # disc 1 -> S01E01-E04, you review the list first
-discrip rip        # disc 2 continues at E05
+discrip rip        # disc 1 → S01E01–E04 (you check the list first)
+discrip rip        # disc 2 carries on at E05
 discrip series end
 ```
-A session stays active until you end it, also after closing DiscRip. When you rip with a session active,
-DiscRip asks *"Continue the series session 'Matador' season 1?"*. Answer **No** to end it and type a new show
-name. (In `watch` mode nobody is asked, so the session continues.) Typed the wrong name? Use
-`discrip series rename "Right Name"` or **Rename…** in the Series tab.
-Before ripping you always get a review list where you can untick titles, reorder them, renumber them and type
-titles. Play-all titles, duplicates and extras are detected and skipped (`rip_extras = true` puts extras in
-`Season 01/Extras/`). In `watch` mode, a disc without a TheDiscDB match is ripped completely, but its final
-names wait until you run `discrip series review`. Inserting the same disc twice in a session is detected.
 
-### Languages in MakeMKV
-`makemkvcon` has no track-selection flag, so DiscRip writes its rule into MakeMKV's settings for the duration
-of the rip and **puts your own settings back afterwards**. This also happens on Ctrl+C, and on the next start
-if the program was killed. Your settings are in `~/.MakeMKV/settings.conf` on Linux and in the registry at
-`HKCU\Software\MakeMKV` on Windows; only `app_DefaultSelectionString` and `app_PreferredLanguage` are touched.
-The generated rule:
-```
--sel:all,+sel:video,+sel:((audio|subtitle)&(dan|eng|nolang)),-sel:mvcvideo,-sel:core
-```
-Don't change MakeMKV preferences in the MakeMKV GUI while DiscRip is ripping. If your MakeMKV version rejects
-the rule, DiscRip stops before ripping and tells you; you can then set `[makemkv] selection_rule` yourself.
-`selection_method = "profile"` passes the rule as a `--profile` file instead of touching your settings.
+When TheDiscDB knows the box set, DiscRip finds the show and season by itself. If a disc in `watch` mode can't
+be named, run `discrip series review` afterwards to name its episodes.
 
-## Where things are kept
-`%APPDATA%\discrip\` (Windows) or `~/.config/discrip/` (Linux), override with the `DISCRIP_HOME` environment
-variable:
-`discrip.log`, `queue.json`, `known_discs.json`, `sessions/`, `cache/thediscdb/`, `logs/makemkv/`.
+### The desktop app
 
-## Development
-```
-python -m unittest discover -s tests -t .      # or: pytest
-python build.py                                # PyInstaller build: Windows dist/windows/DiscRip/, Linux dist/
-                                               # (pip install pyinstaller, + PySide6 for discrip-gui)
-```
-The tests use fake `makemkvcon`, `HandBrakeCLI` and `mkvmerge` programs (`tests/stubs/`) and need no disc
-drive. The fake makemkvcon applies the selection rule the way MakeMKV does, so the tests check that only the
-right tracks survive. Fixtures from TheDiscDB, including the official ContentHash test vectors and a real
-MakeMKV 1.18.4 log, are described in `tests/fixtures/README.md`.
+`discrip-gui` does everything the commands do: drive status, **Rip disc** and **Watch** buttons, progress
+with time left, and the encode queue (retry, rename, remove). When it can't decide, it shows a title
+picker or an episode list you can reorder and edit. **File → Settings** edits your config.
+
+---
+
+## When something goes wrong
+
+- **A file ends in `.CHECK-ME.mkv`:** the encode didn't pass the length or track check. The raw rip is
+  kept, so nothing is lost. Look at the file, then retry with `discrip queue --retry`.
+- **Wrong name or no name:** run `discrip scan` to see where the name came from, then rip with
+  `--name "Title (Year)"`, or use **Rename…** in the desktop app afterwards.
+- **A tool isn't found:** `discrip check` shows what's missing. Set its path in `config.toml` under `[paths]`.
+- **The log:** `discrip.log` in `%APPDATA%\discrip\` (Windows) or `~/.config/discrip/` (Linux).
+
+## Learn more
+
+- [**Full guide**](docs/GUIDE.md): every setting, how titles and names are chosen, languages, series,
+  where files are kept, and development.
+- [`config.example.toml`](config.example.toml): every setting, explained.

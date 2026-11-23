@@ -1,4 +1,4 @@
-"""Build DiscRip with PyInstaller, then put config.example.toml + README.md next to it.
+"""Build DiscRip with PyInstaller, then put config.example.toml, README.md and docs/GUIDE.md next to it.
 
     python build.py
 
@@ -46,8 +46,9 @@ def main() -> int:
     if rc != 0:
         return rc
     target = dist / "DiscRip" if WINDOWS else dist
-    for name in ("config.example.toml", "README.md"):
+    for name in ("config.example.toml", "README.md", "docs/GUIDE.md"):
         if (ROOT / name).is_file():
+            (target / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, target / name)
     if WINDOWS:
         for name in TOOLS_NEXT_TO_EXE:
