@@ -204,7 +204,8 @@ class EpisodeReviewDialog(QDialog):
             it.setFlags(it.flags() | Qt.ItemIsUserCheckable | Qt.ItemIsEditable | Qt.ItemIsDragEnabled)
             it.setFlags(it.flags() & ~Qt.ItemIsDropEnabled)
             it.setCheckState(self.COL_RIP, Qt.Checked if p.include else Qt.Unchecked)
-            it.setText(self.COL_EP, "extra" if p.kind == "extra" else ("" if p.episode is None else str(p.episode)))
+            it.setText(self.COL_EP, p.kind if p.kind in ("extra", "film") else
+                       ("" if p.episode is None else str(p.episode)))
             it.setText(self.COL_TITLE, p.episode_title)
             it.setText(self.COL_LEN, fmt_duration(p.title.duration))
             it.setText(self.COL_PL, p.title.source_file)
@@ -800,6 +801,8 @@ class SettingsDialog(QDialog):
             ("Several cuts on a disc", combo("thediscdb", "preferred_cut", "ask", ["ask", "theatrical", "extended", "all"])),
             ("TheDiscDB API key (optional)", line("thediscdb", "api_key")),
             ("TMDB API key (episode titles)", line("tmdb", "api_key")),
+            ("Use IMDb when TheDiscDB and TMDB don't know a film (250 MB download)",
+             check("imdb", "enabled", True)),
             ("Shortest episode (s)", spin("series", "min_episode_seconds", 900, 0, 36000)),
             ("Longest episode (s)", spin("series", "max_episode_seconds", 5400, 1, 36000)),
             ("Episode file name", line("series", "naming", "{show} - S{season:02}E{episode:02} - {episode_title}")),

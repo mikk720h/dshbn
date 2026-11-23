@@ -19,7 +19,7 @@ from discrip.logsetup import log
 from discrip.naming import safe_name
 from discrip.robot import DiscInfo, Title
 from discrip.thediscdb import USER_AGENT, DbDisc, _urllib_fetch
-from discrip.titlepick import duplicates, find_play_all, match_db_titles
+from discrip.titlepick import FEATURE_MIN, duplicates, find_play_all, match_db_titles
 
 SIMILAR_LENGTH_RATIO = 1.6   # longest/shortest episode candidate for the "looks like a series" guess
 DOUBLE_LENGTH = (1.8, 2.2)   # a title this many times the usual episode length holds two episodes
@@ -333,15 +333,15 @@ class EpisodePlan:
     season: int
     episode: int | None = None
     episode_title: str = ""
-    kind: str = "episode"     # episode | extra
+    kind: str = "episode"     # episode | extra | film (a film in a series box: named and filed as a movie)
     note: str = ""            # why skipped / where the numbers came from
     title_from: str = ""      # thediscdb | tmdb | user ("" = none yet)
     episode_last: int | None = None   # a file holding two (or more) episodes: S01E01-E02
 
     @property
     def code(self) -> str:
-        if self.kind == "extra":
-            return "extra"
+        if self.kind in ("extra", "film"):
+            return self.kind
         if self.episode is None:
             return f"S{self.season:02d}E??"
         last = f"-E{self.episode_last:02d}" if self.episode_last and self.episode_last > self.episode else ""
@@ -376,6 +376,14 @@ def plan_episodes(info: DiscInfo, sc: SeriesConfig, season: int, first_episode: 
     return plans, source
 
 
+def films_disc(db: DbDisc | None) -> bool:
+    """A disc of a series box that TheDiscDB knows and that holds no episodes at all: its
+    feature-length titles are the show's films (Evangelion: Death(True)² and The End of Evangelion)."""
+    if not db or (db.media_type or "").lower() != "series" or not db.titles:
+        return False
+    return not any((dt.item_type or "").lower() in ("episode", "special") for dt in db.titles)
+
+
 def _expand_parts(plans: list[EpisodePlan], parts: dict, sc: SeriesConfig, season: int, first_episode: int,
                   source: str) -> list[EpisodePlan]:
     out = []
@@ -385,6 +393,17 @@ def _expand_parts(plans: list[EpisodePlan], parts: dict, sc: SeriesConfig, seaso
             out.append(p)
             continue
         src = p.title.source_file or f"title {p.title.id}"      # DVD titles have no playlist file name
+        if p.kind == "film":                # several films in one playlist: one file per film
+            films = [x for x in pieces if x.duration >= FEATURE_MIN]
+            log.info("%s holds %d films (%s); they are ripped once and cut apart", src, len(films),
+                     ", ".join(f"{x.duration / 60:.0f} min" for x in films))
+            for x in pieces:
+                if x in films:
+                    out.append(EpisodePlan(x, True, p.season, kind="film", note=f"film: piece {x.index + 1} of {src}"))
+                elif x.duration >= MIN_EXTRA_SECONDS:
+                    out.append(EpisodePlan(x, sc.rip_extras, p.season, kind="extra",
+                                           note=f"piece {x.index + 1} of {src}"))
+            continue
         episodes = [x for x in pieces if sc.min_episode_seconds <= x.duration <= sc.max_episode_seconds]
         names = [n.strip() for n in p.episode_title.split(" / ")] if p.title_from == "thediscdb" else []
         if len(names) != len(episodes):
@@ -441,6 +460,8 @@ def _plan_titles(info: DiscInfo, sc: SeriesConfig, season: int, first_episode: i
         if any(p.kind == "episode" for p in plans):
             plans.sort(key=lambda p: (p.kind != "episode", p.season, p.episode or 0, _playlist_order(p.title)))
             return plans, "thediscdb"
+        if films_disc(db):
+            return _plan_films_disc(info, sc, season, mapping), "thediscdb"
         log.warning("TheDiscDB knows this disc but no episode playlists match; using heuristics")
 
     play_all = find_play_all(info.titles)
@@ -477,6 +498,31 @@ def _plan_titles(info: DiscInfo, sc: SeriesConfig, season: int, first_episode: i
 
 
 # --------------------------------------------------------------------------- review edits (CLI + GUI)
+
+def _plan_films_disc(info: DiscInfo, sc: SeriesConfig, season: int, mapping: dict) -> list[EpisodePlan]:
+    """No episodes on the disc (TheDiscDB): feature-length titles are films, what TheDiscDB calls
+    an extra stays an extra (never an episode), the rest is a short extra."""
+    log.info("TheDiscDB lists no episodes on this disc: its feature-length titles are films")
+    play_all = find_play_all(info.titles, min_part=FEATURE_MIN)
+    dups = duplicates([t for t in info.titles if t.duration >= FEATURE_MIN])
+    plans = []
+    for t in sorted(info.titles, key=_playlist_order):
+        dt = mapping.get(t.id)
+        kind = (dt.item_type or "").lower() if dt else ""
+        name = dt.item_title if dt else ""
+        if t.id in play_all:
+            plans.append(EpisodePlan(t, False, season, kind="extra", note="skipped: play all"))
+        elif t.id in dups:
+            plans.append(EpisodePlan(t, False, season, kind="extra", note=f"skipped: duplicate of {dups[t.id]}"))
+        elif t.duration >= FEATURE_MIN and kind in ("", "other", "mainmovie", "movie"):
+            plans.append(EpisodePlan(t, True, season, kind="film", note="film (feature length, no episodes on disc)"))
+        elif kind:
+            plans.append(EpisodePlan(t, sc.rip_extras, season, None, name, "extra", f"TheDiscDB {kind}",
+                                     "thediscdb" if name else ""))
+        elif t.duration >= MIN_EXTRA_SECONDS:
+            plans.append(EpisodePlan(t, sc.rip_extras, season, kind="extra", note="extra (short)"))
+    return plans
+
 
 def included_episodes(plans: list[EpisodePlan]) -> list[EpisodePlan]:
     return [p for p in plans if p.include and p.kind == "episode"]

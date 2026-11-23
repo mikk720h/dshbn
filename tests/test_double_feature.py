@@ -88,6 +88,60 @@ class OtherFilmTests(unittest.TestCase):
         self.assertEqual(find_other_films(cfg, FakeUI(False), make_disc([]), self._pick(), "Aliens"), [])
 
 
+class FilmsInSeriesBoxTests(unittest.TestCase):
+    """Evangelion Complete Series disc 5: both films in one playlist, the rest extras, no episodes."""
+
+    def setUp(self):
+        from discrip.thediscdb import DbDisc, DbTitle
+        self.both = make_title(0, 9684, source="00000.mpls", segments=[0, 1, 25])
+        self.promo = make_title(1, 1612, source="00004.mpls", segments=[6])
+        self.making = make_title(2, 991, source="00003.m2ts", segments=[3])
+        self.info = make_disc([self.both, self.promo, self.making], "EVANGELION D5")
+        self.db = DbDisc("H", "Neon Genesis Evangelion", 1995, "Series", titles=[
+            DbTitle(4, "00000.mpls", 9684, 1, "Neon Genesis Evangelion: Death & Rebirth", "Other"),
+            DbTitle(0, "00004.mpls", 1612, 1, "promo video", "Extra"),
+            DbTitle(14, "00003.m2ts", 991, 1, "Making of", "Featurette")])
+
+    def test_films_not_episodes(self):
+        from discrip import playlist, series
+        from discrip.config import SeriesConfig
+        self.assertTrue(series.films_disc(self.db))
+        clips = [playlist.Clip("00000", 0, 4145), playlist.Clip("00001", 4145, 5209), playlist.Clip("00025", 9354, 330)]
+        parts = {0: playlist.make_parts(self.both, clips)}
+        plans, source = series.plan_episodes(self.info, SeriesConfig(), 1, 27, self.db, parts=parts)
+        self.assertEqual(source, "thediscdb")
+        kinds = [(p.kind, p.include, round(p.title.duration / 60)) for p in plans]
+        self.assertIn(("film", True, 69), kinds)
+        self.assertIn(("film", True, 87), kinds)
+        self.assertFalse([p for p in plans if p.kind == "episode"])
+        self.assertEqual(series.covered(plans), [])
+        extras = {p.episode_title for p in plans if p.kind == "extra"}
+        self.assertIn("promo video", extras)
+        self.assertIn("Making of", extras)
+
+    def test_episodes_on_disc_means_not_a_films_disc(self):
+        from discrip import series
+        from discrip.thediscdb import DbTitle
+        self.db.titles.append(DbTitle(9, "00009.mpls", 1400, 1, "Angel Attack", "Episode", season=1, episode=1))
+        self.assertFalse(series.films_disc(self.db))
+
+    def test_films_named_and_filed_as_movies(self):
+        from discrip import pipeline, series
+        cfg = make_config(Path(tempfile.mkdtemp()))
+        a = series.EpisodePlan(make_title(10400, 4145), True, 1, kind="film", note="film: piece 1")
+        b = series.EpisodePlan(make_title(10401, 5209), True, 1, kind="film", note="film: piece 2")
+        session = series.Session("Neon Genesis Evangelion", 1)
+        sc = type("Sc", (), {"label": "EVANGELION D5", "kind": "bluray"})()
+        out = pipeline._name_films(cfg, FakeUI(True, "The End of Evangelion (1997)"), sc, session, [a, b])
+        self.assertEqual(out[10400]["dst"].parent.name, "The End of Evangelion (1997)")
+        self.assertEqual(out[10400]["dst"].parent.parent, Path(cfg.paths.output_dir))
+        self.assertEqual(out[10400]["year"], 1997)
+        out = pipeline._name_films(cfg, FakeUI(None, None), sc, series.Session("Neon Genesis Evangelion", 1),
+                                   [series.EpisodePlan(make_title(10401, 5209), True, 1, kind="film")])
+        self.assertIn("film 1", out[10401]["display"])
+        self.assertIn("no name yet", out[10401]["flag"])
+
+
 class RawFolderTests(unittest.TestCase):
     def setUp(self):
         self.base = Path(tempfile.mkdtemp())

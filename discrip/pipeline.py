@@ -22,7 +22,7 @@ from discrip.progress import fmt_duration
 from discrip.naming import (clean_label, edition_label, format_name, long_path, movie_name, plan_movie_outputs,
                             safe_name)
 from discrip.thediscdb import TheDiscDB
-from discrip.titlepick import (Film, KnownDiscs, extra_reason, find_by_source, is_other_film, match_db_titles,
+from discrip.titlepick import (FEATURE_MIN, Film, KnownDiscs, extra_reason, find_by_source, is_other_film, match_db_titles,
                                other_films, remember)
 from discrip.tools import Toolset
 from discrip.verify import VerifyError, verify_probe
@@ -467,6 +467,9 @@ def _rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipO
               db_client: TheDiscDB | None = None) -> RipResult:
     tools.require("makemkvcon")
     source = opts.source or cfg.makemkv.drive
+    if cfg.imdb.enabled:                 # downloads in the background while the disc is scanned
+        from discrip import imdb
+        imdb.ensure_index(cfg.cache_dir)
     if opts.extra_languages:
         cfg = replace(cfg, languages=cfg.languages.with_extra(opts.extra_languages))
         log.info("This disc also keeps: %s (one time)", describe_extra(opts.extra_languages))
@@ -493,6 +496,9 @@ def _rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipO
         kind, why = ("", "")
         if opts.mode not in ("movie", "series") and not (sc.db and sc.db.media_type) and session is None:
             kind, why = series.name_kind(sc.label, cfg.tmdb.api_key)
+            if not kind:                     # TMDB doesn't know the name either: IMDb
+                from discrip import lookup
+                kind, why = lookup.imdb_kind(cfg, series.show_from_label(sc.label))
         guess = series.detect_mode(sc.info, sc.db, cfg.series, opts.mode, session_active=session is not None,
                                    name_kind=kind, name_reason=why)
         mode = guess.mode
@@ -536,6 +542,7 @@ def find_other_films(cfg, ui, sc, pick, main_name: str) -> list[Film]:
         film = Film(t)
         if name and name.strip():
             _, film.name, film.year = movie_name(cfg.behavior.naming, override=name.strip())
+            film.year = film.year or _year_for(cfg, film.name, t.duration)
         else:
             film.flag = f"title {t.id} looks like a second film on the disc: give it its name (Rename...)"
         log.info("Title %d (%s) is another film on the disc: %s", t.id, t.source_file, film.name or "not named")
@@ -549,12 +556,31 @@ def find_other_films(cfg, ui, sc, pick, main_name: str) -> list[Film]:
     return films
 
 
+def backup_name(cfg, sc, pick):
+    """TheDiscDB doesn't know the disc: the film's real name and year from TMDB, then IMDb, by the
+    disc's name, checked against the main title's length. None when nothing fits."""
+    from discrip import lookup
+    query = clean_label(sc.label)
+    duration = pick.titles[0].duration if pick.titles else None
+    found = lookup.find_movie(cfg, query, duration)
+    if found:
+        log.info("Name from %s: %s (%s)%s", found.source, found.name, found.year or "year unknown",
+                 f", {found.minutes} min" if found.minutes else "")
+    elif query:
+        log.info("TMDB/IMDb know no film called %r of this length: named after the disc", query)
+    return found
+
+
 def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
     pick = identify.choose(cfg, sc, override=opts.titles, ask=ui.ask_titles)
     db = sc.db
+    name, name_year = pick.name or (db.media_title if db else ""), pick.year or (db.year if db else None)
+    if not name and not opts.name:
+        found = backup_name(cfg, sc, pick)
+        if found:
+            name, name_year = found.name, found.year
     display, title_name, year = movie_name(cfg.behavior.naming, override=opts.name, year_override=opts.year,
-                                           db_name=pick.name or (db.media_title if db else ""),
-                                           db_year=pick.year or (db.year if db else None), label=sc.label)
+                                           db_name=name, db_year=name_year, label=sc.label)
     films = find_other_films(cfg, ui, sc, pick, title_name or display)
     done = ripped_before(queue, _disc_key(sc))
     every = pick.titles + [f.title for f in films]
@@ -739,8 +765,11 @@ def episode_parts(cfg: Config, sc) -> dict:
     Blu-ray whose playlist can't be read), which are cut at chapter marks after the rip."""
     parts = {}
     if sc.kind in (None, "bluray") and sc.mount is not None:
-        parts = playlist.splittable(sc.info, playlist.disc_clips(sc.mount, sc.info),
-                                    cfg.series.min_episode_seconds, cfg.series.max_episode_seconds)
+        if series.films_disc(sc.db):        # films back to back in one playlist: any length
+            low, high = FEATURE_MIN, 6 * 3600
+        else:
+            low, high = cfg.series.min_episode_seconds, cfg.series.max_episode_seconds
+        parts = playlist.splittable(sc.info, playlist.disc_clips(sc.mount, sc.info), low, high)
     if sc.db and sc.db.media_type.lower() == "series":
         for tid, dt in match_db_titles(sc.info, sc.db).items():
             count = dt.episode_count if dt.item_type.lower() == "episode" else 1
@@ -939,10 +968,18 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
         raise playlist.SplitError("This disc has its episodes in one long title; cutting them apart needs mkvmerge "
                                   "(install MKVToolNix).")
     cut: dict[int, dict[int, Path]] = {}            # parent title id -> {piece id: file}
+    films = _name_films(cfg, ui, sc, session, [p for p in todo if p.kind == "film"])
     for i, plan in enumerate(todo, 1):
-        final = series.episode_path(cfg, session.show, plan, ext)
-        dst = staging / final.name if hold else final
-        ui.rip_started(f"{session.show} {plan.code}", i, len(todo))
+        film = films.get(plan.title.id)
+        if film:
+            dst = film["dst"]
+            if film["name"]:
+                ui.disc_identified(film["name"], film["year"], "movie", film["note"])
+            ui.rip_started(film["display"], i, len(todo))
+        else:
+            final = series.episode_path(cfg, session.show, plan, ext)
+            dst = staging / final.name if hold else final
+            ui.rip_started(f"{session.show} {plan.code}", i, len(todo))
         if isinstance(plan.title, playlist.TitlePart):
             raw, choice = _rip_piece(cfg, tools, sc, plan.title, todo, raw_dir, extra, ui, choices[plan.title.id],
                                      cut, parts)
@@ -951,6 +988,25 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
         if memory is not None and choice and choice.decided in ("lines", "timing", "ask") and choice.signature:
             memory[choice.signature] = {"audio": choice.audio, "subtitles": choice.subtitles}
         result.ripped.append(raw)
+        if film:
+            job = Job(src=str(raw), dst=str(dst), preset_file=str(film["preset_file"]),
+                      preset_name=film["preset_name"], disc_key=key, title_key=title_key(plan.title),
+                      original_language=film["original"], title_tag=film["title_tag"],
+                      layout=tracks.layout_key(plan.title, cfg.languages), expected_duration=plan.title.duration,
+                      delete_raw=cfg.behavior.delete_raw_after_encode, label=dst.stem, kind="movie",
+                      flag=film["flag"], extra_languages=list(opts.extra_languages), **_track_fields(choice))
+            if film["flag"]:
+                result.flagged = f"{result.flagged}; {film['flag']}" if result.flagged else film["flag"]
+            if queue is not None and opts.encode:
+                queue.add(job)
+                result.jobs.append(job)
+            if not hold and plan.episode_title:      # remembered with the disc: its name next time
+                pending_entry["plans"].append({"title_id": plan.title.id, "source_file": plan.title.source_file,
+                                               "duration": plan.title.duration, "season": plan.season,
+                                               "episode": None, "episode_last": None,
+                                               "episode_title": plan.episode_title, "kind": "film",
+                                               "job_id": job.id, "raw": str(raw)})
+            continue
         job = Job(src=str(raw), dst=str(dst), preset_file=str(preset_file), preset_name=preset_name,
                   disc_key=key, title_key=title_key(plan.title), original_language=session.original_language,
                   title_tag=_episode_title_tag(session, plan), layout=tracks.layout_key(plan.title, cfg.languages),
@@ -989,6 +1045,73 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
     log.info("%s season %d: next disc starts at episode %d", session.show, session.season, session.next_episode)
     _flag_read_errors(sc, result)
     return result
+
+
+def _year_for(cfg, name: str, duration: int | None) -> int | None:
+    """A name you typed without a year: the year of the film of that name and length (TMDB, IMDb)."""
+    from discrip import lookup
+    found = lookup.find_movie(cfg, name, duration)
+    if found and found.year:
+        log.info("%s: %s from %s", name, found.year, found.source)
+        return found.year
+    return None
+
+
+def film_suggestions(cfg, show: str, plans) -> list[tuple[str, bool]]:
+    """For each film of a series box: ("Name (year)" or "", confirmed). The show's film on TMDB
+    whose length fits, double-checked on IMDb: confirmed only when IMDb's length fits too (a
+    film IMDb lists at another length is skipped). Each film only once per disc."""
+    from discrip import lookup
+    if not any(not p.episode_title for p in plans):
+        return [("", False)] * len(plans)
+    films = lookup.show_films(cfg, show)
+    taken, out = [], []
+    for p in plans:
+        found, ok = (None, None) if p.episode_title else lookup.match_show_film(cfg, films, p.title.duration, taken)
+        if found:
+            taken.append(found)
+            log.info("Film of %s on TMDB that fits %s: %s (%s), %s min — %s", show, fmt_duration(p.title.duration),
+                     found.name, found.year or "year unknown", found.minutes,
+                     "IMDb's length agrees" if ok else "not on IMDb to double-check: only a suggestion")
+        out.append((f"{found.name} ({found.year})" if found and found.year else found.name if found else "", bool(ok)))
+    return out
+
+
+def _name_films(cfg, ui, sc, session, plans) -> dict:
+    """{title id: where and how each film of a series box is filed}: it goes to the movies folder
+    under its own name (asked; remembered with the disc), with the movie preset and its poster.
+    Nobody to ask: "<show> - film N", flagged so it gets its name later (Rename...)."""
+    out = {}
+    if not plans:
+        return out
+    preset_file, preset_name = cfg.handbrake.movie_preset(sc.kind)
+    ext = handbrake.output_ext_for(cfg.handbrake.output_ext, preset_file, preset_name)
+    suggested = film_suggestions(cfg, session.show, plans)
+    for n, (p, (guess, confirmed)) in enumerate(zip(plans, suggested), 1):
+        text = p.episode_title or ui.ask_text(
+            f"Film {n} of {len(plans)} on '{sc.label}' ({fmt_duration(p.title.duration)}, {p.note}): its name, "
+            f"e.g. The End of Evangelion (1997)", guess) or (guess if confirmed else "")
+        text = text.strip()
+        flag = ""
+        if text:
+            display, name, year = movie_name(cfg.behavior.naming, override=text)
+            if not year:
+                year = _year_for(cfg, name, p.title.duration)
+                display = format_name(cfg.behavior.naming, name, year)
+        else:
+            display, name, year = safe_name(f"{session.show} - film {n}"), "", None
+            flag = f"film {n} of '{sc.label}' has no name yet: give it its name (Rename...)" + \
+                   (f"; TMDB suggests {guess} (not double-checked on IMDb)" if guess else "")
+        p.episode_title = text
+        original, original_title = series.tmdb_original(cfg.tmdb.api_key, "movie", name, year) \
+            if cfg.tmdb.api_key and name else ("", "")
+        dst = plan_movie_outputs(cfg.paths.output_dir, display, ext, [p.title], {})[0][1]
+        log.info("Film %d of %d on '%s': %s", n, len(plans), sc.label, display)
+        out[p.title.id] = dict(dst=dst, display=display, name=name, year=year, flag=flag,
+                               note=f"film {n} of {len(plans)}", preset_file=preset_file, preset_name=preset_name,
+                               original=original,
+                               title_tag=f"{display} — {original_title}" if differs(original_title, name) else "")
+    return out
 
 
 def series_error(problems):

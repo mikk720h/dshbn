@@ -340,6 +340,12 @@ def cmd_scan(cfg, args) -> int:
         if cfg.tmdb.api_key:
             series.tmdb_fill_titles(s, cfg.tmdb.api_key)     # a scan's own session isn't saved
         series.apply_known_titles(plans, s)
+        from discrip.pipeline import film_suggestions
+        films = [p for p in plans if p.kind == "film" and p.include]
+        for p, (guess, confirmed) in zip(films, film_suggestions(cfg, s.show, films)):
+            if guess and not p.episode_title:
+                p.episode_title = guess
+                p.note += "; TMDB + IMDb agree" if confirmed else "; TMDB only, not double-checked"
         print(cliui.episode_table(plans, s.show, cfg.series.naming), flush=True)
         log.info("Episode numbers from: %s", source_name)
         return 0
@@ -349,8 +355,14 @@ def cmd_scan(cfg, args) -> int:
     print(flush=True)
     for t in pick.titles:
         makemkv.log_track_plan(t, cfg)
+    name, year = pick.name, pick.year
+    if not name and not sc.db:
+        from discrip.pipeline import backup_name
+        found = backup_name(cfg, sc, pick)
+        if found:
+            name, year = f"{found.name} [{found.source}]", found.year
     log.info("Would rip: %s  [decided by: %s]  name: %s%s", ", ".join(f"{t.id} ({t.source_file})" for t in pick.titles),
-             pick.source, pick.name or "(from disc label)", f" ({pick.year})" if pick.year else "")
+             pick.source, name or "(from disc label)", f" ({year})" if year else "")
     if pick.flagged:
         log.warning("Undecided: %s — 'discrip rip' will ask you (or rip all of them in watch mode).", pick.flagged)
     return 0

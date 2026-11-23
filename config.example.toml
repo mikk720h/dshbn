@@ -93,6 +93,10 @@ preferred_cut = "ask"              # "ask" | "theatrical" | "extended" | "all" (
 [tmdb]
 api_key = ""                       # optional, for episode titles when TheDiscDB has none
 
+[imdb]
+enabled = true                     # when TheDiscDB and TMDB don't know a film: IMDb's own data files
+                                   # (about 250 MB, downloaded in the background, refreshed weekly)
+
 [behavior]
 delete_raw_after_encode = true
 eject_when_done = true

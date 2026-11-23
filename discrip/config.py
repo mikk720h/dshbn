@@ -172,6 +172,11 @@ class TMDBConfig:
 
 
 @dataclass
+class IMDbConfig:
+    enabled: bool = True        # IMDb's data files (about 250 MB, weekly): names when TheDiscDB and TMDB have none
+
+
+@dataclass
 class EmailConfig:
     enabled: bool = False                # an e-mail when every encode in the queue is done
     address: str = ""                    # sent from and to this address (e.g. your Gmail)
@@ -203,6 +208,7 @@ class Config:
     series: SeriesConfig = field(default_factory=SeriesConfig)
     thediscdb: TheDiscDBConfig = field(default_factory=TheDiscDBConfig)
     tmdb: TMDBConfig = field(default_factory=TMDBConfig)
+    imdb: IMDbConfig = field(default_factory=IMDbConfig)
     email: EmailConfig = field(default_factory=EmailConfig)
     source: Path | None = None  # the file this was loaded from
 
@@ -388,7 +394,7 @@ def load_config(path: str | os.PathLike | None = None) -> tuple[Config, list[str
 def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
-    known = {"paths", "makemkv", "languages", "handbrake", "behavior", "series", "thediscdb", "tmdb", "email"}
+    known = {"paths", "makemkv", "languages", "handbrake", "behavior", "series", "thediscdb", "tmdb", "imdb", "email"}
     for key in raw:
         if key not in known:
             warnings.append(f"unknown section [{key}] ignored")
@@ -537,6 +543,10 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
     tm = TMDBConfig(api_key=s.str("api_key"))
     s.warn_unknown(warnings)
 
+    s = _Section("imdb", raw.get("imdb", {}), errors)
+    im = IMDbConfig(enabled=s.bool("enabled", True))
+    s.warn_unknown(warnings)
+
     s = _Section("email", raw.get("email", {}), errors)
     em = EmailConfig(enabled=s.bool("enabled", False), address=s.str("address"),
                      smtp_host=s.str("smtp_host", "smtp.gmail.com"), smtp_port=s.int("smtp_port", 587, minimum=1))
@@ -549,4 +559,4 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
     if paths.series_dir is None:
         paths.series_dir = paths.output_dir
     return Config(paths=paths, makemkv=mk, languages=langs, handbrake=hb, behavior=bh,
-                  series=se, thediscdb=db, tmdb=tm, email=em), warnings
+                  series=se, thediscdb=db, tmdb=tm, imdb=im, email=em), warnings

@@ -152,6 +152,8 @@ class MainWindow(QMainWindow):
         self.queue_timer.start(2000)
         QTimer.singleShot(0, self.poll_drives)
         QTimer.singleShot(8000, self.check_updates)             # at most once a week, quietly
+        if cfg.imdb.enabled:                                    # IMDb data files, in the background
+            QTimer.singleShot(20000, lambda: __import__("discrip.imdb").imdb.ensure_index(self.cfg.cache_dir))
         self.refresh_queue()
         self.refresh_session()
         if start_encoder:

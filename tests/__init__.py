@@ -44,3 +44,6 @@ def _no_network(url):
 
 
 updates._fetch = _no_network
+import os
+
+os.environ.setdefault("DISCRIP_OFFLINE", "1")      # the tests never download IMDb's data files

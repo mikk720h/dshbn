@@ -72,6 +72,7 @@ def make_config(base: Path, **sections) -> Config:
         "makemkv": {"settings_file": str(base / "makemkv" / "settings.conf")},
         "handbrake": {"preset_file": str(base / "preset.json"), "preset_name": "My Preset"},
         "thediscdb": {"enabled": False},
+        "imdb": {"enabled": False},          # never downloads in tests
         "behavior": {"eject_when_done": False},
     }
     for name, values in sections.items():
