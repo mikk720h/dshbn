@@ -141,6 +141,52 @@ class FilmsInSeriesBoxTests(unittest.TestCase):
         self.assertIn("film 1", out[10401]["display"])
         self.assertIn("no name yet", out[10401]["flag"])
 
+    def test_review_notes_say_which_film_names_were_found(self):
+        from unittest import mock
+        from discrip import lookup, pipeline, series
+        cfg = make_config(Path(tempfile.mkdtemp()))
+        death = series.EpisodePlan(make_title(10400, 4145), True, 1, kind="film", note="film: piece 1")
+        end = series.EpisodePlan(make_title(10401, 5209), True, 1, kind="film", note="film: piece 2")
+        odd = series.EpisodePlan(make_title(10402, 45 * 60), True, 1, kind="film")
+        films = [lookup.Found("EVANGELION: DEATH (TRUE)²", 1998, "movie", 73, "TMDB"),
+                 lookup.Found("Neon Genesis Evangelion: The End of Evangelion", 1997, "movie", 87, "TMDB")]
+        calls = []
+        with mock.patch.object(lookup, "show_films", lambda *a, **k: calls.append(1) or films), \
+                mock.patch.object(lookup, "imdb_check", lambda cfg, f, d: f.year == 1997 or None):
+            pipeline.note_film_names(cfg, "Neon Genesis Evangelion", [death, end, odd])
+            self.assertIn("name found: EVANGELION: DEATH (TRUE)² (1998) (TMDB only", death.note)
+            self.assertIn("you confirm it after 'Rip these'", death.note)
+            self.assertIn("The End of Evangelion (1997) (TMDB + IMDb agree)", end.note)
+            self.assertIn("no film name found — you type the name", odd.note)
+            ui = FakeUI(True, None)                       # Enter: takes the name that was offered
+            out = pipeline._name_films(cfg, ui, type("Sc", (), {"label": "EVANGELION D5", "kind": "bluray"})(),
+                                       series.Session("Neon Genesis Evangelion", 1), [death, end])
+        self.assertEqual(len(calls), 1)                   # looked up once, before the review
+        self.assertEqual(out[10401]["year"], 1997)
+
+    def test_cutting_the_playlist_says_films_not_episodes(self):
+        from unittest import mock
+        from discrip import playlist
+        from discrip.tools import Tool
+        folder = Path(tempfile.mkdtemp())
+        whole = folder / "Disc 5.mkv"
+        whole.write_bytes(b"x")
+        clips = [playlist.Clip("00000", 0, 4145), playlist.Clip("00001", 4145, 5209)]
+        pieces = playlist.make_parts(self.both, clips)
+
+        def mkvmerge(cmd, on_line, **kw):
+            for n in (1, 2):
+                (folder / f"Disc 5-part-00{n}.mkv").write_bytes(b"x")
+            return 0
+        names = {pieces[0].id: "EVANGELION: DEATH (TRUE)² (1998)", pieces[1].id: "The End of Evangelion (1997)"}
+        with mock.patch.object(playlist.proc, "stream", mkvmerge), self.assertLogs("discrip", "INFO") as logs:
+            out = playlist.split_title(Tool("mkvmerge", ("mkvmerge",)), whole, pieces, what="film", names=names)
+        self.assertEqual(len(out), 2)                       # one whole file per film
+        line = next(m for m in logs.output if "Cutting" in m)
+        self.assertIn("into 2 films: EVANGELION: DEATH (TRUE)² (1998) (1:09:05), The End of Evangelion (1997) "
+                      "(1:26:49)", line)
+        self.assertNotIn("episode", line)
+
 
 class RawFolderTests(unittest.TestCase):
     def setUp(self):

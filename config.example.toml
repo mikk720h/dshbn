@@ -80,10 +80,15 @@ series_preset_file = ""            # blank = the same file as preset_file
 min_episode_seconds = 900          # 15 min — shorter titles are treated as extras
 max_episode_seconds = 5400         # 90 min — longer titles are likely "play all"
 naming = "{show} - S{season:02}E{episode:02} - {episode_title}"
+# IMDb style (Jellyfin reads it too): naming = "S{season}.E{episode} ∙ {episode_title}"  ->  "S1.E1 ∙ Shito, Shuurai"
 rip_extras = false
 # Reuse a track choice made by counting subtitle lines or by asking on the later discs of the
 # same show (same track layout -> same tracks, nothing counted or asked again).
 remember_tracks = true
+# Episode titles: "thediscdb" (TheDiscDB, then TMDB), "imdb" (IMDb's original titles, e.g.
+# "Shito, Shuurai"), "imdb-english" (IMDb's main titles, e.g. "Angel Attack") or "imdb-both"
+# ("Shito, Shuurai (Angel Attack)"). TMDB when IMDb doesn't know the show. IMDb needs [imdb] enabled.
+episode_titles = "thediscdb"
 
 [thediscdb]
 enabled = true

@@ -131,6 +131,19 @@ class NamingTests(unittest.TestCase):
         t = "{show} - S{season:02}E{episode:02} - {episode_title}"
         self.assertEqual(episode_name(t, "Matador", 1, 3, "Ud i den blå luft"), "Matador - S01E03 - Ud i den blå luft")
         self.assertEqual(episode_name(t, "Matador", 1, 3, ""), "Matador - S01E03")
+        self.assertEqual(episode_name(t, "Matador", 1, 1, "Part One & Part Two", 2),
+                         "Matador - S01E01-E02 - Part One & Part Two")
+
+    def test_imdb_style(self):
+        from discrip.series import IMDB_NAMING
+        nge = "Neon Genesis Evangelion"
+        self.assertEqual(episode_name(IMDB_NAMING, nge, 1, 1, "Shito, Shuurai"), "S1.E1 ∙ Shito, Shuurai")
+        self.assertEqual(episode_name(IMDB_NAMING, nge, 1, 12, ""), "S1.E12")             # no title yet
+        self.assertEqual(episode_name(IMDB_NAMING, nge, 1, 25, "A & B", 26), "S1.E25-E26 ∙ A & B")
+        ep = EpisodePlan(make_title(0, 1440), True, 1, 1, "Shito, Shuurai")
+        with tempfile.TemporaryDirectory() as d:
+            cfg = make_config(Path(d), series={"naming": IMDB_NAMING})
+            self.assertEqual(episode_path(cfg, nge, ep, "mkv").name, "S1.E1 ∙ Shito, Shuurai.mkv")
 
     def test_paths(self):
         with tempfile.TemporaryDirectory() as d:

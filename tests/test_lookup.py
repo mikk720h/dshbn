@@ -18,9 +18,17 @@ BASICS = [
     "tt0169858\tmovie\tShin seiki Evangelion Gekijô-ban: Air/Magokoro wo, kimi ni\tThe End of Evangelion\t0\t1997\t\\N\t87\tAnimation",
     "tt0112159\ttvSeries\tNeon Genesis Evangelion\tShin seiki evangelion\t0\t1995\t1996\t24\tAnimation",
     "tt9999999\ttvEpisode\tThe Thing\tThe Thing\t0\t2001\t\\N\t44\tDrama",
+    "tt0721111\ttvEpisode\tAngel Attack\tShito, Shuurai\t0\t1995\t\\N\t24\tAnimation",
+    "tt0721112\ttvEpisode\tEpisode #1.2\tEpisode #1.2\t0\t1995\t\\N\t24\tAnimation",
+    "tt0721113\ttvEpisode\tTake care of yourself\tTake care of yourself\t0\t1995\t\\N\t24\tAnimation",
+    "tt5555555\ttvSeries\tObscure Show\tObscure Show\t0\t2001\t2002\t30\tDrama",
+    "tt5555556\ttvEpisode\tPilot\tPilot\t0\t2001\t\\N\t30\tDrama",
 ]
 RATINGS = ["tconst\taverageRating\tnumVotes", "tt0084787\t8.2\t480000", "tt0905372\t6.2\t140000",
-           "tt0169858\t8.1\t60000", "tt0112159\t8.5\t90000"]
+           "tt0169858\t8.1\t60000", "tt0112159\t8.5\t90000", "tt5555555\t5.0\t12"]
+EPISODES = ["tconst\tparentTconst\tseasonNumber\tepisodeNumber",
+            "tt0721111\ttt0112159\t1\t1", "tt0721112\ttt0112159\t1\t2", "tt0721113\ttt0112159\t1\t3",
+            "tt5555556\ttt5555555\t1\t1"]
 
 
 def gz(lines):
@@ -28,7 +36,7 @@ def gz(lines):
 
 
 def fake_files(url):
-    return gz(BASICS if "basics" in url else RATINGS)
+    return gz(BASICS if "basics" in url else EPISODES if "episode" in url else RATINGS)
 
 
 class ImdbIndexTests(unittest.TestCase):
@@ -42,6 +50,32 @@ class ImdbIndexTests(unittest.TestCase):
         self.assertEqual(imdb.search(self.cache, "The End of Evangelion")[0].year, 1997)
         self.assertEqual(imdb.search(self.cache, "Neon Genesis Evangelion")[0].kind, "tv")
         self.assertFalse([t for t in imdb.search(self.cache, "The Thing") if t.minutes == 44])  # no episodes
+
+    def test_episode_titles_as_imdb_writes_them(self):
+        self.assertTrue(imdb.has_episodes(self.cache))
+        name, titles = imdb.episode_titles(self.cache, "Neon Genesis Evangelion", 1, 1995)
+        self.assertEqual(name, "Neon Genesis Evangelion")
+        self.assertEqual(titles, {1: "Shito, Shuurai", 3: "Take care of yourself"})   # "Episode #1.2": no title
+        _, english = imdb.episode_titles(self.cache, "Neon Genesis Evangelion", 1, style="english")
+        self.assertEqual(english, {1: "Angel Attack", 3: "Take care of yourself"})
+        _, both = imdb.episode_titles(self.cache, "Neon Genesis Evangelion", 1, style="both")
+        self.assertEqual(both, {1: "Shito, Shuurai (Angel Attack)", 3: "Take care of yourself"})   # once when the same
+        self.assertEqual(imdb.episode_title("Take care of yourself", "Take Care of Yourself", "both"),
+                         "Take care of yourself")
+        self.assertEqual(imdb.style_for("imdb-both"), "both")
+        self.assertEqual(imdb.episode_titles(self.cache, "Neon Genesis Evangelion", 2), ("", {}))
+        self.assertEqual(imdb.episode_titles(self.cache, "Obscure Show", 1), ("", {}))   # too few votes: not kept
+        self.assertEqual(imdb.episode_titles(self.cache, "Neon Genesis Evangelion", 1, 2010), ("", {}))
+
+    def test_old_index_without_episodes_is_built_again(self):
+        import sqlite3
+        db = sqlite3.connect(imdb.index_path(self.cache))
+        db.execute("DROP TABLE episodes")
+        db.commit()
+        db.close()
+        self.assertFalse(imdb.has_episodes(self.cache))
+        self.assertTrue(imdb.ensure_index(self.cache, background=False, fetch=fake_files))
+        self.assertTrue(imdb.has_episodes(self.cache))
 
     def test_no_index_no_answer(self):
         self.assertEqual(imdb.search(Path(tempfile.mkdtemp()), "Alien"), [])
@@ -131,6 +165,33 @@ class LookupTests(unittest.TestCase):
         found = lookup.find_movie(cfg, "The Thing", 109 * 60, fetch)
         self.assertEqual((found.year, found.source), (1982, "IMDb"))
         self.assertEqual(lookup.imdb_kind(cfg, "Neon Genesis Evangelion")[0], "tv")
+
+    def test_episode_titles_from_imdb_over_thediscdb(self):
+        from discrip import series
+        from tests.helpers import make_title
+        imdb.build_index(imdb.index_path(self.cfg.cache_dir), fake_files)
+        cfg = replace(self.cfg, series=replace(self.cfg.series, episode_titles="imdb"))
+        s = series.Session("Neon Genesis Evangelion", 1, year=1995)
+        self.assertTrue(series.fill_titles(s, cfg))
+        self.assertEqual(s.titles_source, "imdb")
+        mk = lambda n, title="", src="": series.EpisodePlan(make_title(n, 1440), True, 1, n, title, title_from=src)
+        e1, e2, e3, typed = mk(1, "Angel Attack", "thediscdb"), mk(2, "The Beast", "thediscdb"), mk(3), \
+            mk(3, "My own", "user")
+        series.apply_known_titles([e1, e2, e3, typed], s)
+        self.assertEqual((e1.episode_title, e1.title_from), ("Shito, Shuurai", "imdb"))
+        self.assertEqual(e2.episode_title, "The Beast")            # IMDb has no title: TheDiscDB's stays
+        self.assertEqual(e3.episode_title, "Take care of yourself")   # no other original title on IMDb
+        cfg_en = replace(cfg, series=replace(cfg.series, episode_titles="imdb-english"))
+        self.assertTrue(series.fill_titles(s, cfg_en))              # the choice changed: looked up again
+        self.assertEqual((s.titles_source, s.episode_titles["1"]), ("imdb-english", "Angel Attack"))
+        self.assertEqual(typed.episode_title, "My own")             # typed by you: always stays
+        double = series.EpisodePlan(make_title(9, 2880), True, 1, 1, episode_last=3)
+        series.apply_known_titles([double], s)
+        self.assertEqual(double.episode_title, "Angel Attack")       # (English now) E2 has no title: not "a / / c"
+        # the default: TheDiscDB's titles stay, IMDb is not asked
+        s2 = series.Session("Neon Genesis Evangelion", 1)
+        self.assertFalse(series.fill_titles(s2, self.cfg))          # no TMDB key either
+        self.assertEqual(s2.episode_titles, {})
 
     def test_imdb_can_be_switched_off(self):
         imdb.build_index(imdb.index_path(self.cfg.cache_dir), fake_files)

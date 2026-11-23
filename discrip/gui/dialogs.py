@@ -7,7 +7,7 @@ import tomllib
 from pathlib import Path
 
 from PySide6.QtCore import QTime, Qt
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtGui import QColor, QImage, QPixmap
 from PySide6.QtWidgets import (QApplication, QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
                                QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
                                QPushButton, QRadioButton, QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem,
@@ -210,6 +210,9 @@ class EpisodeReviewDialog(QDialog):
             it.setText(self.COL_LEN, fmt_duration(p.title.duration))
             it.setText(self.COL_PL, p.title.source_file)
             it.setText(self.COL_NOTE, p.note)
+            it.setToolTip(self.COL_NOTE, p.note)
+            if p.kind == "film" and getattr(p, "looked_up", False):   # found: you confirm it; none: you type it
+                it.setForeground(self.COL_NOTE, QColor("#2e8b57" if p.suggested else "#d35400"))
             self.tree.addTopLevelItem(it)
         self._filling = False
         self._refresh_names()
@@ -806,6 +809,8 @@ class SettingsDialog(QDialog):
             ("Shortest episode (s)", spin("series", "min_episode_seconds", 900, 0, 36000)),
             ("Longest episode (s)", spin("series", "max_episode_seconds", 5400, 1, 36000)),
             ("Episode file name", line("series", "naming", "{show} - S{season:02}E{episode:02} - {episode_title}")),
+            ("Episode titles from (imdb = original titles, e.g. Shito, Shuurai)",
+             combo("series", "episode_titles", "thediscdb", ["thediscdb", "imdb", "imdb-english", "imdb-both"])),
             ("Rip extras", check("series", "rip_extras", False)),
             ("Remember track choices per show", check("series", "remember_tracks", True)),
         ), "Identify && series")

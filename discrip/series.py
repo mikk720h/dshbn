@@ -238,6 +238,7 @@ class Session:
     original_language: str = ""                          # the show's original language (TMDB, ISO 639-2)
     original_title: str = ""                             # the show's title in that language (TMDB)
     box_discs: int = 0                                   # discs in the box set (TheDiscDB), 0 = unknown
+    titles_source: str = ""                              # where episode_titles came from: "imdb" | "imdb-english" | "tmdb"
 
     def box_progress(self) -> str:
         """'Box set: discs 1, 2 of 6 ripped — still to rip: 3, 4, 5, 6' ('' when unknown)."""
@@ -335,8 +336,12 @@ class EpisodePlan:
     episode_title: str = ""
     kind: str = "episode"     # episode | extra | film (a film in a series box: named and filed as a movie)
     note: str = ""            # why skipped / where the numbers came from
-    title_from: str = ""      # thediscdb | tmdb | user ("" = none yet)
+    title_from: str = ""      # thediscdb | imdb | tmdb | user ("" = none yet)
     episode_last: int | None = None   # a file holding two (or more) episodes: S01E01-E02
+    # a film's name looked up before the review (pipeline.note_film_names): you confirm it after it
+    suggested: str = ""
+    suggest_ok: bool = False          # TMDB and IMDb agree on it
+    looked_up: bool = False
 
     @property
     def code(self) -> str:
@@ -595,14 +600,21 @@ def validate_plan(plans: list[EpisodePlan]) -> list[str]:
 
 # --------------------------------------------------------------------------- naming
 
+IMDB_NAMING = "S{season}.E{episode} ∙ {episode_title}"     # how IMDb writes it: "S1.E1 ∙ Shito, Shuurai"
+_SEPARATORS = r"[-∙·•|]"
+
+
 def episode_name(template: str, show: str, season: int, episode: int, episode_title: str = "",
                  episode_last: int | None = None) -> str:
-    s = template.format(show=show, season=season, episode=episode, episode_title=episode_title or "")
-    token = f"E{episode:02d}"
-    if episode_last and episode_last > episode and token in s:
-        s = s.replace(token, f"{token}-E{episode_last:02d}", 1)        # "S01E01-E02"
-    s = re.sub(r"(\s*-\s*)+$", "", s.strip())          # "Show - S01E01 - " -> "Show - S01E01"
-    return re.sub(r"\s+-\s+-\s+", " - ", s)
+    """The episode's file name from [series] naming, in whatever style it is written:
+    "Show - S01E03 - Title" or IMDb's "S1.E3 ∙ Title". A double episode gets both numbers, in the
+    same style ("S01E01-E02", "S1.E1-E2"); with no title the separator before it is dropped."""
+    if episode_last and episode_last > episode:
+        template = re.sub(r"\{episode(:[^}]*)?\}", r"{episode\1}-E{episode_last\1}", template, count=1)
+    s = template.format(show=show, season=season, episode=episode, episode_title=episode_title or "",
+                        episode_last=episode_last or episode)
+    s = re.sub(rf"(\s*{_SEPARATORS}\s*)+$", "", s.strip())              # "Show - S01E01 - " -> "Show - S01E01"
+    return re.sub(rf"\s+({_SEPARATORS})\s+(?:{_SEPARATORS}\s+)+", r" \1 ", s)   # "a - - b" -> "a - b"
 
 
 def episode_path(cfg: Config, show: str, plan: EpisodePlan, ext: str) -> Path:
@@ -726,13 +738,48 @@ def tmdb_fill_titles(session: Session, api_key: str, fetch: Callable | None = No
     return True
 
 
+def fill_titles(session: Session, cfg, fetch: Callable | None = None) -> bool:
+    """This season's episode titles, cached in the session: IMDb's ([series] episode_titles =
+    "imdb", as IMDb writes them), else TMDB's (when TheDiscDB has none, or IMDb doesn't know the show)."""
+    want = cfg.series.episode_titles if cfg.imdb.enabled and cfg.series.episode_titles.startswith("imdb") else ""
+    source = session.titles_source or ("tmdb" if session.episode_titles else "")
+    if session.episode_titles and (source == want or not want):
+        return True
+    if want:
+        from discrip import imdb
+        name, titles = imdb.episode_titles(cfg.cache_dir, session.show, session.season, session.year,
+                                           style=imdb.style_for(want))
+        if titles:
+            session.episode_titles = {str(k): v for k, v in titles.items()}
+            session.titles_source = want
+            log.info("IMDb: %d episode titles for %s season %d (as IMDb writes them, e.g. %r)", len(titles),
+                     name, session.season, titles[min(titles)])
+            return True
+        log.info("IMDb has no episode titles for %s season %d%s: TMDB's instead", session.show, session.season,
+                 "" if imdb.has_episodes(cfg.cache_dir) else " (its data files are still coming in)")
+    if session.episode_titles and source == "tmdb":  # TMDB's titles are already there
+        return True
+    session.episode_titles = {}
+    found = tmdb_fill_titles(session, cfg.tmdb.api_key, fetch)
+    if found:
+        session.titles_source = "tmdb"
+    return found
+
+
 def apply_known_titles(plans: list[EpisodePlan], session: Session | None) -> None:
-    """Fill in episode titles from the session's TMDB cache. Call again after renumbering:
-    TMDB titles follow the numbers; titles from TheDiscDB or typed by the user stay."""
+    """Fill in episode titles from the session's cache (IMDb or TMDB). Call again after
+    renumbering: those titles follow the numbers. Titles typed by the user always stay; TheDiscDB's
+    stay too, unless the cache holds IMDb's (you asked for IMDb's titles)."""
     if not session or not session.episode_titles:
         return
+    source = "imdb" if session.titles_source.startswith("imdb") else "tmdb"
+    keep = ("user",) if source == "imdb" else ("thediscdb", "user")
     for p in plans:
-        if p.kind != "episode" or p.title_from in ("thediscdb", "user"):
+        if p.kind != "episode" or p.title_from in keep:
             continue
-        name = session.episode_titles.get(str(p.episode), "") if p.episode is not None else ""
-        p.episode_title, p.title_from = name, "tmdb" if name else ""
+        numbers = p.numbers or ([p.episode] if p.episode is not None else [])
+        names = [session.episode_titles.get(str(n), "") for n in numbers]
+        name = " / ".join(names) if all(names) else (names[0] if names else "")     # a double episode: both
+        if not name and p.title_from == "thediscdb":
+            continue                                 # IMDb lacks this one: TheDiscDB's title stays
+        p.episode_title, p.title_from = name, source if name else ""

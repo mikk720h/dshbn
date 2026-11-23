@@ -199,9 +199,14 @@ class MainWindow(QMainWindow):
         self.watch_btn.setToolTip("Keep going: rip every disc you insert, eject it, encode in the background")
         self.cancel_btn = QPushButton("Cancel")
         self.cancel_btn.setEnabled(False)
+        self.pause_btn = QPushButton("Pause")
+        self.pause_btn.setCheckable(True)
+        self.pause_btn.setEnabled(False)
+        self.pause_btn.setToolTip("Pause ripping and encoding where they are; Resume carries on from the same spot")
         g.addWidget(self.rip_btn, 1, 2)
         g.addWidget(self.watch_btn, 1, 3)
         g.addWidget(self.cancel_btn, 1, 4)
+        g.addWidget(self.pause_btn, 1, 5)
         # One-time extra language (e.g. a German disc): only for the next "Rip disc".
         self.extra_languages: list[str] = []
         g.addWidget(QLabel("Languages:"), 2, 0)
@@ -426,6 +431,7 @@ class MainWindow(QMainWindow):
         self.rip_btn.clicked.connect(self.start_rip)
         self.watch_btn.toggled.connect(self.toggle_watch)
         self.cancel_btn.clicked.connect(self.cancel)
+        self.pause_btn.toggled.connect(self.toggle_pause)
         self.extra_lang_btn.clicked.connect(self.pick_extra_language)
         self.clear_lang_btn.clicked.connect(lambda: (self.set_extra_languages([]), self.set_subtitle_pick([])))
         self.disc_subs_btn.clicked.connect(self.check_disc_subtitles)
@@ -465,6 +471,7 @@ class MainWindow(QMainWindow):
         self.rip_btn.setEnabled(not busy and not missing)
         self.rip_btn.setToolTip(why or "Rip the disc in the drive, then encode and file it")
         self.cancel_btn.setEnabled(busy)
+        self._update_pause_button()
         if not self.watching:
             self.watch_btn.setEnabled(not busy and not missing)
             self.watch_btn.setToolTip(why or "Keep going: rip every disc you insert, eject it, encode in the background")
@@ -789,6 +796,30 @@ class MainWindow(QMainWindow):
         self.rip_label.setText("Ripping: idle")
         self.refresh_session()
 
+    def _update_pause_button(self):
+        """Pause works while something rips or encodes (or waits to); Resume always while paused."""
+        working = self.busy() or any(j.status in (RUNNING, PENDING) for j in list(self.queue.jobs))
+        self.pause_btn.setEnabled(working or proc.user_paused())
+
+    def toggle_pause(self, on: bool):
+        """Freeze ripping, encoding and cutting where they are; Resume carries on from the same spot."""
+        if on:
+            proc.pause_by_user()
+            self.pause_btn.setText("Resume")
+            self.pause_btn.setToolTip("Carry on ripping and encoding from where they were paused")
+            if self.busy():
+                self.rip_label.setText("Ripping: paused — press Resume to carry on")
+        else:
+            gap = proc.resume_by_user()
+            self.pause_btn.setText("Pause")
+            self.pause_btn.setToolTip("Pause ripping and encoding where they are; Resume carries on from the same spot")
+            # the paused time is not "no progress": the stuck warnings start counting again from now
+            if self._rip_moved:
+                self._rip_moved = (*self._rip_moved[:-1], self._rip_moved[-1] + gap)
+            if self._enc_moved:
+                self._enc_moved = (*self._enc_moved[:-1], self._enc_moved[-1] + gap)
+        self.refresh_queue()
+
     def cancel(self):
         """Stop the rip/watch: kills makemkvcon; MakeMKV settings are restored by the rip thread."""
         self.stop.set()
@@ -992,6 +1023,8 @@ class MainWindow(QMainWindow):
     def _stuck_why(self) -> str:
         """Ripping or encoding that has not moved for a long time."""
         now, why = time.monotonic(), []
+        if proc.user_paused():                     # paused by you: standing still is the point
+            return ""
         if self.rip_thread is not None and self._rip_moved and now - self._rip_moved[1] > RIP_STUCK_SECONDS:
             why.append(f"Ripping looks stuck: no progress for {fmt_duration(now - self._rip_moved[1])}")
         if self._enc_moved and now - self._enc_moved[2] > ENC_STUCK_SECONDS:
@@ -1462,6 +1495,11 @@ class MainWindow(QMainWindow):
                 self.enc_label.setText(f"Encoding {current.label}  —  paused while the disc rips")
             elif any(j.status == PENDING for j in jobs):
                 self.enc_label.setText("Encoding starts when the disc is ripped")
+        if proc.user_paused():                    # last of all: paused by you
+            current = self.worker.current if self.worker else None
+            self.enc_label.setText(f"Encoding {current.label}  —  paused, press Resume to carry on" if current
+                                   else "Encoding: paused, press Resume to carry on")
+        self._update_pause_button()
 
     # ------------------------------------------------------------------ series
     def _store(self):
@@ -1498,8 +1536,7 @@ class MainWindow(QMainWindow):
         if not show:
             return
         s = self._store().start(show, season, episode, year)
-        if self.cfg.tmdb.api_key:
-            series.tmdb_fill_titles(s, self.cfg.tmdb.api_key)
+        if series.fill_titles(s, self.cfg):
             self._store().save(s)
         self.mode_group.button(2).setChecked(True)
         self.refresh_session()

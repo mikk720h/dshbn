@@ -48,3 +48,49 @@ class PauseTests(unittest.TestCase):
     def test_nothing_to_pause(self):
         self.assertEqual(proc.pause_matching("no-such-program-anywhere"), [])
         proc.resume([])
+
+    def frozen(self, lines):
+        before = len(lines)
+        time.sleep(0.8)
+        return len(lines) - before <= 1
+
+    def test_pause_button_survives_the_rip_letting_go(self):
+        """A rip froze the encode; you press Pause; the rip ends: the encode stays paused until Resume."""
+        self.addCleanup(proc.resume_by_user)
+        lines = self.start_counter()
+        by_rip = proc.pause_matching("fake-handbrake-marker")
+        self.assertEqual(proc.pause_by_user(["fake-handbrake-marker"]), 1)
+        proc.resume(by_rip)                                            # the rip is done
+        time.sleep(0.3)
+        self.assertTrue(self.frozen(lines))
+        self.assertTrue(proc.user_paused())
+        self.assertGreater(proc.resume_by_user(), 0)
+        self.assertFalse(proc.user_paused())
+        self.assertFalse(self.frozen(lines))                           # carries on
+
+    def test_the_rip_letting_go_does_not_undo_your_pause_the_other_way_round(self):
+        """You paused first, the rip froze it too; Resume while the rip still holds it: it stays frozen."""
+        self.addCleanup(proc.resume_by_user)
+        lines = self.start_counter()
+        proc.pause_by_user(["fake-handbrake-marker"])
+        by_rip = proc.pause_matching("fake-handbrake-marker")
+        proc.resume_by_user()
+        time.sleep(0.3)
+        self.assertTrue(self.frozen(lines))                            # the rip still wants it frozen
+        proc.resume(by_rip)
+        self.assertFalse(self.frozen(lines))
+
+    def test_started_while_paused_waits_too(self):
+        self.addCleanup(proc.resume_by_user)
+        proc.pause_by_user(["fake-handbrake-marker"])
+        lines = []
+        cmd = [sys.executable, "-c", COUNTER, "fake-handbrake-marker"]
+        threading.Thread(target=lambda: proc.stream(cmd, lines.append, check=False), daemon=True).start()
+        self.addCleanup(proc.terminate_matching, "fake-handbrake-marker")
+        time.sleep(1.0)
+        self.assertLessEqual(len(lines), 1)
+        proc.resume_by_user()
+        end = time.monotonic() + 10
+        while len(lines) < 5 and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertGreaterEqual(len(lines), 5)

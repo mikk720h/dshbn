@@ -436,6 +436,73 @@ class MoviePipelineTests(Base):
             pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(), ScriptedUI())
         self.assertEqual(conf.read_text(), 'app_Key = "K"\napp_DefaultSelectionString = "MINE"\n')
 
+    # -- the raw folder when a rip doesn't finish
+    def raw_folders(self):
+        return [p for p in self.cfg.paths.rip_dir.iterdir() if p.is_dir()] if self.cfg.paths.rip_dir.is_dir() else []
+
+    def stop_on_second_title(self, exc):
+        real, count = pipeline._rip_and_verify, []
+
+        def rip(cfg, tools, sc, title, raw_dir, *a, **kw):
+            if count:
+                (raw_dir / "title_t01.mkv").write_bytes(b"half a rip")
+                raise exc
+            count.append(1)
+            return real(cfg, tools, sc, title, raw_dir, *a, **kw)
+        return mock.patch.object(pipeline, "_rip_and_verify", rip)
+
+    def test_cancelled_rip_deletes_the_half_file_and_keeps_the_finished_title(self):
+        opts = pipeline.RipOptions(year=1999, titles=[0, 1])
+        with self.stop_on_second_title(pipeline.Cancelled("closed")), self.assertRaises(pipeline.Cancelled):
+            pipeline.rip_disc(self.cfg, self.tools, self.queue, opts, ScriptedUI())
+        [folder] = self.raw_folders()
+        names = {p.name for p in folder.iterdir()}
+        self.assertNotIn("title_t01.mkv", names)                   # the half file
+        self.assertNotIn(".discrip-ripping", names)
+        self.assertIn(Path(self.queue.jobs[0].src).name, names)    # finished: waiting for its encode
+        self.run_worker()                                          # encoded: the folder goes as usual
+        self.assertEqual(self.raw_folders(), [])
+
+    def test_failed_rip_with_nothing_finished_deletes_the_folder(self):
+        with mock.patch.dict(os.environ, {"FAKE_MAKEMKV_FAIL_RIP": "1"}), self.assertRaises(Exception):
+            pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(), ScriptedUI())
+        self.assertEqual(self.raw_folders(), [])
+        with mock.patch.dict(os.environ, {"FAKE_MAKEMKV_DURATION_OFFSET": "-900"}), self.assertRaises(VerifyError):
+            pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(), ScriptedUI())
+        self.assertEqual(self.raw_folders(), [])                   # a wrong-length rip is not kept either
+
+    def test_ctrl_c_without_encoding_keeps_the_finished_rip(self):
+        opts = pipeline.RipOptions(year=1999, titles=[0, 1], encode=False)
+        with self.stop_on_second_title(KeyboardInterrupt()), self.assertRaises(KeyboardInterrupt):
+            pipeline.rip_disc(self.cfg, self.tools, None, opts, ScriptedUI())
+        [folder] = self.raw_folders()
+        mkvs = [p.name for p in folder.glob("*.mkv")]
+        self.assertEqual(len(mkvs), 1)                             # --no-encode: the rip is the result
+        self.assertNotIn("title_t01.mkv", mkvs)
+
+    def test_finished_rip_leaves_no_marker(self):
+        res = pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(year=1999), ScriptedUI())
+        self.assertFalse((res.ripped[0].parent / ".discrip-ripping").exists())
+
+    def test_folder_of_a_killed_rip_is_cleaned_on_the_next_rip(self):
+        from discrip import rawdir
+        rip_dir = self.cfg.paths.rip_dir
+        dead, alive = rip_dir / "Killed 20261123", rip_dir / "Running elsewhere 20261123"
+        for folder, pid in ((dead, 111), (alive, 222)):
+            folder.mkdir(parents=True)
+            (folder / "done.mkv").write_bytes(b"x")
+            (folder / "half.mkv").write_bytes(b"x")
+            (folder / rawdir.MARKER).write_text(json.dumps({"pid": pid, "keep": ["done.mkv"]}))
+        empty = rip_dir / "Killed early 20261123"
+        empty.mkdir()
+        (empty / "half.mkv").write_bytes(b"x")
+        (empty / rawdir.MARKER).write_text(json.dumps({"pid": 333, "keep": []}))
+        with mock.patch("discrip.ripmark.pid_alive", lambda pid: pid == 222):
+            pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(year=1999), ScriptedUI())
+        self.assertEqual(sorted(p.name for p in dead.iterdir()), ["done.mkv"])
+        self.assertFalse(empty.exists())
+        self.assertEqual(len(list(alive.iterdir())), 3)            # still ripping: untouched
+
 
 # --------------------------------------------------------------------------- series pipeline
 

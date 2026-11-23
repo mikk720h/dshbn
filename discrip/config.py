@@ -156,6 +156,14 @@ class SeriesConfig:
     naming: str = "{show} - S{season:02}E{episode:02} - {episode_title}"
     rip_extras: bool = False
     remember_tracks: bool = True   # reuse a track choice (counted or asked) on later discs of the show
+    # where episode titles come from: "thediscdb" (TheDiscDB, then TMDB), "imdb" (IMDb's original
+    # titles: "Shito, Shuurai"), "imdb-english" (IMDb's main titles: "Angel Attack") or "imdb-both"
+    # ("Shito, Shuurai (Angel Attack)"). IMDb's go
+    # even over TheDiscDB's; TMDB when IMDb doesn't know the show
+    episode_titles: str = "thediscdb"
+
+
+EPISODE_TITLE_SOURCES = ("thediscdb", "imdb", "imdb-english", "imdb-both")
 
 
 @dataclass
@@ -521,6 +529,7 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         naming=s.str("naming", "{show} - S{season:02}E{episode:02} - {episode_title}"),
         rip_extras=s.bool("rip_extras", False),
         remember_tracks=s.bool("remember_tracks", True),
+        episode_titles=s.choice("episode_titles", "thediscdb", EPISODE_TITLE_SOURCES),
     )
     if se.max_episode_seconds <= se.min_episode_seconds:
         errors.append("[series] max_episode_seconds must be larger than min_episode_seconds")

@@ -15,8 +15,12 @@ from discrip.logsetup import log
 IS_WINDOWS = platform.system() == "Windows"
 
 _active: set[subprocess.Popen] = set()
-_paused: set[subprocess.Popen] = set()
+_paused: dict[subprocess.Popen, set[str]] = {}     # frozen child -> who wants it frozen ("rip", "you")
 _lock = threading.Lock()
+
+USER = "you"                          # the Pause button
+PAUSE_ALL = ("makemkvcon", "handbrake", "mkvmerge")   # ripping, encoding, cutting
+_user = {"words": (), "since": None}  # what the Pause button holds, and since when
 
 
 class ProcessError(Exception):
@@ -93,6 +97,8 @@ def stream(cmd: list[str], on_line: Callable[[str], None], *, split_cr: bool = F
     Ends when the program ends, even when a helper it started keeps running and holds the output
     open (MakeMKV's Java helper for BD+ / BD-J discs does): that helper is then stopped."""
     p = _popen(cmd, merge_stderr)
+    if _user["words"] and _matches(p, _user["words"]):
+        _hold(p, USER)                # started while you have paused: it waits too
     if on_start:
         on_start(p)
     tail: list[str] = []
@@ -256,7 +262,9 @@ def terminate(p: subprocess.Popen, grace: float = 5.0) -> None:
         return
     kill_leftovers(p.pid)              # e.g. MakeMKV's Java helper: it holds the output open
     if p in _paused:                     # a frozen process can't act on a stop request
-        resume([p])
+        with _lock:
+            _paused.pop(p, None)
+        _set_frozen(p, False)
     log.debug("stopping child process %s", p.pid)
     try:
         p.terminate()
@@ -296,32 +304,93 @@ def _set_frozen(p: subprocess.Popen, frozen: bool) -> bool:
         return False
 
 
-def pause_matching(word: str) -> list[subprocess.Popen]:
+def _matches(p: subprocess.Popen, words) -> bool:
+    cmd = " ".join(map(str, p.args)).lower()
+    return any(w.lower() in cmd for w in words)
+
+
+def _hold(p: subprocess.Popen, reason: str) -> bool:
+    """`reason` wants p frozen. True when this is new for that reason (and p is frozen now)."""
+    with _lock:
+        reasons = _paused.get(p)
+        if reasons is not None:
+            if reason in reasons:
+                return False
+            reasons.add(reason)               # already frozen for someone else: nothing to do
+            return True
+    if p.poll() is not None or not _set_frozen(p, True):
+        return False
+    with _lock:
+        _paused.setdefault(p, set()).add(reason)
+    return True
+
+
+def _release(p: subprocess.Popen, reason: str) -> None:
+    """`reason` no longer wants p frozen: it carries on once nobody does."""
+    with _lock:
+        reasons = _paused.get(p)
+        if reasons is None or reason not in reasons:
+            return
+        reasons.discard(reason)
+        if reasons:
+            return                            # e.g. you paused it while a rip had it frozen
+        del _paused[p]
+    if p.poll() is None:
+        _set_frozen(p, False)
+
+
+def pause_matching(word: str, reason: str = "rip") -> list[subprocess.Popen]:
     """Freeze running children whose command contains `word`; returns them for resume()."""
     with _lock:
-        procs = [p for p in _active if p.poll() is None and p not in _paused
-                 and word.lower() in " ".join(map(str, p.args)).lower()]
-    done = []
-    for p in procs:
-        if _set_frozen(p, True):
-            with _lock:
-                _paused.add(p)
-            done.append(p)
-    return done
+        procs = [p for p in _active if p.poll() is None and _matches(p, (word,))]
+    return [p for p in procs if _hold(p, reason)]
 
 
-def resume(procs: list[subprocess.Popen]) -> None:
+def resume(procs: list[subprocess.Popen], reason: str = "rip") -> None:
     for p in procs:
-        with _lock:
-            if p not in _paused:
-                continue
-            _paused.discard(p)
-        if p.poll() is None:
-            _set_frozen(p, False)
+        _release(p, reason)
 
 
 def is_paused(p: subprocess.Popen) -> bool:
     return p in _paused
+
+
+def pause_by_user(words=PAUSE_ALL) -> int:
+    """The Pause button: freeze ripping/encoding/cutting where they are (and whatever of those
+    starts while paused). Returns how many programs were running."""
+    _user.update(words=tuple(words), since=_user["since"] or time.monotonic())
+    with _lock:
+        procs = [p for p in _active if p.poll() is None and _matches(p, words)]
+    for p in procs:
+        _hold(p, USER)
+    log.info("Paused%s", f": {', '.join(sorted({_name(p) for p in procs}))}" if procs else " (nothing running yet)")
+    return len(procs)
+
+
+def resume_by_user() -> float:
+    """The Resume button: everything carries on where it was. Returns how long it was paused."""
+    since, words = _user["since"], _user["words"]
+    _user.update(words=(), since=None)
+    with _lock:
+        procs = [p for p, why in _paused.items() if USER in why]
+    for p in procs:
+        _release(p, USER)
+    paused = time.monotonic() - since if since else 0.0
+    if words:
+        log.info("Carrying on after a pause of %d s", paused)
+    return paused
+
+
+def user_paused() -> bool:
+    return bool(_user["words"])
+
+
+def user_paused_since() -> float | None:
+    return _user["since"]
+
+
+def _name(p: subprocess.Popen) -> str:
+    return os.path.basename(str(p.args[0] if isinstance(p.args, (list, tuple)) else p.args)).split(".")[0]
 
 
 def terminate_matching(word: str) -> int:

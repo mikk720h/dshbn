@@ -403,18 +403,22 @@ _PROGRESS = re.compile(r"Progress:\s*(\d+)%")
 
 def split_title(mkvmerge: Tool | None, src: Path, parts: list[TitlePart],
                 subtitles: tuple[list[int], dict[int, str]] | None = None,
-                on_progress=None) -> dict[int, Path]:
+                on_progress=None, what: str = "episode", names: dict[int, str] | None = None) -> dict[int, Path]:
     """Cut src into one file per piece (in the same folder). Returns {piece id: file}.
-    on_progress(fraction, status): mkvmerge's progress, for the rip bar."""
+    on_progress(fraction, status): mkvmerge's progress, for the rip bar. what/names: what the
+    pieces are ("film": two films in one playlist) and their names, for the log and the bar."""
     if mkvmerge is None:
-        raise SplitError("cutting a title into episodes needs mkvmerge (MKVToolNix); install it or untick the "
+        raise SplitError(f"cutting a title into {what}s needs mkvmerge (MKVToolNix); install it or untick the "
                          "pieces")
     parts = sorted(parts, key=lambda p: p.start)
     out = src.with_name(f"{src.stem}-part.mkv")
     for old in src.parent.glob(f"{out.stem}-*.mkv"):
         old.unlink()
-    status = f"Cutting {src.name} into {len(parts)} episode file(s)"
-    log.info("%s", status)
+    status = f"Cutting {src.name} into {len(parts)} {what}{'s' if len(parts) != 1 else ''}"
+    from discrip.progress import fmt_duration
+    listed = [f"{(names or {}).get(p.id) or f'{what} {i}'} ({fmt_duration(p.duration)})"
+              for i, p in enumerate(parts, 1)]
+    log.info("%s: %s", status, ", ".join(listed))
     lines: list[str] = []
 
     def on_line(line: str) -> None:

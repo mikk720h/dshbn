@@ -70,6 +70,8 @@ def ensure_index(cache_dir: Path, *, background: bool = True, fetch=None) -> boo
     Returns True when an index is there to use right now (an old one counts)."""
     path = index_path(cache_dir)
     age = _age_days(path)
+    if age is not None and age < REFRESH_DAYS and not has_episodes(cache_dir):
+        age = REFRESH_DAYS             # made before episode titles were kept: build it again (still usable)
     if (age is not None and age < REFRESH_DAYS) or (os.environ.get("DISCRIP_OFFLINE") and fetch is None):
         return age is not None
     if not _building.acquire(blocking=False):
@@ -110,8 +112,17 @@ def _int(v: str) -> int | None:
     return int(v) if v.isdigit() else None
 
 
+EPISODE_SHOW_MIN_VOTES = 100      # episode titles only for shows people know (keeps the index small)
+_PLACEHOLDER = re.compile(r"^Episode #?\d+(\.\d+)?$", re.I)     # IMDb's "Episode #1.5": no real title
+
+
+def _tid(tconst: str) -> int | None:
+    return int(tconst[2:]) if tconst[:2] == "tt" and tconst[2:].isdigit() else None
+
+
 def build_index(path: Path, fetch=None) -> None:
-    """Stream title.basics + title.ratings into a fresh index next to the old one, then swap."""
+    """Stream title.basics + title.ratings + title.episode into a fresh index next to the old one,
+    then swap. Episode titles are kept for shows with EPISODE_SHOW_MIN_VOTES votes or more."""
     start = time.monotonic()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(f".{os.getpid()}.tmp")
@@ -124,23 +135,43 @@ def build_index(path: Path, fetch=None) -> None:
         db.execute("CREATE TABLE titles (id TEXT PRIMARY KEY, kind TEXT, title TEXT, year INT, minutes INT, "
                    "votes INT DEFAULT 0)")
         db.execute("CREATE TABLE names (key TEXT, id TEXT)")
-        batch, names = [], []
+        db.execute("CREATE TABLE episodes (show TEXT, season INT, episode INT, title TEXT, original TEXT)")
+        db.execute("CREATE TEMP TABLE ep_titles (id INTEGER PRIMARY KEY, title TEXT, original TEXT)")   # gone when closed
+        batch, names, eps = [], [], []
+
+        def flush():
+            db.executemany("INSERT OR IGNORE INTO titles (id, kind, title, year, minutes) VALUES (?,?,?,?,?)", batch)
+            db.executemany("INSERT INTO names VALUES (?,?)", names)
+            db.executemany("INSERT OR IGNORE INTO ep_titles VALUES (?,?,?)", eps)
+            batch.clear(), names.clear(), eps.clear()
         for r in _rows(f"{DATASETS}/title.basics.tsv.gz", fetch):
             # tconst titleType primaryTitle originalTitle isAdult startYear endYear runtimeMinutes genres
-            if len(r) < 8 or r[1] not in KINDS or r[4] == "1":
+            if len(r) < 8 or r[4] == "1":
                 continue
-            batch.append((r[0], KINDS[r[1]], r[2], _int(r[5]), _int(r[7])))
-            names += [(k, r[0]) for k in dict.fromkeys(keys(r[2]) + keys(r[3]))]
-            if len(batch) >= 50_000:
-                db.executemany("INSERT OR IGNORE INTO titles (id, kind, title, year, minutes) VALUES (?,?,?,?,?)", batch)
-                db.executemany("INSERT INTO names VALUES (?,?)", names)
-                batch, names = [], []
-        db.executemany("INSERT OR IGNORE INTO titles (id, kind, title, year, minutes) VALUES (?,?,?,?,?)", batch)
-        db.executemany("INSERT INTO names VALUES (?,?)", names)
+            if r[1] == "tvEpisode":
+                if not _PLACEHOLDER.match(r[2]) and (n := _tid(r[0])) is not None:
+                    eps.append((n, r[2], "" if _PLACEHOLDER.match(r[3]) or r[3] == r[2] else r[3]))
+            elif r[1] in KINDS:
+                batch.append((r[0], KINDS[r[1]], r[2], _int(r[5]), _int(r[7])))
+                names += [(k, r[0]) for k in dict.fromkeys(keys(r[2]) + keys(r[3]))]
+            if len(batch) + len(eps) >= 50_000:
+                flush()
+        flush()
         votes = ((_int(r[2]) or 0, r[0]) for r in _rows(f"{DATASETS}/title.ratings.tsv.gz", fetch) if len(r) >= 3)
         db.executemany("UPDATE titles SET votes = ? WHERE id = ?", votes)
+        shows = {r[0] for r in db.execute("SELECT id FROM titles WHERE kind = 'tv' AND votes >= ?",
+                                          (EPISODE_SHOW_MIN_VOTES,))}
+        db.execute("CREATE TEMP TABLE ep_list (id INTEGER, show TEXT, season INT, episode INT)")
+        # tconst parentTconst seasonNumber episodeNumber
+        wanted = ((n, r[1], _int(r[2]), _int(r[3])) for r in _rows(f"{DATASETS}/title.episode.tsv.gz", fetch)
+                  if len(r) >= 4 and r[1] in shows and (n := _tid(r[0])) is not None and r[3].isdigit())
+        db.executemany("INSERT INTO ep_list VALUES (?,?,?,?)", wanted)
+        db.execute("INSERT INTO episodes SELECT l.show, l.season, l.episode, t.title, t.original FROM ep_list l "
+                   "JOIN ep_titles t ON t.id = l.id")
         db.execute("CREATE INDEX names_key ON names (key)")
+        db.execute("CREATE INDEX episodes_show ON episodes (show, season)")
         count = db.execute("SELECT COUNT(*) FROM titles").fetchone()[0]
+        n_eps = db.execute("SELECT COUNT(*) FROM episodes").fetchone()[0]
         db.commit()
     finally:
         db.close()
@@ -148,7 +179,64 @@ def build_index(path: Path, fetch=None) -> None:
         tmp.unlink(missing_ok=True)
         raise ValueError("the IMDb data files held no titles")
     os.replace(tmp, path)
-    log.info("IMDb data files are in: %d films and shows (%.0f s)", count, time.monotonic() - start)
+    log.info("IMDb data files are in: %d films and shows, %d episode titles (%.0f s)", count, n_eps,
+             time.monotonic() - start)
+
+
+def has_episodes(cache_dir: Path) -> bool:
+    """An index made before episode titles were kept has no episodes table (it is rebuilt)."""
+    path = index_path(cache_dir)
+    try:
+        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            columns = [r[1] for r in db.execute("PRAGMA table_info(episodes)")]
+            return "original" in columns            # older indexes: no episodes, or no original titles
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return False
+
+
+TITLE_STYLES = ("original", "english", "both")
+_STYLE_FOR = {"imdb": "original", "imdb-english": "english", "imdb-both": "both"}
+
+
+def style_for(choice: str) -> str:
+    """[series] episode_titles ("imdb", "imdb-english", "imdb-both") -> a title style."""
+    return _STYLE_FOR.get(choice, "original")
+
+
+def episode_title(main: str, original: str, style: str = "original") -> str:
+    """One episode's title in a style: "original" ("Shito, Shuurai"), "english" (IMDb's main title,
+    mostly English: "Angel Attack") or "both" ("Shito, Shuurai (Angel Attack)"). Without a
+    separate original title on IMDb, its main title in every style."""
+    if not original or original.casefold() == main.casefold() or style == "english":
+        return main
+    return f"{original} ({main})" if style == "both" else original
+
+
+def episode_titles(cache_dir: Path, show: str, season: int, year: int | None = None,
+                   style: str = "original") -> tuple[str, dict[int, str]]:
+    """(the show's name on IMDb, {episode number: title}) for one season, titles in `style`
+    (episode_title). The best-known show of exactly that name (and year, give or take one, when
+    known). ("", {}) when IMDb doesn't know it (or the index isn't there yet)."""
+    hits = [t for t in search(cache_dir, show, "tv") if not year or not t.year or abs(t.year - year) <= 1]
+    path = index_path(cache_dir)
+    if not hits or not path.is_file():
+        return "", {}
+    try:
+        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            for hit in hits:                # most votes first
+                rows = db.execute("SELECT episode, title, original FROM episodes WHERE show = ? AND season = ?",
+                                  (hit.imdb_id, season)).fetchall()
+                if rows:
+                    return hit.title, {int(e): episode_title(t, o, style) for e, t, o in rows if e is not None}
+        finally:
+            db.close()
+    except sqlite3.Error as exc:
+        log.debug("IMDb index unreadable: %s", exc)
+    return "", {}
 
 
 def search(cache_dir: Path, name: str, kind: str | None = None) -> list[ImdbTitle]:

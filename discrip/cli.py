@@ -77,6 +77,12 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("names", help="name the audio tracks of finished .mkv files after what is in them")
     s.add_argument("path", help="an .mkv file or a folder (searched with its subfolders)")
 
+    s = sub.add_parser("retitle", help="rename episodes already in the TV folder to your episode naming "
+                                       "(with IMDb's titles when [series] episode_titles = \"imdb\")")
+    s.add_argument("--apply", action="store_true", help="rename them (without it: only show what would change)")
+    s.add_argument("--show", default="", help="only this show (part of its folder name)")
+    s.add_argument("--undo", metavar="TSV", help="put back the names of an earlier run (its retitle-*.tsv file)")
+
     s = sub.add_parser("queue", help="show the encode queue")
     s.add_argument("--retry", action="store_true", help="re-queue failed jobs")
     s.add_argument("--clear", action="store_true", help="remove finished jobs from the list")
@@ -337,15 +343,10 @@ def cmd_scan(cfg, args) -> int:
         first = identify.first_episode_from_db(cfg, sc) or s.next_episode
         plans, source_name = series.plan_episodes(sc.info, cfg.series, s.season, first, sc.db,
                                                   parts=episode_parts(cfg, sc))
-        if cfg.tmdb.api_key:
-            series.tmdb_fill_titles(s, cfg.tmdb.api_key)     # a scan's own session isn't saved
+        series.fill_titles(s, cfg)                       # a scan's own session isn't saved
         series.apply_known_titles(plans, s)
-        from discrip.pipeline import film_suggestions
-        films = [p for p in plans if p.kind == "film" and p.include]
-        for p, (guess, confirmed) in zip(films, film_suggestions(cfg, s.show, films)):
-            if guess and not p.episode_title:
-                p.episode_title = guess
-                p.note += "; TMDB + IMDb agree" if confirmed else "; TMDB only, not double-checked"
+        from discrip.pipeline import note_film_names
+        note_film_names(cfg, s.show, plans)           # the same notes as in the episode review
         print(cliui.episode_table(plans, s.show, cfg.series.naming), flush=True)
         log.info("Episode numbers from: %s", source_name)
         return 0
@@ -510,15 +511,14 @@ def cmd_queue(cfg, args) -> int:
 
 
 def cmd_series(cfg, args) -> int:
-    from discrip.series import SessionStore, tmdb_fill_titles
+    from discrip.series import SessionStore, fill_titles
     store = SessionStore(cfg.state_dir)
     if args.series_cmd == "start":
         if args.season < 0 or (args.episode is not None and args.episode < 1):
             log.error("Season must be >= 0 and episode >= 1")
             return 2
         sess = store.start(args.show, args.season, args.episode, args.year)
-        if cfg.tmdb.api_key:
-            tmdb_fill_titles(sess, cfg.tmdb.api_key)
+        if fill_titles(sess, cfg):
             store.save(sess)
         log.info("Session: %s season %d — next disc starts at episode %d (%d disc(s) done).",
                  sess.show, sess.season, sess.next_episode, len(sess.discs))
@@ -635,6 +635,30 @@ def cmd_subs(cfg, args) -> int:
     return 0
 
 
+def cmd_retitle(cfg, args) -> int:
+    from discrip import imdb, retitle
+    from discrip.jobqueue import EncodeQueue
+    if args.undo:
+        log.info("Put back %d name(s) from %s", retitle.undo(Path(args.undo)), args.undo)
+        return 0
+    if cfg.series.episode_titles.startswith("imdb") and cfg.imdb.enabled and not imdb.has_episodes(cfg.cache_dir):
+        log.warning("IMDb's episode titles aren't downloaded yet (they come in the background after a rip "
+                    "or a scan); the titles already in the file names are kept for now.")
+    renames = retitle.plan(cfg, show_filter=args.show)
+    if not renames:
+        log.info("Every episode in %s already has its name.", cfg.paths.series_dir)
+        return 0
+    width = max(len(r.old.name) for r in renames)
+    for r in renames:
+        print(f"{r.old.name.ljust(width)}  ->  {r.new.name}   [{r.source}]", flush=True)
+    if not args.apply:
+        log.info("%d episode(s) would be renamed. Run 'discrip retitle --apply' to do it.", len(renames))
+        return 0
+    n, undo = retitle.apply(cfg, renames, EncodeQueue(cfg.state_dir / "queue.json"))
+    log.info("Renamed %d episode(s). To put the old names back: discrip retitle --undo \"%s\"", n, undo)
+    return 0
+
+
 def cmd_names(cfg, args) -> int:
     from discrip import tracknames
     path = Path(args.path).expanduser()
@@ -657,7 +681,8 @@ def cmd_names(cfg, args) -> int:
 
 
 COMMANDS = {"check": cmd_check, "scan": cmd_scan, "rip": cmd_rip, "watch": cmd_watch, "encode": cmd_encode,
-            "queue": cmd_queue, "series": cmd_series, "gui": cmd_gui, "subs": cmd_subs, "names": cmd_names}
+            "queue": cmd_queue, "series": cmd_series, "gui": cmd_gui, "subs": cmd_subs, "names": cmd_names,
+            "retitle": cmd_retitle}
 
 
 # --------------------------------------------------------------------------- main

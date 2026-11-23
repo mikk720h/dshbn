@@ -241,6 +241,16 @@ def rip_title(tool: Tool, source: str, title: Title, out_dir: Path, min_length: 
         while not done.wait(0.25):      # often enough for the moving marker to look smooth
             with lock:
                 now = time.monotonic()
+                if proc.user_paused():  # you pressed Pause: not the drive's doing, not counted as a stall
+                    if "you_at" not in moved:
+                        moved["you_at"] = now
+                        show(moved["value"], "Paused — press Resume to carry on")
+                    continue
+                if "you_at" in moved:   # carrying on: the paused time counts neither as a stall nor as speed
+                    gap = now - moved.pop("you_at")
+                    moved["at"] += gap
+                    eta.pause_ended(gap)
+                    activity.reset()
                 if not 0 < moved["value"] < 0.999 or now - moved["at"] < PAUSE_AFTER:
                     continue            # not while MakeMKV opens the disc or finishes the file
                 if not moved["paused"]:

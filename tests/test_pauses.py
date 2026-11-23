@@ -3,6 +3,7 @@ keeps moving, and the pause is left out of the rip's speed in the time left."""
 
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -43,6 +44,30 @@ class PausedRipTests(unittest.TestCase):
         self.assertEqual(len(stats["pauses"]), 1)
         self.assertEqual(stats["pauses"][0]["at"], 0.25)
         self.assertGreaterEqual(stats["pauses"][0]["seconds"], 2)
+
+    def test_your_pause_is_not_a_hard_to_read_spot(self):
+        """Pause pressed mid-rip: MakeMKV is frozen and carries on; no stall warning, nothing recorded."""
+        import threading
+        from discrip import proc
+        self.addCleanup(proc.resume_by_user)
+        info = makemkv.disc_info(self.tool, "disc:0", 0)
+        seen, stats = [], {}
+
+        def press_pause_then_resume():
+            end = time.monotonic() + 20
+            while not any(f > 0 for f, s in seen) and time.monotonic() < end:
+                time.sleep(0.02)
+            proc.pause_by_user()
+            time.sleep(2.0)                         # well past PAUSE_AFTER
+            proc.resume_by_user()
+        threading.Thread(target=press_pause_then_resume, daemon=True).start()
+        with mock.patch.object(makemkv, "PAUSE_AFTER", 0.5):
+            out = makemkv.rip_title(self.tool, "disc:0", info.titles[0], self.dir / "rip", 0,
+                                    on_progress=lambda f, s: seen.append((f, s)), stats=stats)
+        self.assertTrue(out.is_file())                                         # finished after Resume
+        self.assertTrue([s for f, s in seen if s.startswith("Paused")])
+        self.assertFalse([s for f, s in seen if s.startswith("Drive is re-reading")])
+        self.assertNotIn("pauses", stats)
 
     def test_no_pause_no_message(self):
         info = makemkv.disc_info(self.tool, "disc:0", 0)

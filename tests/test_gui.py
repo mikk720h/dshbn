@@ -564,6 +564,30 @@ poll_interval_seconds = 2
         self.win._paint_bars()
         self.assertNotIn("#d23f3f", self.win.enc_bar.styleSheet())
 
+    def test_pause_button(self):
+        import time
+        from discrip import proc
+        from discrip.jobqueue import RUNNING, Job
+        self.addCleanup(proc.resume_by_user)
+        self.win.worker.stop()
+        self.assertFalse(self.win.pause_btn.isEnabled())                 # nothing to pause
+        job = self.win.queue.add(Job("a.mkv", "A.mkv", "p.json", "P", label="E08"))
+        self.win.queue.update(job, status=RUNNING)
+        self.win.refresh_queue()
+        self.assertTrue(self.win.pause_btn.isEnabled())                  # an encode waits
+        self.win._enc_moved = ("j1", 0.4, time.monotonic() - 3600)
+        self.win.pause_btn.setChecked(True)
+        self.assertTrue(proc.user_paused())
+        self.assertEqual(self.win.pause_btn.text(), "Resume")
+        self.assertIn("paused, press Resume", self.win.enc_label.text())
+        self.assertEqual(self.win._stuck_why(), "")                     # paused is not stuck
+        before = self.win._enc_moved[2]
+        time.sleep(0.2)
+        self.win.pause_btn.setChecked(False)
+        self.assertFalse(proc.user_paused())
+        self.assertEqual(self.win.pause_btn.text(), "Pause")
+        self.assertGreater(self.win._enc_moved[2], before)               # the paused time doesn't count
+
     def test_timeline_and_queue_total(self):
         from types import SimpleNamespace
         from discrip.jobqueue import DONE, RUNNING, Job
