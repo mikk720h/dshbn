@@ -23,9 +23,17 @@ discrip encode X   # encode MKVs you already have
 | **HandBrakeCLI** | A **separate download** from the HandBrake GUI: handbrake.fr → Downloads → *Command Line Version*. Unzip `HandBrakeCLI.exe` next to `discrip.exe` or into `C:\Program Files\HandBrake\` | `handbrake-cli` package, or the Flatpak `fr.handbrake.ghb` (found automatically) |
 | mkvmerge *(optional)* | [MKVToolNix](https://mkvtoolnix.download/) | `mkvtoolnix` package |
 | ffprobe *(optional)* | FFmpeg | `ffmpeg` package |
+| Subtitle Edit *(optional)* | [Subtitle Edit](https://www.nikse.dk/subtitleedit) installer (found in `C:\Program Files\Subtitle Edit\`) | `SubtitleEdit` on the PATH, or set `[paths] subtitleedit` |
+| VLC *(optional)* | [videolan.org](https://www.videolan.org/) installer (found by itself) | `vlc` package |
 
 mkvmerge or ffprobe lets DiscRip **check every rip and encode**: the length must match the title, and
-Danish/English audio must be present. Without them those checks are skipped, so install one.
+Danish/English audio must be present. Without them those checks are skipped, so install one. mkvmerge is
+also needed to cut play-all titles into episodes and to fix audio track names.
+
+**Subtitle Edit** reads DVD subtitle pictures as text, so DiscRip can tell what language a subtitle track
+really is and fix a track tagged with the wrong language (see *Subtitles* below). Without it, the tags on
+the disc are trusted. **VLC** plays subtitle samples in the subtitle check, and lets `duplicate_subtitles =
+"dub"` find the subtitle written for the dub.
 
 Nothing needs admin rights. Tools are auto-detected; set a path in `config.toml` `[paths]` to override.
 `discrip check` shows what it found.
@@ -96,9 +104,18 @@ happens:
 
 * `all` (default): keep them all.
 * `first`: keep only the first track of each language. That is normally the main track.
+* `best`: audio: the main track in the best format with the most channels, never a commentary;
+  subtitles: the first that isn't a commentary.
+* `most` (subtitles): the track with the most lines, counted after the rip. On anime that is usually the
+  English-dub captions rather than the translation of the Japanese audio.
+* `dub` (subtitles): the track whose timing follows that language's audio, i.e. the subtitle written for the
+  dub. Needs VLC; without it, it counts lines like `most`.
 * `ask`: before ripping, DiscRip lists the tracks (codec, channels, *commentary*, ...) and you tick the ones
   to keep. On a series disc you're asked once, not for every episode. In `watch` mode nobody is asked, so the
   first one is kept.
+
+With `[series] remember_tracks = true` a choice made by counting or by asking is reused on the show's later
+discs with the same track layout. `keep_commentary = false` leaves commentary audio out altogether.
 
 Forced subtitles are counted separately from the full subtitles in the same language, so `first` never
 throws the full ones away. The choice is applied at the HandBrake step with exact track numbers, and your
@@ -106,11 +123,37 @@ preset's audio settings (encoder, bitrate, mixdown) are passed along for each tr
 doesn't contain the tracks the scan predicted, DiscRip keeps all of them and logs a warning instead of
 guessing.
 
+### Subtitles
+* **Never burned in.** Every subtitle stays a track you can switch on and off (see the preset section above).
+* **Forced subtitles** only translate signs and foreign-language lines. `keep_forced_subtitles = false` drops
+  them when that language has a full track; a language with only a forced track keeps it.
+* **Wrong language tags (DVDs).** With [Subtitle Edit](https://www.nikse.dk/subtitleedit) installed (or set in
+  `[paths] subtitleedit`), DiscRip reads a few minutes of every DVD subtitle track as text and re-tags a track
+  whose text is in another language than its tag. One Piece, for example, has its English subtitles on a
+  track tagged Japanese. `check_subtitle_text = false` trusts the tags.
+* **Empty tracks.** DVD subtitle tracks with nothing in them are found and left out.
+* **Look before you choose.** In the desktop app, **Check subtitles on disc…** rips a 4-minute sample and
+  shows every subtitle track side by side, with line counts and the same moments as pictures (and plays them
+  in VLC). The track you tick is the one the next rip keeps. Right-click a waiting encode → **Check
+  subtitles…** does the same for a disc already ripped, and the pick is used for every encode of that disc
+  and remembered for the show.
+* **On the command line:** `discrip subs <file.mkv>` lists every subtitle track's lines and sample pictures;
+  `discrip subs <file.mkv> --keep 4` keeps only track 4 in that file (nothing is re-encoded).
+* **A one-time extra language.** **Extra language…** in the desktop app keeps one more language, audio and
+  subtitles, on the next disc only. A disc with no audio in your languages offers to keep the language it
+  does have.
+
+### Audio track names
+HandBrake keeps the disc's track names ("Surround 5.1") even when your preset turns the track into stereo AAC.
+After each encode DiscRip names the audio tracks after what is really in them ("English AAC 2.0"), without
+re-encoding. `discrip names <file or folder>` does the same for files you already have (MKV only).
+
 ### TMDB and IMDb (optional)
 For names TheDiscDB doesn't have (episode titles, and films it doesn't know), get a free API key or
 API Read Access Token at [themoviedb.org](https://www.themoviedb.org/settings/api) and set `[tmdb] api_key`.
 
-`[imdb] enabled = true` (the default) also uses IMDb's own data files. They are about 250 MB, downloaded once
+`[imdb] enabled = true` (the default) also uses IMDb's own data files (films, shows and episode titles). They
+are about 300 MB, downloaded once
 in the background and refreshed weekly; until they are in, IMDb simply has no answer.
 
 ## 3. Use it
@@ -119,11 +162,15 @@ in the background and refreshed weekly; until they are in, IMDb simply has no an
 |---|---|
 | `discrip check` | Validate config, list the tools found, check the preset |
 | `discrip scan` | Dry run: show the title table and what would be ripped |
-| `discrip rip [--name "Jagten (2012)"] [--title 3] [--mode movie\|series] [--no-encode]` | One disc |
-| `discrip watch` | Unattended: rip, eject, and encode in the background; Ctrl+C stops (encodes resume next time) |
+| `discrip rip [--name "Jagten (2012)"] [--title 3] [--mode movie\|series] [--no-encode] [--episodes N] [--no-eject] [--shutdown] [--at HH:MM \| --in HOURS]` | One disc (`--episodes`: how many episodes a play-all title holds; `--at`/`--in`: start later) |
+| `discrip watch [--at HH:MM \| --in HOURS]` | Unattended: rip, eject, and encode in the background; Ctrl+C stops (encodes resume next time) |
 | `discrip encode <file or folder> [--name ...] [--delete]` | Encode existing MKVs (sources are kept unless `--delete`) |
-| `discrip queue [--retry] [--clear] [--clear-failed] [--run]` | Show/retry the encode queue |
+| `discrip queue [--retry] [--clear] [--clear-failed] [--run] [--shutdown]` | Show/retry the encode queue; `--run --shutdown` encodes everything, then shuts down |
 | `discrip series start "Show" --season 1 [--episode 5]` / `status` / `rename "New name" [--season N]` / `end` / `review` | TV seasons across discs |
+| `discrip retitle [--show NAME] [--apply] [--undo FILE]` | Rename episodes already in the TV folder to your naming and titles (see below) |
+| `discrip subs <file.mkv> [--keep 4]` | Show what is in a file's subtitle tracks; `--keep` keeps only those tracks |
+| `discrip names <file or folder>` | Name the audio tracks of finished files after what is in them |
+| `discrip init` | Create a `config.toml` from the example |
 | `discrip gui` | Desktop GUI |
 
 Results: `D:/Movies/Alien (1979)/Alien (1979).mkv`, `D:/TV/Matador/Season 01/Matador - S01E03 - Title.mkv`.
@@ -147,6 +194,38 @@ tracks). If verification fails, the encode is kept as `*.CHECK-ME.mkv` and the r
   MakeMKV/HandBrake and restores your MakeMKV settings; an interrupted encode resumes next time.
 
 On first start without a `config.toml` the GUI creates one from the example. Open Settings to fill it in.
+
+More in the window:
+* **Pause / Resume** freezes ripping, cutting and encoding exactly where they are; Resume carries on from the
+  same spot. Anything that would start while you're paused waits too. A pause is not counted as a stall, a
+  hard-to-read spot or in the time left.
+* **Rip later… / Watch later…** start at a clock time or after a wait (`--at` / `--in` on the command line).
+* **Add files…** (or drop files and folders on the window) encodes video files you already have. Drag
+  entries in the queue to change the order; double-click a finished one to play it.
+* **Posters** of the movie or show while it rips and encodes. The bars turn **green** when everything is done
+  and **red** when something looks wrong (a failed or flagged encode, or no progress for a long time).
+* **Shut down the PC when everything is done** (60-second warning you can cancel; not in Watch mode) and
+  **E-mail me when the encodes are done**.
+* **File → Check for tool updates…** (also weekly by itself, `check_updates`) looks for new versions of
+  MakeMKV, HandBrake and MKVToolNix.
+
+### Working unattended
+* **Rip first, encode after** (`encode_while_ripping = false`, the default): the disc rips at full speed and
+  comes out sooner. An encode already running is frozen while the disc rips and carries on afterwards.
+* **Scratched discs:** MakeMKV re-reads a bad spot only a few times at first (`[makemkv] read_retries`), so a
+  scratch doesn't stall the rip for minutes. If the rip fails with read errors, it is tried once more with many
+  more re-reads. While the drive struggles the progress bar says so, and a disc with many read errors is
+  flagged ("clean the disc and check the files").
+* **A rip that stops early** (Cancel, an error, Ctrl+C, a crash, a power cut) leaves no half files behind:
+  titles that finished ripping stay for their encode, everything else in the raw folder is deleted. A rip that
+  was killed is cleaned up by the next one. Put the disc back in and DiscRip offers to rip only the missing
+  titles.
+* **When it's done:** a sound (`sound_when_done`, your own `.wav` in `done_sound`), a notification, an e-mail
+  (`[email]`, sent from your address to itself; for Gmail an app password, saved encrypted for your Windows
+  user, never in the config file), or shutting the PC down.
+* **The PC stays awake** while ripping or encoding (`keep_awake`).
+* **Portable mode:** an empty `portable.txt` next to DiscRip (or tick it in Settings) keeps the settings,
+  queue and sessions in a `data` folder beside it.
 
 ### How the right title is chosen
 Discs often hide the movie among dozens of fake playlists. DiscRip decides in this order:
@@ -196,6 +275,40 @@ Before ripping you always get a review list where you can untick titles, reorder
 titles. Play-all titles, duplicates and extras are detected and skipped (`rip_extras = true` puts extras in
 `Season 01/Extras/`). In `watch` mode, a disc without a TheDiscDB match is ripped completely, but its final
 names wait until you run `discrip series review`. Inserting the same disc twice in a session is detected.
+
+More about series discs:
+* **Box sets:** when TheDiscDB knows the box, DiscRip knows which disc this is, where its episodes start, and
+  which discs are still to rip.
+* **Play-all titles** (one long title holding every episode) are ripped once and cut into episodes. If you
+  know how many episodes the disc has, set **Episodes on disc** (or `--episodes N`). A title holding two
+  episodes becomes one file, `S01E01-E02`.
+* **Films in a series box** are filed as movies under their own names (see *How the film's name is found*).
+  The episode review notes for each film which name was found (you confirm it after **Rip these**) or that
+  none was, so you type it.
+
+### Episode names and titles
+The file name comes from `[series] naming`. The default is `{show} - S{season:02}E{episode:02} - {episode_title}`
+→ `Matador - S01E03 - Title.mkv`. IMDb's style, which Jellyfin also reads, is
+`S{season}.E{episode} ∙ {episode_title}` → `S1.E1 ∙ Shito, Shuurai.mkv`. Double episodes and missing titles
+work in either style.
+
+Where the titles come from is `[series] episode_titles` (also in **Settings**):
+
+| Value | Episode 1 of Neon Genesis Evangelion |
+|---|---|
+| `thediscdb` (default): TheDiscDB, then TMDB | Angel Attack |
+| `imdb`: IMDb's original title | Shito, Shuurai |
+| `imdb-english`: IMDb's main (mostly English) title | Angel Attack |
+| `imdb-both`: both | Shito, Shuurai (Angel Attack) |
+
+IMDb's titles replace TheDiscDB's, never one you typed. When IMDb doesn't know a show (or a title), TMDB's or
+TheDiscDB's is used. IMDb's episode titles are kept for shows with at least 100 votes on IMDb.
+
+**Renaming episodes you already have:** `discrip retitle` shows how every episode in your TV folder would be
+named with your current naming and titles, and changes nothing. `discrip retitle --apply` renames them
+(subtitles, `.nfo` files and thumbnails next to an episode move with it) and writes an undo list;
+`discrip retitle --undo <file>` puts the old names back. `--show "Name"` limits it to one show. Jellyfin sees
+renamed files as new files, so their watched status may reset.
 
 ### Languages in MakeMKV
 `makemkvcon` has no track-selection flag, so DiscRip writes its rule into MakeMKV's settings for the duration

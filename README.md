@@ -16,14 +16,46 @@ it rips, ejects and encodes in the background while you put in the next one.
 
 ## What it does for you
 
-- **Finds the real movie** among the dozens of fake playlists many Blu-rays use.
-- **Names it correctly**, using [TheDiscDB](https://thediscdb.com), TMDB and IMDb. Disc lengths are
-  checked, so a remake is never mistaken for the original.
-- **TV series across many discs**: episode numbers carry on from disc to disc, and you check the list before
-  anything is ripped.
-- **Keeps only the languages you want** and never burns subtitles into the picture.
-- **Checks every file**: the raw rip is deleted only once the encoded file has the right length and tracks.
-- **Copes with real-world discs**: double features, several episodes in one title, scratched discs.
+### Finds and names what's on the disc
+- **Finds the real movie** among the dozens of fake playlists many Blu-rays use, and asks you when a disc
+  has several cuts (theatrical, extended).
+- **Names it correctly** with [TheDiscDB](https://thediscdb.com), TMDB and IMDb. Lengths are checked, so a
+  remake is never mistaken for the original, and a name found by length alone is double-checked on IMDb.
+- **Tells movies from TV** by the disc and its name, and asks when it isn't sure.
+- **Double features and box-set films**: two films in one playlist come out as two properly named films.
+- **Posters** of the movie or show while it rips and encodes.
+
+### TV series
+- **Episode numbers carry on from disc to disc** in a season session; you check and edit the list before
+  anything is ripped. Box sets show which discs are still to go.
+- **Play-all titles are cut into episodes**, and titles holding two episodes become `S01E01-E02`.
+- **Episode titles from TheDiscDB, TMDB or IMDb**, including IMDb's original titles:
+  `S1.E1 ∙ Shito, Shuurai (Angel Attack).mkv`. The file name pattern is yours to choose.
+- **Rename what you already have**: `discrip retitle` gives the episodes in your TV folder the same names
+  (preview first, undo afterwards).
+
+### Audio and subtitles
+- **Keeps only the languages you want** (one extra language for a single disc is a click away).
+- **Subtitles are never burned into the picture**; every one stays a track you can switch on and off.
+- **Two tracks in the same language?** Keep all, the first, the best, the one with the most lines, or the
+  one written for the dub, or pick them yourself.
+- **Checks subtitles for you**: reads DVD subtitles as text with Subtitle Edit and fixes tracks tagged with
+  the wrong language,
+  drops empty ones, and lets you look at every subtitle track side by side (and play them in VLC) before
+  you choose.
+- **Forced subtitles** (signs and foreign lines only) are kept or dropped as you like.
+- **Correct audio track names** in the finished file ("English AAC 2.0", not the disc's "Surround 5.1").
+
+### Works unattended, safely
+- **Watch mode**: insert a disc, it rips, ejects and encodes in the background while you put in the next.
+- **Pause and Resume** ripping and encoding at any moment, or start a rip or Watch **later** at a time you
+  choose.
+- **Checks every file**: the raw rip is deleted only once the encode has the right length and tracks; a
+  suspect encode is kept as `CHECK-ME`, and the bars turn red.
+- **Scratched discs**: a few quick re-reads first, many more only if needed; heavy read errors are flagged.
+- **Cleans up after itself**: a cancelled or interrupted rip leaves no half files behind.
+- **Tells you when it's done**: a sound, a notification, an e-mail, or shutting the PC down.
+- **Keeps the PC awake** while it works, and **puts your MakeMKV settings back** afterwards.
 
 ---
 
@@ -37,7 +69,9 @@ DiscRip uses these free programs. Install them first; DiscRip finds them by itse
 |---|---|---|
 | **MakeMKV** | yes | [makemkv.com](https://www.makemkv.com/) |
 | **HandBrakeCLI** | yes | [handbrake.fr](https://handbrake.fr/) → Downloads → *Command Line Version* (a separate download from the HandBrake app) |
-| **MKVToolNix** or **FFmpeg** | recommended | [mkvtoolnix.download](https://mkvtoolnix.download/): lets DiscRip check every rip and encode |
+| **MKVToolNix** or **FFmpeg** | recommended | [mkvtoolnix.download](https://mkvtoolnix.download/): lets DiscRip check every rip and encode, cut play-all titles and fix track names |
+| **Subtitle Edit** | optional | [nikse.dk/subtitleedit](https://www.nikse.dk/subtitleedit): reads DVD subtitles as text, so a track tagged with the wrong language is found and fixed |
+| **VLC** | optional | [videolan.org](https://www.videolan.org/): plays subtitle samples, and finds the subtitle written for a dub |
 
 On Linux: `makemkv-bin` + `makemkv-oss`, `handbrake-cli` (or the HandBrake Flatpak) and `mkvtoolnix` from
 your package manager. Nothing needs admin rights on Windows.
@@ -103,6 +137,10 @@ If DiscRip isn't sure which title is the movie or what the film is called, it as
 | Pick the title yourself | `discrip rip --title 3` |
 | Encode MKV files you already have | `discrip encode <file or folder>` |
 | See or retry the encode queue | `discrip queue` / `discrip queue --retry` |
+| Encode everything waiting, then shut down | `discrip queue --run --shutdown` |
+| See what's in a file's subtitle tracks | `discrip subs <file.mkv>` (`--keep 4` keeps only track 4) |
+| Fix the audio track names of finished files | `discrip names <file or folder>` |
+| Rename the episodes already in your TV folder | `discrip retitle` (preview), then `discrip retitle --apply` |
 | Use the desktop app | `discrip-gui` (or `discrip gui`) |
 
 ### Ripping a TV series
@@ -119,9 +157,19 @@ be named, run `discrip series review` afterwards to name its episodes.
 
 ### The desktop app
 
-`discrip-gui` does everything the commands do: drive status, **Rip disc** and **Watch** buttons, progress
-with time left, and the encode queue (retry, rename, remove). When it can't decide, it shows a title
-picker or an episode list you can reorder and edit. **File → Settings** edits your config.
+`discrip-gui` does everything the commands do, and a bit more:
+
+- **Rip disc**, **Watch**, **Pause/Resume** and **Cancel**, with progress, time left and the poster.
+- **Rip later… / Watch later…** to start at a time you choose.
+- **Extra language…** keeps one more language on the next disc only.
+- **Check subtitles on disc…** rips a 4-minute sample so you can compare every subtitle track (and play
+  them in VLC) and pick the one to keep.
+- **The encode queue**: drag to reorder, retry, rename, remove, double-click to play, or drop files on the
+  window to encode them. Right-click an entry to check its subtitles.
+- **Shut down when done** and **e-mail me when done** tick boxes, a tray icon and notifications.
+- When it can't decide, a title picker or an episode list you can reorder and edit, with notes such as
+  which film names were found.
+- **File → Settings** edits your config, light or dark look included.
 
 ---
 
@@ -139,3 +187,4 @@ picker or an episode list you can reorder and edit. **File → Settings** edits 
 - [**Full guide**](docs/GUIDE.md): every setting, how titles and names are chosen, languages, series,
   where files are kept, and development.
 - [`config.example.toml`](config.example.toml): every setting, explained.
+- [**Changelog**](CHANGELOG.md): what's new in each version.

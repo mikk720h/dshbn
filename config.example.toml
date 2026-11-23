@@ -100,7 +100,7 @@ api_key = ""                       # optional, for episode titles when TheDiscDB
 
 [imdb]
 enabled = true                     # when TheDiscDB and TMDB don't know a film: IMDb's own data files
-                                   # (about 250 MB, downloaded in the background, refreshed weekly)
+                                   # (about 300 MB, downloaded in the background, refreshed weekly)
 
 [behavior]
 delete_raw_after_encode = true
