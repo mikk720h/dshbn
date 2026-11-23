@@ -19,9 +19,11 @@ from discrip.config import Config, describe_extra
 from discrip.jobqueue import DONE, FAILED, HELD, PENDING, EncodeQueue, Job, move_output
 from discrip.logsetup import log
 from discrip.progress import fmt_duration
-from discrip.naming import clean_label, edition_label, long_path, movie_name, plan_movie_outputs, safe_name
+from discrip.naming import (clean_label, edition_label, format_name, long_path, movie_name, plan_movie_outputs,
+                            safe_name)
 from discrip.thediscdb import TheDiscDB
-from discrip.titlepick import KnownDiscs, find_by_source, match_db_titles, remember
+from discrip.titlepick import (Film, KnownDiscs, extra_reason, find_by_source, is_other_film, match_db_titles,
+                               other_films, remember)
 from discrip.tools import Toolset
 from discrip.verify import VerifyError, verify_probe
 
@@ -508,52 +510,114 @@ def _rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipO
 
 # --------------------------------------------------------------------------- movie
 
+def find_other_films(cfg, ui, sc, pick, main_name: str) -> list[Film]:
+    """A double feature: feature-length titles with none of the main film's video. Each one is
+    asked about ("rip it as its own film?" and its name); with nobody to ask it is ripped as its
+    own film anyway and flagged, so no film is lost."""
+    if not pick.titles or pick.source == "override":
+        return list(pick.films)
+    main = pick.titles[0]
+    films = list(pick.films)
+    have = {f.title.id for f in films}
+    by_id = {c.title.id: c for c in pick.candidates}
+    main_c = by_id.get(main.id)
+    picked = [t for t in pick.titles[1:] if is_other_film(main, t)          # "several cuts" that aren't
+              and not (t.id in by_id and extra_reason(by_id[t.id], main_c))]
+    found = picked + [t for t in other_films(main, pick.candidates) if t not in pick.titles]
+    for t in found:
+        if t.id in have:
+            continue
+        answer = ui.confirm(f"Title {t.id} ({fmt_duration(t.duration)}) on '{sc.label}' has none of "
+                            f"{main_name}'s video. Is it another film (not an extra)? Rip it as its own film?")
+        if answer is False:
+            continue
+        name = ui.ask_text(f"Name of the film in title {t.id} ({fmt_duration(t.duration)}), "
+                           f"e.g. Aliens (1986)") if answer else None
+        film = Film(t)
+        if name and name.strip():
+            _, film.name, film.year = movie_name(cfg.behavior.naming, override=name.strip())
+        else:
+            film.flag = f"title {t.id} looks like a second film on the disc: give it its name (Rename...)"
+        log.info("Title %d (%s) is another film on the disc: %s", t.id, t.source_file, film.name or "not named")
+        films.append(film)
+        have.add(t.id)
+        if t in pick.titles:
+            pick.titles.remove(t)
+    if films and pick.source == "ambiguous" and len(pick.titles) == 1:
+        pick.flagged = ""                     # the "cuts" were separate films: nothing left to decide
+    pick.films = films
+    return films
+
+
 def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
     pick = identify.choose(cfg, sc, override=opts.titles, ask=ui.ask_titles)
+    db = sc.db
+    display, title_name, year = movie_name(cfg.behavior.naming, override=opts.name, year_override=opts.year,
+                                           db_name=pick.name or (db.media_title if db else ""),
+                                           db_year=pick.year or (db.year if db else None), label=sc.label)
+    films = find_other_films(cfg, ui, sc, pick, title_name or display)
     done = ripped_before(queue, _disc_key(sc))
-    already = [t for t in pick.titles if title_key(t) in done]
-    if already and len(already) < len(pick.titles):
-        answer = ui.confirm(f"{len(already)} of {len(pick.titles)} titles of '{sc.label}' are already ripped "
+    every = pick.titles + [f.title for f in films]
+    already = [t for t in every if title_key(t) in done]
+    if already and len(already) < len(every):
+        answer = ui.confirm(f"{len(already)} of {len(every)} titles of '{sc.label}' are already ripped "
                             f"(was the rip interrupted?). Rip only the missing ones?")
         if answer is not False:
             log.info("Resuming '%s': skipping title(s) %s, already ripped", sc.label,
                      ", ".join(str(t.id) for t in already))
             pick.titles = [t for t in pick.titles if title_key(t) not in done]
-    db = sc.db
-    display, title_name, year = movie_name(cfg.behavior.naming, override=opts.name, year_override=opts.year,
-                                           db_name=pick.name or (db.media_title if db else ""),
-                                           db_year=pick.year or (db.year if db else None), label=sc.label)
+            films = [f for f in films if title_key(f.title) not in done]
     editions = {}
     if db:
         for tid, dt in match_db_titles(sc.info, db).items():
             editions[tid] = edition_label(dt.item_title, db.media_title, db.year)
-    ui.disc_identified(title_name or display, year, "movie")
+    n_films = 1 + len(films)
+    note = f"film 1 of {n_films}" if films else ""
+    ui.disc_identified(title_name or display, year, "movie", note)
     preset_file, preset_name = cfg.handbrake.movie_preset(sc.kind)
-    original, original_title = series.tmdb_original(cfg.tmdb.api_key, "movie", title_name, year) \
-        if cfg.tmdb.api_key else ("", "")
-    title_tag = f"{display} — {original_title}" if differs(original_title, title_name) else ""
     ext = handbrake.output_ext_for(cfg.handbrake.output_ext, preset_file, preset_name)
-    outputs = plan_movie_outputs(cfg.paths.output_dir, display, ext, pick.titles, editions)
-    result = RipResult(sc.label, "movie", flagged=pick.flagged)
+
+    def film_outputs(display, title_name, year, titles, editions, flag, note):
+        original, original_title = series.tmdb_original(cfg.tmdb.api_key, "movie", title_name, year) \
+            if cfg.tmdb.api_key and title_name else ("", "")
+        tag = f"{display} — {original_title}" if differs(original_title, title_name) else ""
+        return [dict(title=t, dst=dst, display=display, name=title_name, year=year, original=original,
+                     title_tag=tag, flag=flag, note=note)
+                for t, dst in plan_movie_outputs(cfg.paths.output_dir, display, ext, titles, editions)]
+
+    outputs = film_outputs(display, title_name, year, pick.titles, editions, pick.flagged, note)
+    for n, f in enumerate(films, 2):
+        if f.name:
+            f_display = format_name(cfg.behavior.naming, f.name, f.year)
+        else:
+            f_display = safe_name(f"{title_name or display} - title {f.title.id}")
+        outputs += film_outputs(f_display, f.name, f.year, [f.title], {}, f.flag, f"film {n} of {n_films}")
+    flags = [pick.flagged] + [f.flag for f in films]
+    result = RipResult(sc.label, "movie", flagged="; ".join(x for x in flags if x))
     chooser = tracks.TrackChooser(cfg.languages, ui.ask_tracks, subtitles=opts.subtitle_pick)
-    choices = {title.id: chooser.choose(title) for title, _ in outputs}   # ask before ripping starts
+    choices = {o["title"].id: chooser.choose(o["title"]) for o in outputs}   # ask before ripping starts
     raw_dir = _raw_dir(cfg, sc.label)
-    log.info("Name: %s", display)
+    log.info("Name: %s", "; ".join(dict.fromkeys(o["display"] for o in outputs)) or display)
     log.info("HandBrake preset for this %s: %r (.%s)", {"dvd": "DVD", "bluray": "Blu-ray"}.get(sc.kind, "disc"),
              preset_name, ext)
-    for i, (title, dst) in enumerate(outputs, 1):
-        ui.rip_started(f"{display} (title {title.id})", i, len(outputs))
+    shown = (title_name or display, year)
+    for i, o in enumerate(outputs, 1):
+        title, dst = o["title"], o["dst"]
+        if o["name"] and (o["name"], o["year"]) != shown:      # the next film: its name and poster
+            shown = (o["name"], o["year"])
+            ui.disc_identified(o["name"], o["year"], "movie", o["note"])
+        ui.rip_started(f"{o['display']} (title {title.id})", i, len(outputs))
         raw, choice = _rip_and_verify(cfg, tools, sc, title, raw_dir, extra, ui, choices[title.id])
         result.ripped.append(raw)
         job = Job(src=str(raw), dst=str(dst), preset_file=str(preset_file), disc_key=_disc_key(sc),
-                  original_language=original, title_tag=title_tag,
+                  original_language=o["original"], title_tag=o["title_tag"],
                   title_key=title_key(title), layout=tracks.layout_key(title, cfg.languages),
                   preset_name=preset_name, expected_duration=title.duration,
                   delete_raw=cfg.behavior.delete_raw_after_encode, label=dst.stem, kind="movie",
-                  flag=pick.flagged, extra_languages=list(opts.extra_languages), **_track_fields(choice))
+                  flag=o["flag"], extra_languages=list(opts.extra_languages), **_track_fields(choice))
         if queue is not None and opts.encode:
             result.jobs.append(queue.add(job))
-    if pick.source in ("ask", "thediscdb", "score", "override"):
+    if pick.source in ("ask", "thediscdb", "score", "override") or any(f.name for f in films):
         remember(KnownDiscs(cfg.state_dir / "known_discs.json"), sc.content_hash, sc.label, pick, title_name, year)
     if pick.flagged:
         log.warning("FLAGGED disc '%s': %s. Ripped %d titles; check them and delete the wrong one(s).",

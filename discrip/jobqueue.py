@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import threading
 import time
 import uuid
@@ -319,6 +320,31 @@ def _delete_raw(src: Path) -> None:
         log.warning("Could not delete raw file %s: %s", src, exc)
 
 
+def remove_raw_folder(queue: "EncodeQueue", cfg: Config, job: Job) -> bool:
+    """The disc's raw folder (in rip_dir), once nothing in the queue still needs a file in it:
+    deleted with whatever is left in it (titles that were not used, half files, logs).
+    Never while a disc rips (it may be ripping into it), never outside rip_dir."""
+    if not job.delete_raw or not job.disc_key or queue.is_ripping:   # disc_key: ripped here, not added
+        return False
+    folder = Path(job.src).parent
+    try:
+        rip_dir = Path(cfg.paths.rip_dir).resolve()
+        if not folder.is_dir() or folder.resolve().parent != rip_dir:
+            return False
+    except OSError:
+        return False
+    for j in list(queue.jobs):
+        if j.status != DONE and Path(j.src).parent == folder:
+            return False                    # waiting, held or failed: its raw file stays
+    try:
+        shutil.rmtree(folder)
+    except OSError as exc:
+        log.warning("Could not delete raw folder %s: %s", folder, exc)
+        return False
+    log.info("Deleted raw folder %s", folder)
+    return True
+
+
 class EncodeWorker(threading.Thread):
     """Runs queued encodes one at a time. Call stop() to finish; a running encode is re-queued."""
 
@@ -336,6 +362,9 @@ class EncodeWorker(threading.Thread):
     def _all_done(self) -> None:
         """The queue just ran empty: the e-mail (if wanted)."""
         batch, self.batch = self.batch, []
+        for job in batch:                   # folders kept while a disc was ripping
+            if job.status == DONE:
+                remove_raw_folder(self.queue, self.cfg, job)
         from discrip import mailer
         waiting = [j for j in self.queue.jobs if j.status not in (DONE, FAILED) and j not in batch]
         mailer.encodes_done(self.cfg, batch, mkvmerge=getattr(self.tools, "mkvmerge", None), waiting=waiting)
@@ -386,6 +415,7 @@ class EncodeWorker(threading.Thread):
                 self.queue.update(job, status=DONE, dst=str(out), progress=1.0,
                                   finished=time.strftime("%Y-%m-%d %H:%M:%S"))
                 log.info("Done: %s", out)
+                remove_raw_folder(self.queue, self.cfg, job)
             finally:
                 self.current = None
                 self.batch.append(job)

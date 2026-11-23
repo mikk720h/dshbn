@@ -29,6 +29,10 @@ DURATION_TOLERANCE = 5        # seconds, when matching TheDiscDB titles / verify
 CANDIDATE_WINDOW = 0.03       # candidates must be within 3% of the longest title
 CLOSE_SCORES = 15             # top two closer than this -> don't guess
 MAX_CHAINS_IN_ORDER = 3       # see segment_chains()
+FEATURE_MIN = 60 * 60         # a second film on the disc is at least this long
+SAME_FILM_OVERLAP = 0.2       # titles sharing more of their segments than this are cuts of one film
+FILM_MIN_CHAPTERS = 6         # a film has chapters; a long extra (documentary, interview) often has few
+AP_VIDEO_SIZE = 19            # MakeMKV stream attribute: "1920x1080"
 
 
 # --------------------------------------------------------------------------- segment analysis
@@ -222,6 +226,15 @@ AskFn = Callable[[list[Candidate], str], list[int] | None]  # (candidates, why) 
 
 
 @dataclass
+class Film:
+    """Another film on the same disc (a double feature), ripped and named on its own."""
+    title: Title
+    name: str = ""
+    year: int | None = None
+    flag: str = ""                    # e.g. "nobody named it"
+
+
+@dataclass
 class Pick:
     titles: list[Title]
     source: str                       # override | known | thediscdb | score | ask | ambiguous
@@ -229,6 +242,75 @@ class Pick:
     year: int | None = None
     flagged: str = ""                 # set when we ripped several because we couldn't decide
     candidates: list[Candidate] = field(default_factory=list)
+    films: list[Film] = field(default_factory=list)   # other films on the disc (known_discs.json)
+
+
+def segment_overlap(a: Title, b: Title) -> float | None:
+    """How much of the smaller title's segments the other one shares (0..1); None when unknown."""
+    sa, sb = set(a.segments), set(b.segments)
+    if not sa or not sb:
+        return None
+    return len(sa & sb) / min(len(sa), len(sb))
+
+
+def is_other_film(main: Title, t: Title, min_length: int = FEATURE_MIN) -> bool:
+    """Feature length and none of `main`'s video: a second film, not another cut of it."""
+    overlap = segment_overlap(main, t)
+    return t.id != main.id and t.duration >= min_length and overlap is not None and overlap <= SAME_FILM_OVERLAP
+
+
+def video_height(t: Title) -> int:
+    for st in t.streams:
+        if st.type == "video":
+            size = st.attrs.get(AP_VIDEO_SIZE, "")
+            if "x" in size:
+                try:
+                    return int(size.lower().split("x")[1])
+                except ValueError:
+                    return 0
+    return 0
+
+
+def extra_reason(c: Candidate, main: Candidate | None) -> str:
+    """Why a long title is a bonus feature rather than another film ("" when it may be a film):
+    TheDiscDB calls it an extra, it has few chapters, it lacks the film's dubs, or its picture is
+    smaller than the film's (an SD documentary on a Blu-ray)."""
+    if c.db and c.db.item_type and c.db.item_type.lower() != "mainmovie":
+        return f"TheDiscDB lists it as {c.db.item_type.lower()}"
+    if c.title.chapters < FILM_MIN_CHAPTERS:
+        return f"only {c.title.chapters} chapter(s)"
+    if main is None:
+        return ""
+    missing = [lang for lang in main.audio_langs if lang != "und" and lang not in c.audio_langs]
+    if missing:
+        return f"no {', '.join(missing)} audio like the film has"
+    h, main_h = video_height(c.title), video_height(main.title)
+    if h and main_h and h < main_h:
+        return f"smaller picture than the film ({h}p vs {main_h}p)"
+    return ""
+
+
+def other_films(main: Title, cands: list[Candidate], min_length: int = FEATURE_MIN) -> list[Title]:
+    """Titles that look like further films on a double-feature disc (one per film: its other cuts
+    are left out). Play-all titles, duplicates, scrambled fake playlists and long extras
+    (see extra_reason) never count."""
+    main_c = next((c for c in cands if c.title.id == main.id), None)
+    out: list[Title] = []
+    for c in cands:
+        t = c.title
+        if c.skip and c.skip != "shorter than main candidates":
+            continue
+        if c.in_order is False or not is_other_film(main, t, min_length):
+            continue
+        why = extra_reason(c, main_c)
+        if why:
+            log.info("Title %d (%s) is long but looks like an extra, not another film: %s", t.id,
+                     t.source_file, why)
+            continue
+        if any((segment_overlap(o, t) or 0) > SAME_FILM_OVERLAP for o in out):
+            continue                       # a cut of a film already found
+        out.append(t)
+    return out
 
 
 def _cut_choice(mains: list[tuple[Title, DbTitle]], preferred: str) -> tuple[Title, DbTitle] | None:
@@ -268,9 +350,13 @@ def pick_titles(info: DiscInfo, *, langs: LanguagesConfig, min_length: int, mode
         if entry:
             chosen = [t for t in (find_by_source(info, s["source_file"], s.get("duration"))
                                   for s in entry.get("titles", [])) if t]
-            if chosen and len(chosen) == len(entry.get("titles", [])):
+            films = [Film(t, f.get("name", ""), f.get("year"))
+                     for f in entry.get("films", [])
+                     for t in [find_by_source(info, f["source_file"], f.get("duration"))] if t]
+            if chosen and len(chosen) == len(entry.get("titles", [])) and len(films) == len(entry.get("films", [])):
                 log.info("Known disc: using saved choice %s", ", ".join(t.source_file for t in chosen))
-                return Pick(chosen, "known", entry.get("name", ""), entry.get("year"), candidates=cands)
+                return Pick(chosen, "known", entry.get("name", ""), entry.get("year"), candidates=cands,
+                            films=films)
             log.warning("known_discs.json entry for this disc no longer matches its titles; ignoring it")
 
     # 2. TheDiscDB
@@ -340,4 +426,6 @@ def remember(known: KnownDiscs, content_hash: str | None, label: str, pick: Pick
     known.put(content_hash, label, {
         "name": name, "year": year, "source": pick.source,
         "titles": [{"source_file": t.source_file, "duration": t.duration} for t in pick.titles],
+        "films": [{"source_file": f.title.source_file, "duration": f.title.duration, "name": f.name, "year": f.year}
+                  for f in pick.films if f.name],
     })
