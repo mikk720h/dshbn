@@ -3,6 +3,7 @@
 
   mkvmerge -J <file>                                   reports the tracks recorded in <file>.tracks.json
   mkvmerge -o <out.mkv> --split parts:A-B,C-D <src>    writes <out>-001.mkv, <out>-002.mkv ... (one per range)
+  mkvmerge -o <out.mkv> <a.mkv> + <b.mkv>              appends b to a (durations add up)
 """
 
 import json
@@ -94,7 +95,21 @@ def remux(out, option, ids, src):
     return 0
 
 
+def append(out, files):
+    infos = []
+    for f in files:
+        with open(f + ".tracks.json") as fh:
+            infos.append(json.load(fh))
+    with open(out, "wb") as fh:
+        fh.write(bytes((0x1A, 0x45, 0xDF, 0xA3)) + bytes(256))
+    with open(out + ".tracks.json", "w") as fh:
+        json.dump({**infos[0], "duration": sum(i["duration"] for i in infos)}, fh)
+    return 0
+
+
 def main(argv):
+    if len(argv) >= 5 and argv[0] == "-o" and "+" in argv:
+        return append(argv[1], [a for a in argv[2:] if a != "+"])
     if len(argv) == 2 and argv[0] == "-J":
         return identify(argv[1])
     if len(argv) == 3 and argv[0] == "-o":                      # plain rewrite: every track kept

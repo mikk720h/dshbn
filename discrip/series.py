@@ -617,16 +617,35 @@ def episode_name(template: str, show: str, season: int, episode: int, episode_ti
     return re.sub(rf"\s+({_SEPARATORS})\s+(?:{_SEPARATORS}\s+)+", r" \1 ", s)   # "a - - b" -> "a - b"
 
 
+def show_dir(cfg: Config, show: str) -> Path:
+    """<series_dir>/<Show>: the show's own folder."""
+    return Path(cfg.paths.series_dir) / safe_name(show)
+
+
+def season_dir(cfg: Config, show: str, season: int) -> Path:
+    """Where a season's episodes go: the show's folder itself ([series] season_folders = false,
+    the default: every episode in one folder named after the show), or its "Season 01" folder."""
+    base = show_dir(cfg, show)
+    return base / f"Season {season:02d}" if cfg.series.season_folders else base
+
+
+def staging_dir(cfg: Config, show: str, season: int) -> Path:
+    """Where encodes wait while their names wait for 'series review' (one folder per season)."""
+    if cfg.series.season_folders:
+        return season_dir(cfg, show, season) / ".pending-review"
+    return show_dir(cfg, show) / ".pending-review" / f"S{season:02d}"
+
+
 def episode_path(cfg: Config, show: str, plan: EpisodePlan, ext: str) -> Path:
-    season_dir = Path(cfg.paths.series_dir) / safe_name(show) / f"Season {plan.season:02d}"
+    season_dir_ = season_dir(cfg, show, plan.season)
     if plan.kind == "extra":
         name = plan.episode_title or f"{plan.title.source_file or 'title'} {plan.title.id}"
-        return season_dir / "Extras" / f"{safe_name(name)}.{ext}"
+        return season_dir_ / "Extras" / f"{safe_name(name)}.{ext}"
     title = plan.episode_title
     if plan.episode_last:                         # a double episode: "Part One & Part Two"
         title = title.replace(" / ", " & ")
     name = episode_name(cfg.series.naming, show, plan.season, plan.episode, title, plan.episode_last)
-    return season_dir / f"{safe_name(name)}.{ext}"
+    return season_dir_ / f"{safe_name(name)}.{ext}"
 
 
 # --------------------------------------------------------------------------- TMDB (optional)
@@ -656,8 +675,15 @@ def tmdb_original(api_key: str, kind: str, query: str, year: int | None = None,
                   tmdb_id: int | None = None, fetch: Callable | None = None) -> tuple[str, str]:
     """(original language as ISO 639-2, original title) of a "movie" or "tv" show on TMDB, e.g.
     ('jpn', '新世紀エヴァンゲリオン'); ('', '') when unknown. Never raises."""
+    return tmdb_info(api_key, kind, query, year, tmdb_id, fetch)[:2]
+
+
+def tmdb_info(api_key: str, kind: str, query: str, year: int | None = None,
+              tmdb_id: int | None = None, fetch: Callable | None = None) -> tuple[str, str, int | None]:
+    """(original language, original title, TMDB id) of a "movie" or "tv" show; ('', '', None)
+    when unknown. Never raises."""
     if not api_key or not (query or tmdb_id):
-        return "", ""
+        return "", "", None
     fetch = fetch or _urllib_fetch
     headers, key_param = _tmdb_auth(api_key)
     try:
@@ -666,17 +692,18 @@ def tmdb_original(api_key: str, kind: str, query: str, year: int | None = None,
             q = urllib.parse.urlencode({**key_param, "query": query, **({year_key: year} if year else {})})
             results = json.loads(fetch(f"{TMDB_API}/search/{kind}?{q}", None, headers, 10)).get("results") or []
             if not results:
-                return "", ""
+                return "", "", None
             info = results[0]
         else:
             q = urllib.parse.urlencode(key_param)
             info = json.loads(fetch(f"{TMDB_API}/{kind}/{tmdb_id}" + (f"?{q}" if q else ""), None, headers, 10))
     except Exception as exc:  # noqa: BLE001 - optional, never fatal
         log.info("TMDB original language lookup failed: %s", exc)
-        return "", ""
+        return "", "", None
     lang = (info.get("original_language") or "").lower()
     title = info.get("original_name" if kind == "tv" else "original_title") or ""
-    return LANG_1_TO_2.get(lang, lang), title
+    found_id = info.get("id")
+    return LANG_1_TO_2.get(lang, lang), title, int(found_id) if found_id else None
 
 
 TMDB_IMAGES = "https://image.tmdb.org/t/p/w154"

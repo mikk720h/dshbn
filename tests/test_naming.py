@@ -2,8 +2,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from discrip.naming import (clean_label, edition_label, format_name, movie_name, movie_path,
-                            plan_movie_outputs, safe_name, unique_path)
+from discrip.naming import (clean_label, edition_label, format_name, id_tag, movie_name, movie_path,
+                            plan_movie_outputs, safe_name, strip_id, unique_path)
 from tests.helpers import make_title
 
 
@@ -69,6 +69,20 @@ class FormatTests(unittest.TestCase):
         out = plan_movie_outputs(Path("/m"), "Alien (1979)", "mkv", [t1, t2], {1: "Theatrical Release"})
         self.assertEqual([p.name for _, p in out], ["Alien (1979) - Theatrical Release.mkv", "Alien (1979) - title 2.mkv"])
         self.assertEqual({p.parent for _, p in out}, {Path("/m/Alien (1979)")})
+
+
+
+class FolderIdTests(unittest.TestCase):
+    def test_tags(self):
+        self.assertEqual(id_tag("jellyfin", 348), " [tmdbid-348]")
+        self.assertEqual(id_tag("plex", 348), " {tmdb-348}")
+        self.assertEqual((id_tag("none", 348), id_tag("jellyfin", None)), ("", ""))
+        for name in ("Alien (1979) [tmdbid-348]", "Alien (1979) {tmdb-348}", "Alien (1979)"):
+            self.assertEqual(strip_id(name), "Alien (1979)")
+
+    def test_folder_gets_the_tag_file_does_not(self):
+        out = plan_movie_outputs(Path("M"), "Alien (1979)", "mkv", [make_title(0, 7000)], {}, " [tmdbid-348]")
+        self.assertEqual(out[0][1], Path("M") / "Alien (1979) [tmdbid-348]" / "Alien (1979).mkv")
 
 
 if __name__ == "__main__":

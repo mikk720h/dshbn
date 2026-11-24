@@ -1,6 +1,31 @@
 # Changelog
 
-Every version is tagged on GitHub (`vX.Y.Z`, under **Tags**).
+Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
+
+## v0.3.0 — 2026-11-24
+
+### New
+- **One folder per show**: episodes go straight into `TV/<Show>/` (no `Season 01` folders); specials
+  (`S00Exx`) sit with them, extras in `<Show>/Extras/`. `[series] season_folders = true` keeps the old layout.
+- **Bonus short films on movie discs** (Paperman on *Wreck-It Ralph*, the Pixar and DC Showcase shorts) are
+  ripped as films of their own, `Movies/Paperman (2012)/…`, without asking. Several shorts on one disc
+  (the DC Showcase shorts on Batman: Death in the Family) are matched closest length first. Found from TheDiscDB's names, or
+  TMDB's shorts from the same studios whose length fits, released closest to the film.
+  `[behavior] find_short_films = false` turns it off.
+
+- **Discs of short films only** (Pixar Short Films Collection, DC Showcase Original Shorts Collection): every
+  short is named from TMDB by lining the disc up with the studio's shorts in release order, and filed as its
+  own film in a folder named after the collection.
+- **Length check against TMDB**: a main title much shorter than the film's runtime is swapped for the title
+  that has the film's length (when DiscRip picked it), or flagged.
+- **Films on two discs** are ripped as part1/part2 (Jellyfin and Plex play them as one) and joined into one
+  file when both are encoded.
+- **TMDB id in movie folder names**: `Alien (1979) [tmdbid-348]` (or Plex's `{tmdb-348}`;
+  `[behavior] folder_ids`).
+- A disc whose own film is short (Batman: Death in the Family, 31 min) is ripped as that film when TMDB knows it.
+
+### Better
+- `discrip retitle` also renames episodes that sit straight in a show's folder.
 
 ## v0.2.0 — 2026-11-24
 

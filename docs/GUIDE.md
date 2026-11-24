@@ -173,7 +173,10 @@ in the background and refreshed weekly; until they are in, IMDb simply has no an
 | `discrip init` | Create a `config.toml` from the example |
 | `discrip gui` | Desktop GUI |
 
-Results: `D:/Movies/Alien (1979)/Alien (1979).mkv`, `D:/TV/Matador/Season 01/Matador - S01E03 - Title.mkv`.
+Results: `D:/Movies/Alien (1979)/Alien (1979).mkv`, `D:/TV/Matador/Matador - S01E03 - Title.mkv`.
+A movie's folder also gets its TMDB id, `Alien (1979) [tmdbid-348]` (Jellyfin's style; `[behavior] folder_ids =
+"plex"` writes `{tmdb-348}`, `"none"` leaves it out), so the media server can't mix it up with a film of the
+same name. Renaming a film (**Rename…**) drops the old id with the old name.
 The raw MKV is deleted only after the encode is **verified** (it exists, has the right length and the right
 tracks). If verification fails, the encode is kept as `*.CHECK-ME.mkv` and the raw file stays.
 
@@ -260,6 +263,54 @@ automatically.
 
 `discrip scan` shows the names it found and whether TMDB and IMDb agree.
 
+### The film's length, and films on two discs
+Before a film is ripped, its main title is compared with the film's runtime on TMDB (IMDb when TMDB doesn't
+know it):
+* **About right** (a PAL disc runs 4% short, that's fine): nothing happens.
+* **Much shorter** (more than 6 minutes and 10% short): when DiscRip picked the title itself and another title
+  on the disc has the film's length, that one is taken instead. When TheDiscDB or you picked it, the disc is
+  flagged ("the main title is 95 min but … runs 222 min: wrong cut or playlist?").
+* **About half the film** (or a short title on a disc labelled disc 1): part 1 of a film on two discs. It is
+  filed as `Gone with the Wind (1939) - part1.mkv`; the next disc of the same film (labelled disc 2, or holding
+  about the rest) becomes `- part2`. Jellyfin and Plex play part1 + part2 as one film already. As soon as both
+  are encoded, DiscRip joins them into one `Gone with the Wind (1939).mkv` with mkvmerge (nothing is
+  re-encoded, the length is checked) and deletes the parts. If joining isn't possible (an MP4 preset, no
+  MKVToolNix) the parts simply stay.
+
+A disc whose own film is short (*Batman: Death in the Family*, 31 minutes) works too: when no title is
+film-length but TMDB knows the disc's name as a film as long as its longest title, that title is the film.
+
+### Bonus short films
+Many Disney, Pixar and DC discs carry a short film that has nothing to do with the film: *Paperman* on
+*Wreck-It Ralph*, a Pixar short on each Pixar film, a *DC Showcase* short on the DC animated films
+(*The Phantom Stranger* on *Superman: Red Son*, *Adam Strange* on *Justice League Dark: Apokolips War*). DiscRip rips it as a film of its
+own, in its own folder: `Movies/Paperman (2012)/Paperman (2012).mkv`. It is found in two ways (both need
+`[tmdb] api_key`):
+
+1. **TheDiscDB names the title**, and TMDB knows that name as a short film (40 minutes or less) of that
+   length. Trailers, featurettes and making-ofs never count.
+2. **TheDiscDB doesn't know the title:** TMDB's short films from all of the film's studios (Walt Disney
+   Animation Studios; Warner Bros. Animation *and* DC, so no Looney Tunes on a Batman disc), released the year
+   before to the year after the film, whose length fits a short title on the disc (2½ to 40 minutes, not a
+   piece of the film itself, not a play-all). When several shorts are about as long (DC's Showcase shorts all
+   run 14 to 16 minutes), the one released closest to the film wins: a disc's short comes out with it
+   (*Superman: Red Son* 2020-02-24, *The Phantom Stranger* 2020-02-25). A short released more than two
+   months after the film is never picked.
+
+**Discs of short films only** (*Pixar Short Films Collection: Volume 1*, *DC Showcase Original Shorts
+Collection*): when the disc's name says it's a collection, or no title on it is film-length, every short is
+named and ripped as a film of its own, gathered in a folder named after the collection:
+`Movies/Pixar Short Films Collection - Volume 1/Luxo Jr. (1986) [tmdbid-13060]/Luxo Jr. (1986).mkv`. The
+candidates are TMDB's short films from the collection's studio and the films TMDB finds for its name ("DC
+Showcase"), released before it. Collections are mostly in release order, so the disc's titles are lined up
+with them in that order, each on a short whose length fits; a title that fits nowhere in the line-up (a
+documentary) stays unnamed and is flagged, so you name it with **Rename…**. Shorts under 1½ minutes count
+here (Luxo Jr. runs 2).
+
+Nothing is asked; the log says which short was picked and why. Check the name afterwards on discs that
+collect older shorts, and fix it with **Rename…** if needed. `[behavior] find_short_films = false`
+(Settings → Behaviour) turns it off.
+
 ### TV series
 ```
 discrip series start "Matador" --season 1
@@ -273,7 +324,7 @@ name. (In `watch` mode nobody is asked, so the session continues.) Typed the wro
 `discrip series rename "Right Name"` or **Rename…** in the Series tab.
 Before ripping you always get a review list where you can untick titles, reorder them, renumber them and type
 titles. Play-all titles, duplicates and extras are detected and skipped (`rip_extras = true` puts extras in
-`Season 01/Extras/`). In `watch` mode, a disc without a TheDiscDB match is ripped completely, but its final
+`<Show>/Extras/`). In `watch` mode, a disc without a TheDiscDB match is ripped completely, but its final
 names wait until you run `discrip series review`. Inserting the same disc twice in a session is detected.
 
 More about series discs:
@@ -282,6 +333,10 @@ More about series discs:
 * **Play-all titles** (one long title holding every episode) are ripped once and cut into episodes. If you
   know how many episodes the disc has, set **Episodes on disc** (or `--episodes N`). A title holding two
   episodes becomes one file, `S01E01-E02`.
+* **One folder per show.** Every episode, of every season, goes straight into the show's folder
+  (`TV/Matador/Matador - S02E01 - ….mkv`); Plex and Jellyfin read the season from the `S02E01` in the name.
+  `[series] season_folders = true` (Settings → Identify & series) puts each season in its own `Season 01`
+  folder instead. Episodes you ripped earlier stay where they are.
 * **Films in a series box** are filed as movies under their own names (see *How the film's name is found*).
   The episode review notes for each film which name was found (you confirm it after **Rip these**) or that
   none was, so you type it.

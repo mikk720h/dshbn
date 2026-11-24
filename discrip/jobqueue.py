@@ -46,6 +46,9 @@ class Job:
     layout: str = ""              # the title's track layout (tracks.layout_key), for per-show memory
     original_language: str = ""   # the film's/show's original language: audio named "original"/"dub"
     title_tag: str = ""           # the file's own title (with the original-language title), if any
+    part: int = 0                 # a film split over two discs: this is part 1 or 2 of `whole`
+    parts: int = 0
+    whole: str = ""               # the joined file the parts become (filmlength.join_when_complete)
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     status: str = PENDING
     error: str = ""
@@ -229,14 +232,14 @@ def move_output(queue: EncodeQueue, job: Job, new_dst: Path, label: str | None =
 
 def rename_job(queue: EncodeQueue, job: Job, new_name: str) -> str:
     """New file name (without extension) for one job. A movie's own folder ("Alien (1979)/") is renamed too."""
-    from discrip.naming import safe_name
+    from discrip.naming import safe_name, strip_id
     new_name = safe_name(new_name.strip())
     if not new_name:
         raise ValueError("The name can't be empty")
     old = Path(job.dst)
     folder = old.parent
-    own_folder = job.kind == "movie" and folder.name == old.stem
-    if own_folder:
+    own_folder = job.kind == "movie" and strip_id(folder.name) == old.stem
+    if own_folder:            # a new name is another film: its TMDB id ("[tmdbid-348]") goes too
         folder = folder.parent / new_name
     return move_output(queue, job, folder / f"{new_name}{old.suffix}", label=new_name,
                        cleanup_levels=1 if own_folder else 0)
@@ -416,6 +419,12 @@ class EncodeWorker(threading.Thread):
                                   finished=time.strftime("%Y-%m-%d %H:%M:%S"))
                 log.info("Done: %s", out)
                 remove_raw_folder(self.queue, self.cfg, job)
+                if job.part:                         # a film on two discs: one file once both are encoded
+                    try:
+                        from discrip import filmlength
+                        filmlength.join_when_complete(self.queue, self.cfg, self.tools, job)
+                    except Exception as exc:  # noqa: BLE001 - the parts stay playable as they are
+                        log.warning("Joining the parts of %s failed: %s", job.whole, exc)
             finally:
                 self.current = None
                 self.batch.append(job)

@@ -150,10 +150,15 @@ class NamingTests(unittest.TestCase):
             cfg = make_config(Path(d))
             ep = EpisodePlan(make_title(0, 2600), True, 1, 3, "What If...?")
             self.assertEqual(episode_path(cfg, "Marvel: Show", ep, "mkv"),
-                             Path(d) / "tv" / "Marvel - Show" / "Season 01" / "Marvel - Show - S01E03 - What If.mkv")
+                             Path(d) / "tv" / "Marvel - Show" / "Marvel - Show - S01E03 - What If.mkv")
             extra = EpisodePlan(make_title(5, 600, source="00006.mpls"), True, 1, kind="extra", episode_title="Making of")
             self.assertEqual(episode_path(cfg, "Show", extra, "mkv"),
-                             Path(d) / "tv" / "Show" / "Season 01" / "Extras" / "Making of.mkv")
+                             Path(d) / "tv" / "Show" / "Extras" / "Making of.mkv")
+            seasons = make_config(Path(d), series={"season_folders": True})      # the old layout, on request
+            self.assertEqual(episode_path(seasons, "Show", ep, "mkv"),
+                             Path(d) / "tv" / "Show" / "Season 01" / "Show - S01E03 - What If.mkv")
+            self.assertEqual(series.staging_dir(seasons, "Show", 1), Path(d) / "tv" / "Show" / "Season 01" / ".pending-review")
+            self.assertEqual(series.staging_dir(cfg, "Show", 2), Path(d) / "tv" / "Show" / ".pending-review" / "S02")
 
 
 class TMDBTests(unittest.TestCase):

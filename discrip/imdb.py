@@ -47,10 +47,13 @@ def key(text: str) -> str:
 
 def keys(title: str) -> list[str]:
     """A title's search keys: whole, and the part after a colon ('Neon Genesis Evangelion: The End
-    of Evangelion' is found as 'The End of Evangelion' too)."""
+    of Evangelion' is found as 'The End of Evangelion' too; 'DC Showcase - Batman: Death in the
+    Family' as 'Batman: Death in the Family')."""
     out = [key(title)]
     if ":" in (title or ""):
         out.append(key(title.rsplit(":", 1)[1]))
+    if " - " in (title or ""):                  # 'DC Showcase - Batman: Death in the Family'
+        out.append(key(title.split(" - ", 1)[1]))
     return [k for k in dict.fromkeys(out) if k]
 
 

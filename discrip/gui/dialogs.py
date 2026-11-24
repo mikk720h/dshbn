@@ -813,9 +813,13 @@ class SettingsDialog(QDialog):
              combo("series", "episode_titles", "thediscdb", ["thediscdb", "imdb", "imdb-english", "imdb-both"])),
             ("Rip extras", check("series", "rip_extras", False)),
             ("Remember track choices per show", check("series", "remember_tracks", True)),
+            ("A Season 01 folder per season (off: every episode in the show's folder)",
+             check("series", "season_folders", False)),
         ), "Identify && series")
         tabs.addTab(page(
             ("Movie file name", line("behavior", "naming", "{title} ({year})")),
+            ("TMDB id in the movie folder (jellyfin: [tmdbid-348], plex: {tmdb-348})",
+             combo("behavior", "folder_ids", "jellyfin", ["jellyfin", "plex", "none"])),
             ("Delete raw rip after a verified encode", check("behavior", "delete_raw_after_encode", True)),
             ("Eject when done", check("behavior", "eject_when_done", True)),
             ("Sound when a disc is done", check("behavior", "sound_when_done", True)),
@@ -825,6 +829,8 @@ class SettingsDialog(QDialog):
             ("Check drive every (s)", spin("behavior", "poll_interval_seconds", 5, 1, 600)),
             ("Keep the PC awake while ripping/encoding", check("behavior", "keep_awake", True)),
             ("Look for tool updates once a week", check("behavior", "check_updates", True)),
+            ("Rip bonus short films as films of their own (e.g. Paperman on Wreck-It Ralph; needs TMDB)",
+             check("behavior", "find_short_films", True)),
             ("Portable (settings and data next to the program)", self._portable_box()),
             ("E-mail when the encodes are done", None),
             ("Send the e-mail", check("email", "enabled", False)),

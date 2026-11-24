@@ -11,7 +11,7 @@ from discrip.config import Config
 from discrip.logsetup import log
 from discrip.robot import DiscInfo, Drive
 from discrip.thediscdb import DbDisc, TheDiscDB
-from discrip.titlepick import AskFn, KnownDiscs, Pick, pick_titles
+from discrip.titlepick import AskFn, KnownDiscs, Pick, TitlePickError, pick_titles
 from discrip.tools import Tool
 
 
@@ -175,6 +175,36 @@ def _mask_drive(line: str) -> str:
 def choose(cfg: Config, sc: DiscScan, *, override: list[int] | None = None, ask: AskFn | None = None) -> Pick:
     known = KnownDiscs(cfg.state_dir / "known_discs.json")
     mode = "longest" if cfg.makemkv.title_mode == "auto" else cfg.makemkv.title_mode
-    return pick_titles(sc.info, langs=cfg.languages, min_length=cfg.makemkv.min_length_seconds, mode=mode,
-                       content_hash=sc.content_hash, db=sc.db, known=known, override=override,
-                       preferred_cut=cfg.thediscdb.preferred_cut, ask=ask)
+
+    def pick(min_length: int) -> Pick:
+        return pick_titles(sc.info, langs=cfg.languages, min_length=min_length, mode=mode,
+                           content_hash=sc.content_hash, db=sc.db, known=known, override=override,
+                           preferred_cut=cfg.thediscdb.preferred_cut, ask=ask)
+    try:
+        return pick(cfg.makemkv.min_length_seconds)
+    except TitlePickError:
+        shorter = short_feature(cfg, sc)
+        if override or shorter is None:
+            raise
+        return pick(shorter)
+
+
+SHORT_FEATURE_MIN = 10 * 60
+
+
+def short_feature(cfg: Config, sc: DiscScan) -> int | None:
+    """No title is film-length: a disc whose own film is short (Batman: Death in the Family, 31 min).
+    When TMDB (or IMDb) knows the disc's name as a film as long as its longest title, that title
+    counts as the film: returns the minimum length to use instead. None otherwise."""
+    from discrip import lookup
+    from discrip.naming import clean_label
+    longest = max((t.duration for t in sc.info.titles), default=0)
+    if longest < SHORT_FEATURE_MIN:
+        return None
+    name = sc.db.media_title if sc.db and sc.db.media_title else clean_label(sc.label)
+    found = lookup.find_movie(cfg, name, longest)
+    if not found or not found.minutes or abs(found.minutes * 60 - longest) > max(180, 0.1 * longest):
+        return None
+    log.info("No title on '%s' is film-length, but %s (%s) is a %d-minute film: title of %d min is the film",
+             sc.label, found.name, found.year or "year unknown", found.minutes, longest // 60)
+    return int(longest * 0.97)

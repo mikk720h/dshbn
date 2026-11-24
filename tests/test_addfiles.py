@@ -40,7 +40,7 @@ class JobTests(unittest.TestCase):
             self.assertEqual((movie.label, movie.expected_duration, movie.delete_raw), ("Alien (1979)", 7000, False))
             ep = addfiles.make_job(cfg, FileEntry(Path("y.mkv"), "episode", "Matador - S02E05 - Ny", "dvd"), True)
             self.assertEqual(Path(ep.dst).relative_to(cfg.paths.series_dir).as_posix(),
-                             "Matador/Season 02/Matador - S02E05 - Ny.mkv")
+                             "Matador/Matador - S02E05 - Ny.mkv")
             self.assertEqual((ep.preset_name, ep.delete_raw, ep.kind), ("DVD", True, "episode"))
             with self.assertRaises(ValueError):
                 addfiles.make_job(cfg, FileEntry(Path("z.mkv"), "episode", "No number"))

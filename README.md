@@ -7,8 +7,8 @@ English by default), compresses them with **your own HandBrake preset**, and fil
 Jellyfin like:
 
 ```
-D:/Movies/Alien (1979)/Alien (1979).mkv
-D:/TV/Matador/Season 01/Matador - S01E03 - Title.mkv
+D:/Movies/Alien (1979) [tmdbid-348]/Alien (1979).mkv
+D:/TV/Matador/Matador - S01E03 - Title.mkv
 ```
 
 It runs on Windows and Linux, has a desktop app and a command line, and can work unattended: insert a disc,
@@ -23,6 +23,15 @@ it rips, ejects and encodes in the background while you put in the next one.
   remake is never mistaken for the original, and a name found by length alone is double-checked on IMDb.
 - **Tells movies from TV** by the disc and its name, and asks when it isn't sure.
 - **Double features and box-set films**: two films in one playlist come out as two properly named films.
+- **Bonus short films**: the short on many Disney, Pixar and DC discs (Paperman on *Wreck-It Ralph*, The
+  Phantom Stranger on *Superman: Red Son*) is found by itself and ripped as a film of its own,
+  `Movies/Paperman (2012)/Paperman (2012).mkv`. A disc of shorts only (Pixar Short Films Collection) gives
+  every short its own name, gathered in one folder.
+- **Checks the length against TMDB**: a main title much shorter than the film is the wrong playlist (another
+  title is taken) or gets flagged.
+- **Films on two discs** (old DVDs of long films) become part1 and part2, and are joined into one file when
+  both are encoded.
+- **The TMDB id in the folder name** (`[tmdbid-348]`), so Jellyfin or Plex never mix up namesakes.
 - **Posters** of the movie or show while it rips and encodes.
 
 ### TV series
@@ -31,6 +40,8 @@ it rips, ejects and encodes in the background while you put in the next one.
 - **Play-all titles are cut into episodes**, and titles holding two episodes become `S01E01-E02`.
 - **Episode titles from TheDiscDB, TMDB or IMDb**, including IMDb's original titles:
   `S1.E1 ∙ Shito, Shuurai (Angel Attack).mkv`. The file name pattern is yours to choose.
+- **One folder per show**: every episode goes straight into `TV/<Show>/`, no `Season 01` folders
+  (`[series] season_folders = true` brings them back).
 - **Rename what you already have**: `discrip retitle` gives the episodes in your TV folder the same names
   (preview first, undo afterwards).
 

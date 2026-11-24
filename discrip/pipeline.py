@@ -18,11 +18,11 @@ from discrip.config import Config, describe_extra
 from discrip.jobqueue import DONE, FAILED, HELD, PENDING, EncodeQueue, Job, move_output
 from discrip.logsetup import log
 from discrip.progress import fmt_duration
-from discrip.naming import (clean_label, edition_label, format_name, long_path, movie_name, plan_movie_outputs,
+from discrip.naming import (clean_label, edition_label, format_name, id_tag, long_path, movie_name, plan_movie_outputs,
                             safe_name)
 from discrip.thediscdb import TheDiscDB
-from discrip.titlepick import (FEATURE_MIN, Film, KnownDiscs, extra_reason, find_by_source, is_other_film, match_db_titles,
-                               other_films, remember)
+from discrip.titlepick import (FEATURE_MIN, Film, KnownDiscs, Pick, TitlePickError, extra_reason, find_by_source,
+                               is_other_film, match_db_titles, other_films, remember)
 from discrip.tools import Toolset
 from discrip.verify import VerifyError, verify_probe
 
@@ -573,7 +573,18 @@ def backup_name(cfg, sc, pick):
 
 
 def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
-    pick = identify.choose(cfg, sc, override=opts.titles, ask=ui.ask_titles)
+    from discrip import shorts
+    # a disc of short films only (Pixar Short Films Collection): every short is a film of its own
+    coll = None if opts.titles else shorts.collection(cfg, sc)
+    if coll is None:
+        try:
+            pick = identify.choose(cfg, sc, override=opts.titles, ask=ui.ask_titles)
+        except TitlePickError:
+            coll = None if opts.titles else shorts.collection(cfg, sc, force=True)
+            if coll is None:
+                raise
+    if coll is not None:
+        pick = Pick([], "shorts", coll.name, coll.year, films=coll.films)
     db = sc.db
     name, name_year = pick.name or (db.media_title if db else ""), pick.year or (db.year if db else None)
     if not name and not opts.name:
@@ -582,7 +593,12 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
             name, name_year = found.name, found.year
     display, title_name, year = movie_name(cfg.behavior.naming, override=opts.name, year_override=opts.year,
                                            db_name=name, db_year=name_year, label=sc.label)
+    from discrip import filmlength
+    length = filmlength.check(cfg, sc, pick, title_name, year, queue, display)   # TMDB's runtime vs the title
     films = find_other_films(cfg, ui, sc, pick, title_name or display)
+    if pick.source not in ("override", "shorts"):     # a bonus short film (Paperman on Wreck-It Ralph)
+        films += shorts.short_films(cfg, ui, sc, pick, title_name, year,
+                                    {t.id for t in pick.titles} | {f.title.id for f in films})
     done = ripped_before(queue, _disc_key(sc))
     every = pick.titles + [f.title for f in films]
     already = [t for t in every if title_key(t) in done]
@@ -598,27 +614,45 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
     if db:
         for tid, dt in match_db_titles(sc.info, db).items():
             editions[tid] = edition_label(dt.item_title, db.media_title, db.year)
-    n_films = 1 + len(films)
+    n_films = (1 if pick.titles else 0) + len(films)       # a collection of shorts has no main film
     note = f"film 1 of {n_films}" if films else ""
     ui.disc_identified(title_name or display, year, "movie", note)
     preset_file, preset_name = cfg.handbrake.movie_preset(sc.kind)
     ext = handbrake.output_ext_for(cfg.handbrake.output_ext, preset_file, preset_name)
 
-    def film_outputs(display, title_name, year, titles, editions, flag, note):
-        original, original_title = series.tmdb_original(cfg.tmdb.api_key, "movie", title_name, year) \
-            if cfg.tmdb.api_key and title_name else ("", "")
+    # a collection's shorts are gathered in one folder: Movies/Pixar Short Films Collection - Volume 1/Luxo Jr. (1986)/
+    coll_dir = Path(cfg.paths.output_dir) / safe_name(display) if pick.source == "shorts" else None
+
+    def film_outputs(display, title_name, year, titles, editions, flag, note, tmdb_id=None, base=None):
+        original, original_title, found_id = series.tmdb_info(cfg.tmdb.api_key, "movie", title_name, year,
+                                                              tmdb_id) if cfg.tmdb.api_key and title_name \
+            else ("", "", None)
         tag = f"{display} — {original_title}" if differs(original_title, title_name) else ""
+        folder_tag = id_tag(cfg.behavior.folder_ids, found_id) if title_name else ""
         return [dict(title=t, dst=dst, display=display, name=title_name, year=year, original=original,
                      title_tag=tag, flag=flag, note=note)
-                for t, dst in plan_movie_outputs(cfg.paths.output_dir, display, ext, titles, editions)]
+                for t, dst in plan_movie_outputs(base or cfg.paths.output_dir, display, ext, titles, editions,
+                                                 folder_tag)]
 
     outputs = film_outputs(display, title_name, year, pick.titles, editions, pick.flagged, note)
-    for n, f in enumerate(films, 2):
+    split = {}                                     # a film on two discs: part1 / part2 of one file
+    if length.verdict in ("part1", "part2") and len(outputs) == 1:
+        if length.verdict == "part1":
+            whole, n = outputs[0]["dst"], 1
+        else:
+            whole, n = Path(length.first.whole), 2
+            if queue is not None:
+                queue.update(length.first, parts=2)
+        outputs[0]["dst"] = filmlength.part_path(whole, n)
+        outputs[0]["note"] = length.note
+        split = dict(part=n, parts=2, whole=str(whole))
+    for n, f in enumerate(films, 2 if pick.titles else 1):
         if f.name:
             f_display = format_name(cfg.behavior.naming, f.name, f.year)
         else:
             f_display = safe_name(f"{title_name or display} - title {f.title.id}")
-        outputs += film_outputs(f_display, f.name, f.year, [f.title], {}, f.flag, f"film {n} of {n_films}")
+        outputs += film_outputs(f_display, f.name, f.year, [f.title], {}, f.flag, f"film {n} of {n_films}",
+                                f.tmdb_id, coll_dir)
     flags = [pick.flagged] + [f.flag for f in films]
     result = RipResult(sc.label, "movie", flagged="; ".join(x for x in flags if x))
     chooser = tracks.TrackChooser(cfg.languages, ui.ask_tracks, subtitles=opts.subtitle_pick)
@@ -642,10 +676,11 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
                   title_key=title_key(title), layout=tracks.layout_key(title, cfg.languages),
                   preset_name=preset_name, expected_duration=title.duration,
                   delete_raw=cfg.behavior.delete_raw_after_encode, label=dst.stem, kind="movie",
-                  flag=o["flag"], extra_languages=list(opts.extra_languages), **_track_fields(choice))
+                  flag=o["flag"], extra_languages=list(opts.extra_languages), **_track_fields(choice),
+                  **(split if i == 1 else {}))
         if queue is not None and opts.encode:
             result.jobs.append(queue.add(job))
-    if pick.source in ("ask", "thediscdb", "score", "override") or any(f.name for f in films):
+    if pick.titles and (pick.source in ("ask", "thediscdb", "score", "override") or any(f.name for f in films)):
         remember(KnownDiscs(cfg.state_dir / "known_discs.json"), sc.content_hash, sc.label, pick, title_name, year)
     if pick.flagged:
         log.warning("FLAGGED disc '%s': %s. Ripped %d titles; check them and delete the wrong one(s).",
@@ -1125,9 +1160,10 @@ def _name_films(cfg, ui, sc, session, plans) -> dict:
             flag = f"film {n} of '{sc.label}' has no name yet: give it its name (Rename...)" + \
                    (f"; TMDB suggests {guess} (not double-checked on IMDb)" if guess else "")
         p.episode_title = text
-        original, original_title = series.tmdb_original(cfg.tmdb.api_key, "movie", name, year) \
-            if cfg.tmdb.api_key and name else ("", "")
-        dst = plan_movie_outputs(cfg.paths.output_dir, display, ext, [p.title], {})[0][1]
+        original, original_title, found_id = series.tmdb_info(cfg.tmdb.api_key, "movie", name, year) \
+            if cfg.tmdb.api_key and name else ("", "", None)
+        dst = plan_movie_outputs(cfg.paths.output_dir, display, ext, [p.title], {},
+                                 id_tag(cfg.behavior.folder_ids, found_id))[0][1]
         log.info("Film %d of %d on '%s': %s", n, len(plans), sc.label, display)
         out[p.title.id] = dict(dst=dst, display=display, name=name, year=year, flag=flag,
                                note=f"film {n} of {len(plans)}", preset_file=preset_file, preset_name=preset_name,
@@ -1185,9 +1221,9 @@ def apply_review(cfg: Config, queue: EncodeQueue, session: series.Session, entry
                           "episode": p.episode, "episode_last": p.episode_last, "episode_title": p.episode_title,
                           "kind": p.kind}
                          for p in plans if p.include]})
-    staging = Path(cfg.paths.series_dir) / safe_name(session.show) / f"Season {session.season:02d}" / ".pending-review"
-    for d in sorted(staging.glob("**/*"), reverse=True) + [staging]:
-        if d.is_dir() and not any(d.iterdir()):
+    staging = series.staging_dir(cfg, session.show, session.season)
+    for d in sorted(staging.glob("**/*"), reverse=True) + [staging, staging.parent]:
+        if d.is_dir() and not any(d.iterdir()) and d.name not in ("", safe_name(session.show))                 and d != Path(cfg.paths.series_dir):
             d.rmdir()
     return messages
 
@@ -1211,23 +1247,36 @@ def rename_session(cfg: Config, queue: EncodeQueue | None, store: series.Session
         return []
     store.rename(session, show, season)
     messages = [f"Session is now '{show}' season {season}"]
-    root = Path(cfg.paths.series_dir) / safe_name(old_show)
-    old_season_dir = f"Season {old_season:02d}"
+    old_root = series.show_dir(cfg, old_show)
+    old_dir, new_dir = series.season_dir(cfg, old_show, old_season), series.season_dir(cfg, show, season)
+    old_stage, new_stage = series.staging_dir(cfg, old_show, old_season), series.staging_dir(cfg, show, season)
+    ours = set(session.discs) | {e.get("disc_key") for e in session.pending_review}
+    code = re.compile(rf"\bS{old_season:02d}E\d", re.I)
     for job in list(queue.jobs if queue else []):
+        dst = Path(job.dst)
         try:
-            rel = Path(job.dst).relative_to(root)
+            dst.relative_to(old_root)
         except ValueError:
             continue
+        try:
+            rel, new_base = dst.relative_to(old_stage), new_stage
+        except ValueError:
+            try:
+                rel, new_base = dst.relative_to(old_dir), new_dir
+            except ValueError:
+                continue
+            if rel.parts[0].startswith(".pending-review") or (
+                    rel.parts[0].lower().startswith("season ") and len(rel.parts) > 1):
+                continue                                # another season's file (or one waiting for review)
+            if not cfg.series.season_folders and not code.search(rel.name) and job.disc_key not in ours:
+                continue                                # the show's folder holds every season: only this one's
         parts = list(rel.parts)
-        if len(parts) < 2 or parts[0] != old_season_dir:
-            continue
-        parts[0] = f"Season {season:02d}"
         parts[-1] = _renamed(parts[-1], safe_name(old_show), old_season, safe_name(show), season)
-        new_dst = Path(cfg.paths.series_dir) / safe_name(show) / Path(*parts)
+        new_dst = new_base / Path(*parts)
         label = _renamed(job.label, old_show, old_season, show, season)
-        # .pending-review/<disc>/ sits two levels deeper than Season NN/
-        depth = len(parts) - 1
-        messages.append(move_output(queue, job, new_dst, label, cleanup_levels=depth + 1))
+        # empty folders above the old file are removed, up to the show's folder
+        levels = len(dst.relative_to(old_root).parts)
+        messages.append(move_output(queue, job, new_dst, label, cleanup_levels=levels))
     for entry in session.pending_review:
         for e in entry.get("plans", []):
             if e.get("season") == old_season:

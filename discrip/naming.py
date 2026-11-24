@@ -127,9 +127,27 @@ def movie_name(template: str, *, override: str = "", year_override: int | None =
     return format_name(template, title, year), title, year
 
 
-def plan_movie_outputs(output_dir: Path, name: str, ext: str, titles: list, editions: dict[int, str]) -> list[tuple[object, Path]]:
-    """[(title, destination)] — one movie folder; several titles get ' - <edition>' suffixes."""
-    folder = Path(output_dir) / safe_name(name)
+ID_STYLES = ("jellyfin", "plex", "none")
+_ID_TAG = re.compile(r"\s*(?:\[(?:tmdbid|imdbid)[-=][^\]]+\]|\{(?:tmdb|imdb)-[^}]+\})\s*$", re.IGNORECASE)
+
+
+def id_tag(style: str, tmdb_id: int | None) -> str:
+    """The TMDB id the way Jellyfin (' [tmdbid-348]') or Plex (' {tmdb-348}') reads it in a folder name."""
+    if not tmdb_id or style == "none":
+        return ""
+    return f" {{tmdb-{tmdb_id}}}" if style == "plex" else f" [tmdbid-{tmdb_id}]"
+
+
+def strip_id(folder_name: str) -> str:
+    """'Alien (1979) [tmdbid-348]' -> 'Alien (1979)'."""
+    return _ID_TAG.sub("", folder_name)
+
+
+def plan_movie_outputs(output_dir: Path, name: str, ext: str, titles: list, editions: dict[int, str],
+                       tag: str = "") -> list[tuple[object, Path]]:
+    """[(title, destination)] — one movie folder ('Alien (1979)', plus `tag`, e.g. ' [tmdbid-348]');
+    several titles get ' - <edition>' suffixes."""
+    folder = Path(output_dir) / (safe_name(name) + tag)
     if len(titles) == 1:
         return [(titles[0], folder / f"{safe_name(name)}.{ext}")]
     out = []

@@ -158,7 +158,7 @@ poll_interval_seconds = 2
         self.assertIn("Continue the series session 'Matador'", q.call_args[0][2])
         self.assertGreaterEqual(seen["rows"], 4)
         self.wait(lambda: sum(j.status == "done" for j in self.win.queue.jobs) == 3)
-        season = self.dir / "tv" / "Matador" / "Season 01"
+        season = self.dir / "tv" / "Matador"
         self.assertEqual(sorted(x.name for x in season.glob("*.mkv")), [f"Matador - S01E0{n}.mkv" for n in (1, 2, 3)])
         self.assertIn("episode <b>4</b>", self.win.session_label.text())
 
@@ -172,7 +172,7 @@ poll_interval_seconds = 2
         with mock.patch.object(StartSessionDialog, "exec", rename_exec):
             self.win.rename_session()
         self.assertIn("Matador (1978)", self.win.session_label.text())
-        new = self.dir / "tv" / "Matador (1978)" / "Season 01"
+        new = self.dir / "tv" / "Matador (1978)"
         self.assertEqual(sorted(x.name for x in new.glob("*.mkv")),
                          [f"Matador (1978) - S01E0{n}.mkv" for n in (1, 2, 3)])
 
@@ -671,7 +671,7 @@ poll_interval_seconds = 2
         self.assertEqual(seen["rows"], [("episode", "Matador - S01E02 - Title"), ("movie", "The Matrix (1999)")])
         ep, movie = self.win.queue.jobs[-2:]
         self.assertEqual(Path(ep.dst).relative_to(self.win.cfg.paths.series_dir).as_posix(),
-                         "Matador/Season 01/Matador - S01E02 - Title.mkv")
+                         "Matador/Matador - S01E02 - Title.mkv")
         self.assertEqual(Path(movie.dst).name, "The Matrix (1999).mkv")
         self.assertTrue(ep.delete_raw and movie.delete_raw)
         self.assertEqual(ep.kind, "episode")

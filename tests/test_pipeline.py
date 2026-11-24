@@ -139,6 +139,15 @@ class QueueTests(Base):
         self.assertFalse((self.dir / "m" / "Alien (1979)").exists())
         self.assertTrue(self.queue.remove(a))
         self.assertTrue(new.is_file())                         # removing from the list keeps the file
+        # a folder with its TMDB id: renamed too, and the id (of the old film) goes
+        tagged = self.dir / "m" / "Alien (1979) [tmdbid-348]" / "Alien (1979).mkv"
+        tagged.parent.mkdir(parents=True)
+        tagged.write_bytes(b"x")
+        d = self.queue.add(Job(src="d.mkv", dst=str(tagged), preset_file="p", preset_name="n", label="Alien"))
+        self.queue.update(d, status=DONE)
+        rename_job(self.queue, d, "Aliens (1986)")
+        self.assertTrue((self.dir / "m" / "Aliens (1986)" / "Aliens (1986).mkv").is_file())
+        self.assertFalse(tagged.parent.exists())
 
     def test_broken_queue_file_is_moved_aside(self):
         p = self.cfg.state_dir / "queue.json"
@@ -600,7 +609,7 @@ class SeriesPipelineTests(Base):
         self.assertEqual(ui.asked[-1], ("review", ["S01E01", "S01E02", "S01E03", "S01E04"]))
         names = [Path(j.dst).name for j in res.jobs]
         self.assertEqual(names, [f"Matador - S01E0{n}.mkv" for n in range(1, 5)])
-        self.assertTrue(all(Path(j.dst).parent == self.dir / "tv" / "Matador" / "Season 01" for j in res.jobs))
+        self.assertTrue(all(Path(j.dst).parent == self.dir / "tv" / "Matador" for j in res.jobs))
         self.assertEqual(self.store.active().next_episode, 5)
 
         # same disc again -> asked, declined -> skipped
@@ -617,7 +626,7 @@ class SeriesPipelineTests(Base):
         self.assertEqual([Path(j.dst).stem for j in res3.jobs], [f"Matador - S01E0{n}" for n in range(5, 9)])
 
         self.run_worker()
-        self.assertEqual(len(list((self.dir / "tv" / "Matador" / "Season 01").glob("*.mkv"))), 8)
+        self.assertEqual(len(list((self.dir / "tv" / "Matador").glob("*.mkv"))), 8)
 
     def test_active_session_is_confirmed_and_can_be_replaced(self):
         self.store.start("Southpark17", 17)
@@ -627,7 +636,7 @@ class SeriesPipelineTests(Base):
         self.assertTrue(any(q.startswith("Continue the series session 'Southpark17' season 17")
                             for kind, q in ui.asked if kind == "confirm"))
         self.assertEqual(self.store.active().show, "South Park")
-        self.assertEqual(Path(res.jobs[0].dst).parent, self.dir / "tv" / "South Park" / "Season 17")
+        self.assertEqual(Path(res.jobs[0].dst).parent, self.dir / "tv" / "South Park")
 
     def test_rename_session_moves_queued_and_encoded_episodes(self):
         self.store.start("Southpark17", 17)
@@ -646,7 +655,7 @@ class SeriesPipelineTests(Base):
         self.assertEqual(self.store.active().show, "South Park")
         self.assertEqual(self.store.active().next_episode, 5)          # progress is kept
         self.assertFalse((self.store.dir / "Southpark17-S17.json").exists())
-        new_dir = self.dir / "tv" / "South Park" / "Season 17"
+        new_dir = self.dir / "tv" / "South Park"
         self.assertEqual(sorted(p.name for p in new_dir.glob("*.mkv")),
                          [f"South Park - S17E0{n}.mkv" for n in range(1, 5)])
         self.assertFalse((self.dir / "tv" / "Southpark17").exists())  # old empty folders removed
@@ -655,7 +664,7 @@ class SeriesPipelineTests(Base):
         self.assertEqual(self.queue.get(extra.id).label, "South Park S17E09")
         # a new season number renames S17E.. too
         pipeline.rename_session(self.cfg, self.queue, self.store, self.store.active(), "South Park", 18)
-        self.assertTrue((self.dir / "tv" / "South Park" / "Season 18" / "South Park - S18E01.mkv").is_file())
+        self.assertTrue((self.dir / "tv" / "South Park" / "South Park - S18E01.mkv").is_file())
         with self.assertRaises(ValueError):
             pipeline.rename_session(self.cfg, self.queue, self.store, self.store.active(), "  ", 18)
 
@@ -691,9 +700,9 @@ class SeriesPipelineTests(Base):
         msgs = pipeline.apply_review(self.cfg, self.queue, sess, entry, series.included_episodes(plans))
         self.store.save(sess)
         self.assertEqual(len(msgs), 4)
-        season = self.dir / "tv" / "Matador" / "Season 01"
+        season = self.dir / "tv" / "Matador"
         self.assertEqual(sorted(p.name for p in season.glob("*.mkv")), [f"Matador - S01E0{n}.mkv" for n in range(1, 5)])
-        self.assertFalse(list((season / ".pending-review").rglob("*.mkv")))
+        self.assertFalse((season / ".pending-review").exists())        # emptied and removed
         self.assertEqual(self.store.active().pending_review, [])
 
     def test_mode_movie_flag(self):

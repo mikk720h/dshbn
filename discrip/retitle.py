@@ -1,8 +1,8 @@
 """Rename episodes already in the TV folder to [series] naming, with IMDb's titles.
 
-`discrip retitle` shows what would change; `discrip retitle --apply` renames. The show and
-season come from the folders (<series_dir>/<Show>/Season NN/), the episode number from the file
-name in any style ("S01E03", "S1.E3", "S01E01-E02"). The title is IMDb's when IMDb has one
+`discrip retitle` shows what would change; `discrip retitle --apply` renames. The
+show comes from the folder (<series_dir>/<Show>/, or <Show>/Season NN/), the season and episode number
+from the file name in any style ("S01E03", "S1.E3", "S01E01-E02"). The title is IMDb's when IMDb has one
 ([series] episode_titles = "imdb" or "imdb-english"), otherwise the one already in the file name stays.
 
 Every rename is written to <state dir>/retitle-<time>.tsv (old and new path), so it can be
@@ -52,17 +52,20 @@ def plan(cfg, series_dir: Path | None = None, show_filter: str = "") -> list[Ren
         show = show_dir.name
         if show_filter and show_filter.lower() not in show.lower():
             continue
-        for season_dir in sorted(p for p in show_dir.iterdir() if p.is_dir()):
-            m = _SEASON_DIR.match(season_dir.name)
-            if not m:
-                continue
-            titles = {}
-            if use_imdb:
-                _, titles = imdb.episode_titles(cfg.cache_dir, show, int(m.group(1)),
-                                                style=imdb.style_for(cfg.series.episode_titles))
-                if not titles:
-                    log.info("IMDb has no episode titles for %s %s: their titles stay", show, season_dir.name)
-            for f in sorted(season_dir.iterdir()):          # not Extras/ (a folder, never a video file here)
+        folders = [show_dir] + [p for p in sorted(show_dir.iterdir()) if p.is_dir() and _SEASON_DIR.match(p.name)]
+        cache: dict[int, dict] = {}
+
+        def titles_for(season: int) -> dict:
+            if season not in cache:
+                cache[season] = {}
+                if use_imdb:
+                    _, cache[season] = imdb.episode_titles(cfg.cache_dir, show, season,
+                                                           style=imdb.style_for(cfg.series.episode_titles))
+                    if not cache[season]:
+                        log.info("IMDb has no episode titles for %s season %d: their titles stay", show, season)
+            return cache[season]
+        for folder in folders:                  # the show's own folder (every season in one) and any Season NN/
+            for f in sorted(folder.iterdir()):  # not Extras/ (a folder, never a video file here)
                 if not f.is_file() or f.suffix.lower() not in VIDEO:
                     continue
                 parsed = parse(f.stem)
@@ -70,6 +73,7 @@ def plan(cfg, series_dir: Path | None = None, show_filter: str = "") -> list[Ren
                     log.info("Not an episode name, left alone: %s", f.name)
                     continue
                 season, episode, last, old_title = parsed
+                titles = titles_for(season)
                 numbers = list(range(episode, (last or episode) + 1))
                 found = [titles.get(n, "") for n in numbers]
                 if titles and all(found):

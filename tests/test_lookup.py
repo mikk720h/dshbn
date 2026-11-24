@@ -200,5 +200,12 @@ class LookupTests(unittest.TestCase):
         self.assertEqual(lookup.imdb_kind(cfg, "The Thing"), ("", ""))
 
 
+
+class NameKeyTests(unittest.TestCase):
+    def test_dc_showcase_names(self):
+        self.assertIn(imdb.key("Batman Death in the Family"), imdb.keys("DC Showcase - Batman: Death in the Family"))
+        self.assertIn(imdb.key("Adam Strange"), imdb.keys("DC Showcase: Adam Strange"))
+
+
 if __name__ == "__main__":
     unittest.main()

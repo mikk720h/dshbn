@@ -161,6 +161,9 @@ class SeriesConfig:
     # ("Shito, Shuurai (Angel Attack)"). IMDb's go
     # even over TheDiscDB's; TMDB when IMDb doesn't know the show
     episode_titles: str = "thediscdb"
+    # False: every episode of a show in one folder named after the show (TV/Show/Show - S01E03.mkv);
+    # True: a "Season 01" folder per season (TV/Show/Season 01/...)
+    season_folders: bool = False
 
 
 EPISODE_TITLE_SOURCES = ("thediscdb", "imdb", "imdb-english", "imdb-both")
@@ -204,6 +207,11 @@ class BehaviorConfig:
     theme: str = "auto"                  # auto (follow Windows) | light | dark
     keep_awake: bool = True              # the PC doesn't go to sleep while ripping or encoding
     check_updates: bool = True           # look for new MakeMKV / HandBrake / MKVToolNix once a week
+    # The film's TMDB id in its folder name, so Jellyfin/Plex can't mix it up with a namesake:
+    # "jellyfin" -> "Alien (1979) [tmdbid-348]", "plex" -> "Alien (1979) {tmdb-348}", "none"
+    folder_ids: str = "jellyfin"
+    find_short_films: bool = True        # a bonus short film on a movie disc (Paperman on Wreck-It Ralph):
+                                         # ripped as a film of its own, nothing asked (needs [tmdb] api_key)
 
 
 @dataclass
@@ -512,6 +520,8 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         theme=s.choice("theme", "auto", ("auto", "light", "dark")),
         keep_awake=s.bool("keep_awake", True),
         check_updates=s.bool("check_updates", True),
+        find_short_films=s.bool("find_short_films", True),
+        folder_ids=s.choice("folder_ids", "jellyfin", ("jellyfin", "plex", "none")),
     )
     if "{title}" not in bh.naming:
         errors.append("[behavior] naming must contain {title}")
@@ -530,6 +540,7 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         rip_extras=s.bool("rip_extras", False),
         remember_tracks=s.bool("remember_tracks", True),
         episode_titles=s.choice("episode_titles", "thediscdb", EPISODE_TITLE_SOURCES),
+        season_folders=s.bool("season_folders", False),
     )
     if se.max_episode_seconds <= se.min_episode_seconds:
         errors.append("[series] max_episode_seconds must be larger than min_episode_seconds")

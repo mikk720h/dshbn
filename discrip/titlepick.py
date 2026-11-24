@@ -232,6 +232,7 @@ class Film:
     name: str = ""
     year: int | None = None
     flag: str = ""                    # e.g. "nobody named it"
+    tmdb_id: int | None = None
 
 
 @dataclass

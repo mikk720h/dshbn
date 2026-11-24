@@ -75,8 +75,8 @@ def destination(cfg, entry: FileEntry, ext: str) -> Path:
         m = NAMED_EPISODE_RE.match(entry.name.strip())
         if not m:
             raise ValueError(f'"{entry.name}": an episode needs a name like "Show - S01E02 - Title"')
-        season_dir = Path(cfg.paths.series_dir) / safe_name(m.group("show")) / f"Season {int(m.group('s')):02d}"
-        return season_dir / f"{safe_name(entry.name.strip())}.{ext}"
+        from discrip.series import season_dir
+        return season_dir(cfg, m.group("show"), int(m.group("s"))) / f"{safe_name(entry.name.strip())}.{ext}"
     display = movie_name(cfg.behavior.naming, override=entry.name.strip())[0]
     return movie_path(cfg.paths.output_dir, display, ext)
 

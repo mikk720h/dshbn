@@ -89,6 +89,10 @@ remember_tracks = true
 # "Shito, Shuurai"), "imdb-english" (IMDb's main titles, e.g. "Angel Attack") or "imdb-both"
 # ("Shito, Shuurai (Angel Attack)"). TMDB when IMDb doesn't know the show. IMDb needs [imdb] enabled.
 episode_titles = "thediscdb"
+# false (default): every episode of a show in one folder named after the show
+#   TV/Matador/Matador - S01E03 - Title.mkv   (specials S00Exx sit there too, extras in Extras/)
+# true: a folder per season, TV/Matador/Season 01/...
+season_folders = false
 
 [thediscdb]
 enabled = true
@@ -116,6 +120,14 @@ done_sound = ""                    # your own .wav for "disc done" (blank = Wind
 theme = "auto"                     # window look: "auto" (like Windows), "light" or "dark"
 keep_awake = true                  # the PC doesn't go to sleep while ripping or encoding
 check_updates = true               # look for new MakeMKV / HandBrake / MKVToolNix once a week
+# The film's TMDB id in its folder name, so Jellyfin/Plex never mix it up with a namesake:
+# "jellyfin" -> Movies/Alien (1979) [tmdbid-348]/Alien (1979).mkv, "plex" -> {tmdb-348}, "none"
+folder_ids = "jellyfin"
+# A bonus short film on a movie disc that has nothing to do with the film (Paperman on Wreck-It Ralph,
+# a Pixar short on each Pixar film) is ripped as a film of its own: Movies/Paperman (2012)/...
+# Found through TheDiscDB's names, or TMDB's shorts from the same studios whose length fits (the one
+# released closest to the film when several fit). Picked by itself, nothing asked. Needs [tmdb].
+find_short_films = true
 
 [email]
 # An e-mail when every encode in the queue is done, sent from your address to itself. For Gmail make

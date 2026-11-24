@@ -26,7 +26,8 @@ class SpecialsAndDoublesTests(unittest.TestCase):
         plans, _ = series.plan_episodes(info, SC, 1, 1, db)
         self.assertEqual([p.code for p in plans], ["S00E01", "S01E01"])
         cfg = make_config(Path("/tmp"))
-        self.assertIn("Season 00", str(series.episode_path(cfg, "Show", plans[0], "mkv")))
+        self.assertEqual(series.episode_path(cfg, "Show", plans[0], "mkv").parent.name, "Show")   # with the episodes
+        self.assertIn("S00E01", series.episode_path(cfg, "Show", plans[0], "mkv").name)
 
     def test_double_episode_from_thediscdb(self):
         info = make_disc([make_title(0, 2800, source="00001.mpls")])
