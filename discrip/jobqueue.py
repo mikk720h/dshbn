@@ -275,6 +275,8 @@ def run_job(job: Job, cfg: Config, tools: Toolset, on_progress: EncodeProgressFn
     if job.audio_tracks is not None or job.subtitle_tracks is not None:
         preset = handbrake.load_preset(Path(job.preset_file), job.preset_name)
         extra = handbrake.track_args(extra, job.audio_tracks, job.subtitle_tracks, preset)
+    if _black_and_white(job, cfg, src):
+        extra = [*extra, "--grayscale"]
     target = unique_path(dst)
     if target != dst:
         log.warning("%s already exists; writing %s instead", dst.name, target.name)
@@ -300,6 +302,21 @@ def run_job(job: Job, cfg: Config, tools: Toolset, on_progress: EncodeProgressFn
     if job.delete_raw:
         _delete_raw(src)
     return out
+
+
+_bw_by_disc: dict[str, bool | None] = {}     # one check per disc: every episode of a show looks alike
+
+
+def _black_and_white(job: Job, cfg: Config, src: Path) -> bool:
+    """[handbrake] grayscale_for_bw: is this film black and white (a few frames, looked at with VLC)?
+    Checked once per disc; extras are never checked (a colour film's extras can be black and white)."""
+    if not cfg.handbrake.grayscale_for_bw or job.kind not in ("movie", "episode"):
+        return False
+    key = f"{job.disc_key}:{job.kind}" if job.disc_key and job.kind == "episode" else str(src)
+    if key not in _bw_by_disc:
+        from discrip import bwcheck
+        _bw_by_disc[key] = bwcheck.is_black_and_white(src, job.expected_duration)
+    return bool(_bw_by_disc[key])
 
 
 def _check_subtitles_not_empty(job: Job, tools: Toolset, out: Path) -> None:

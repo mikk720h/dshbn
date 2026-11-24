@@ -97,6 +97,14 @@ use the same choice unless you set `series_preset_name` (blank or `"auto"` = by 
 `preset_file` blank to use the presets you made in the HandBrake window. With `output_ext = "auto"` each
 file gets its preset's own container (an MP4 preset makes `.mp4`).
 
+### Black-and-white films
+Before a film or episode is encoded, DiscRip looks at five small frames of it with VLC (20%, 35%, 50%, 65% and
+80% into it). When none of them has any colour, the film is black and white and HandBrake encodes it in
+grayscale (`--grayscale`): no bits are spent on colour that isn't there, and no faint colour noise creeps in. One
+coloured frame (*The Wizard of Oz*, *Schindler's List*) and it's encoded in colour as usual. For a series it's
+checked once per disc; extras are never checked. It takes about 10 seconds; without VLC it's skipped.
+`[handbrake] grayscale_for_bw = false` (Settings → HandBrake) turns it off.
+
 ### Several tracks in the same language
 Many discs have two English audio tracks (the movie and a commentary) or two subtitle tracks in one language.
 `duplicate_audio` and `duplicate_subtitles` in `[languages]` (also in **Settings → Languages**) decide what

@@ -2,6 +2,13 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.4.1 — 2026-11-24
+
+### New
+- **Black-and-white films are encoded in grayscale** (HandBrake `--grayscale`): five small frames are looked at
+  with VLC before the encode, and only a film without colour in any of them counts (one coloured scene and
+  it's a colour film). Once per disc for a series; extras are never checked. `[handbrake] grayscale_for_bw`.
+
 ## v0.4.0 — 2026-11-24
 
 ### New

@@ -56,6 +56,7 @@ it rips, ejects and encodes in the background while you put in the next one.
   drops empty ones, and lets you look at every subtitle track side by side (and play them in VLC) before
   you choose.
 - **Forced subtitles** (signs and foreign lines only) are kept or dropped as you like.
+- **Black-and-white films are encoded in grayscale**, found by looking at a few frames with VLC.
 - **Correct audio track names** in the finished file ("English AAC 2.0", not the disc's "Surround 5.1").
 
 ### Works unattended, safely

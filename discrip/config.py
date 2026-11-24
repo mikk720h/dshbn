@@ -129,6 +129,7 @@ class HandBrakeConfig:
     preset_name: str = ""
     output_ext: str = "mkv"
     force_language_override: bool = False
+    grayscale_for_bw: bool = True            # a black-and-white film is encoded in grayscale (checked with VLC)
     series_preset_file: Path | None = None   # None = by disc type, like movies (DVD / Blu-ray preset)
     series_preset_name: str = ""
     dvd_preset_file: Path | None = None      # None = DVD movies use the movie preset too
@@ -483,6 +484,7 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         preset_name=s.str("preset_name"),
         output_ext=s.str("output_ext", "mkv").lstrip(".").lower(),
         force_language_override=s.bool("force_language_override", False),
+        grayscale_for_bw=s.bool("grayscale_for_bw", True),
         series_preset_name="" if s.str("series_preset_name").strip().lower() == "auto" else s.str("series_preset_name"),
         dvd_preset_name=s.str("dvd_preset_name"),
     )

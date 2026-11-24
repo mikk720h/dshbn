@@ -70,7 +70,8 @@ def make_config(base: Path, **sections) -> Config:
     raw = {
         "paths": {"rip_dir": str(base / "rips"), "output_dir": str(base / "movies"), "series_dir": str(base / "tv")},
         "makemkv": {"settings_file": str(base / "makemkv" / "settings.conf")},
-        "handbrake": {"preset_file": str(base / "preset.json"), "preset_name": "My Preset"},
+        "handbrake": {"preset_file": str(base / "preset.json"), "preset_name": "My Preset",
+                      "grayscale_for_bw": False},                       # never starts VLC in tests
         "thediscdb": {"enabled": False},
         "imdb": {"enabled": False},          # never downloads in tests
         "behavior": {"eject_when_done": False},

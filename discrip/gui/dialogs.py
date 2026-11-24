@@ -788,6 +788,7 @@ class SettingsDialog(QDialog):
                                                  blank_label="Auto (by disc type)")),
             ("Output format", combo("handbrake", "output_ext", "mkv", ["auto", "mkv", "mp4", "m4v", "webm"])),
             ("Always pass language options", check("handbrake", "force_language_override", False)),
+            ("Black-and-white films in grayscale (checked with VLC)", check("handbrake", "grayscale_for_bw", True)),
         ), "HandBrake")
         self.fields[("handbrake", "preset_file")].setPlaceholderText("blank = the presets you made in HandBrake")
         for key in ("series_preset_file", "dvd_preset_file"):
