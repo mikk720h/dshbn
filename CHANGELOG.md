@@ -2,6 +2,15 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.4.0 — 2026-11-24
+
+### New
+- **"Are you sure you don't want Japanese too?"**: a film or show made in a language you don't keep, with that
+  audio on the disc, asks right after the scan whether to keep its audio, its subtitles or both for this
+  disc. The language is TMDB's, double-checked against the country it's from (a dub listed first on the disc
+  never triggers it); IMDb finds the film when TMDB's name search doesn't. When TMDB can't tell, the disc's
+  other audio languages are offered, nothing ticked.
+
 ## v0.3.0 — 2026-11-24
 
 ### New

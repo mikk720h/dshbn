@@ -38,10 +38,18 @@ SERIES_DISC = {"name": "Matador", "volume": "MATADOR_D1", "titles": [
 
 
 class ScriptedUI(pipeline.UI):
-    def __init__(self, titles=None, confirm=None, text=None, review=True, edit=None, keep_session=True):
+    def __init__(self, titles=None, confirm=None, text=None, review=True, edit=None, keep_session=True,
+                 languages=None):
         self._titles, self._confirm, self._text, self._review, self._edit = titles, confirm, text or {}, review, edit
         self._keep_session = keep_session
+        self._languages = languages
         self.asked = []
+        self.language_asks = []
+
+    def ask_languages(self, question, offered, suggested):
+        self.asked.append(("languages", question))
+        self.language_asks.append((question, list(offered), list(suggested)))
+        return suggested if self._languages == "suggested" else self._languages
 
     def ask_titles(self, candidates, why):
         self.asked.append(("titles", why))
@@ -425,6 +433,104 @@ class MoviePipelineTests(Base):
         with self.assertRaises(VerifyError):                               # "no": a rip without sound
             pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(year=1999),
                               ScriptedUI(confirm=False))
+
+    def _other_language_disc(self, tmdb_answer):
+        from dataclasses import replace
+        from tests.stubs.fake_makemkvcon import DISC
+        akira = {**DISC, "titles": [{**DISC["titles"][0], "streams": [
+            ["Video", "", "", "V_MPEG4/ISO/AVC", "MPEG-4 AVC", 0, ""],
+            ["Audio", "fre", "French", "A_AC3", "DD", 0, "5.1"],          # a dub listed first
+            ["Audio", "eng", "English", "A_AC3", "DD", 0, "5.1"],
+            ["Audio", "jpn", "Japanese", "A_AC3", "DD", 0, "5.1"],
+            ["Subtitles", "eng", "English", "S_HDMV/PGS", "PGS", 0, ""],
+            ["Subtitles", "jpn", "Japanese", "S_HDMV/PGS", "PGS", 0, ""]]}]}
+        self.use_disc(akira)
+        self.cfg = replace(self.cfg, tmdb=replace(self.cfg.tmdb, api_key="k" * 32))
+        return [mock.patch.object(pipeline, "_tmdb_film_language", return_value=tmdb_answer),
+                mock.patch.object(pipeline.series, "name_kind", return_value=("movie", "test")),
+                mock.patch.object(pipeline.series, "tmdb_info", return_value=("", "", None)),
+                mock.patch("urllib.request.urlopen", side_effect=OSError("no network in tests"))]
+
+    def _rip(self, ui):
+        res = pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(year=1988), ui)
+        side = json.loads(Path(str(res.ripped[0]) + ".tracks.json").read_text())
+        return res, {k: [t["lang"] for t in side["tracks"] if t["type"] == k] for k in ("audio", "subtitles")}
+
+    def test_film_made_in_another_language_asks_to_keep_it_too(self):
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            for p in self._other_language_disc(("jpn", "TMDB: Akira, made in JP")):
+                stack.enter_context(p)
+            ui = ScriptedUI(languages="suggested")                         # keep what's ticked: Japanese
+            res, kept = self._rip(ui)
+            self.assertEqual(len(ui.language_asks), 1)                     # asked once, not again after
+            question, offered, suggested = ui.language_asks[0]
+            self.assertIn("originally in Japanese", question)
+            self.assertIn("Are you sure you don't want Japanese too?", question)
+            self.assertEqual((offered, suggested), ([("fre", True, False), ("jpn", True, True)], ["jpn"]))
+            self.assertIn("jpn", kept["audio"])
+            self.assertEqual(res.jobs[0].extra_languages, ["jpn"])
+            # subtitles only
+            res, kept = self._rip(ScriptedUI(languages=["jpn/s"]))
+            self.assertNotIn("jpn", kept["audio"])
+            self.assertEqual(res.jobs[0].extra_languages, ["jpn/s"])
+            # nothing ticked: ripped with yours only
+            res, kept = self._rip(ScriptedUI(languages=[]))
+            self.assertNotIn("jpn", kept["audio"])
+
+    def test_when_tmdb_cant_tell_the_discs_other_languages_are_offered(self):
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            for p in self._other_language_disc(("", "")):                 # TMDB doesn't know it
+                stack.enter_context(p)
+            ui = ScriptedUI(languages=["fre/a"])
+            res, kept = self._rip(ui)
+            question, offered, suggested = ui.language_asks[0]
+            self.assertIn("couldn't tell which language", question)
+            self.assertIn("French, Japanese audio", question)
+            self.assertEqual(suggested, [])                                # nothing ticked by itself
+            self.assertIn("fre", kept["audio"])
+        with ExitStack() as stack:                                         # TMDB is sure it's English: no box
+            for p in self._other_language_disc(("eng", "TMDB: Alien, made in US")):
+                stack.enter_context(p)
+            ui = ScriptedUI(languages="suggested")
+            self._rip(ui)
+            self.assertFalse(ui.language_asks)
+
+    def test_language_box_trusts_the_country_not_the_first_track(self):
+        from types import SimpleNamespace
+        from discrip.thediscdb import _urllib_fetch  # noqa: F401 - patched below
+
+        def tmdb(movie):
+            def fetch(url, data, headers, timeout):
+                return json.dumps({"results": [{"id": 1}]} if "/search/" in url else movie).encode()
+            return fetch
+        alien = {"title": "Alien", "original_language": "fr", "production_countries": [{"iso_3166_1": "US"}]}
+        akira = {"title": "Akira", "original_language": "ja", "production_countries": [{"iso_3166_1": "JP"}]}
+        with mock.patch("discrip.thediscdb._urllib_fetch", tmdb(alien)):
+            self.assertEqual(pipeline._tmdb_film_language("k" * 32, ("movie",), "Alien", None), ("", ""))
+        with mock.patch("discrip.thediscdb._urllib_fetch", tmdb(akira)):
+            self.assertEqual(pipeline._tmdb_film_language("k" * 32, ("movie",), "Akira", None)[0], "jpn")
+        # TMDB's name search finds nothing: IMDb finds the film, TMDB is asked by its IMDb id
+        from discrip import imdb
+        calls = []
+
+        def by_imdb(url, data, headers, timeout):
+            calls.append(url)
+            if "/search/" in url:
+                return b'{"results": []}'
+            if "/find/tt0047478" in url:
+                return b'{"movie_results": [{"id": 346}]}'
+            return json.dumps({"title": "Seven Samurai", "original_language": "ja",
+                               "production_countries": [{"iso_3166_1": "JP"}]}).encode()
+        samurai = imdb.ImdbTitle("tt0047478", "movie", "Seven Samurai", 1954, 207, 380000)
+        with mock.patch("discrip.thediscdb._urllib_fetch", by_imdb),                 mock.patch.object(imdb, "search", return_value=[samurai]):
+            got = pipeline._tmdb_film_language("k" * 32, ("movie",), "Shichinin no samurai", None, self.dir)
+        self.assertEqual(got, ("jpn", "TMDB: Seven Samurai, made in JP"))
+        self.assertTrue(any("/find/tt0047478" in c for c in calls))
+        # no TMDB: nothing is asked, whatever the first audio track is
+        sc = SimpleNamespace(info=SimpleNamespace(titles=[]), db=None, label="X")
+        self.assertEqual(pipeline.original_language(self.cfg, sc), ("", ""))
 
     def test_name_override_and_no_encode(self):
         res = pipeline.rip_disc(self.cfg, self.tools, None, pipeline.RipOptions(name="Matrix (1999)", encode=False),

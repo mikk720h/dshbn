@@ -46,7 +46,8 @@ it rips, ejects and encodes in the background while you put in the next one.
   (preview first, undo afterwards).
 
 ### Audio and subtitles
-- **Keeps only the languages you want** (one extra language for a single disc is a click away).
+- **Keeps only the languages you want** (one extra language for a single disc is a click away), and asks
+  when a film was made in a language you don't keep (*Akira*: "sure you don't want Japanese too?").
 - **Subtitles are never burned into the picture**; every one stays a track you can switch on and off.
 - **Two tracks in the same language?** Keep all, the first, the best, the one with the most lines, or the
   one written for the dub, or pick them yourself.

@@ -75,6 +75,34 @@ def ask_tracks(title, groups) -> dict[int, list[int]] | None:
     return out
 
 
+def ask_languages(question: str, offered, suggested: list[str]) -> list[str] | None:
+    """Which of the disc's other languages to keep: "jpn" (audio and subtitles), "jpn/a" (audio),
+    "jpn/s" (subtitles). Enter = the suggestion; "none" = nothing. None when nobody can answer."""
+    from discrip.tracks import lang_name
+    if not sys.stdin or not sys.stdin.isatty():
+        return None
+    print("\n" + question.replace("\\n", "\n"))
+    for code, audio, subs in offered:
+        has = " and ".join(k for k, ok in (("audio", audio), ("subtitles", subs)) if ok)
+        print(f"  {code}  {lang_name(code)} ({has})")
+    hint = ", ".join(suggested) or "none"
+    codes = {c for c, _, _ in offered}
+    while True:
+        try:
+            answer = input(f"Keep (e.g. jpn = audio + subtitles, jpn/a = audio, jpn/s = subtitles; "
+                           f"Enter = {hint}): ").strip().lower()
+        except EOFError:
+            return None
+        if not answer:
+            return list(suggested)
+        if answer in ("none", "no", "n"):
+            return []
+        picked = [x.strip() for x in answer.replace(";", ",").split(",") if x.strip()]
+        if all(p.partition("/")[0] in codes and p.partition("/")[2] in ("", "a", "s") for p in picked):
+            return picked
+        print(f"  Choose from: {', '.join(sorted(codes))} (with /a or /s for audio or subtitles only)")
+
+
 def ask_subtitle_language(lang: str, path, candidates) -> int | None:
     """Which track holds the `lang` subtitles (its track id), NONE_OF_THEM, or None (nobody / Enter)."""
     from discrip.playlist import NONE_OF_THEM

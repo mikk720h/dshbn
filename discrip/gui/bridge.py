@@ -68,6 +68,9 @@ class GuiUI(UI):
     def ask_text(self, question, default=""):
         return self._ask("text", question, default)
 
+    def ask_languages(self, question, offered, suggested):
+        return self._ask("languages", question, offered, suggested)
+
     def review_episodes(self, plans, show, naming, first_episode, session):
         return self._ask("review", plans, show, naming, first_episode, session)
 

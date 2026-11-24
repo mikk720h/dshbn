@@ -839,6 +839,11 @@ class MainWindow(QMainWindow):
                 r = QMessageBox.question(self, "DiscRip", question, QMessageBox.Yes | QMessageBox.No,
                                          QMessageBox.Yes if default else QMessageBox.No)
                 req.result = r == QMessageBox.Yes
+            elif req.kind == "languages":
+                question, offered, suggested = req.args
+                d = ExtraLanguageDialog(self.cfg.languages.audio, suggested, self, intro=question,
+                                        offered=offered)
+                req.result = (d.values() or []) if d.exec() == QDialog.Accepted else []
             elif req.kind == "text":
                 question, default = req.args
                 text, ok = QInputDialog.getText(self, "DiscRip", question, text=default)

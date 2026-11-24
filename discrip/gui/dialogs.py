@@ -427,12 +427,15 @@ class ExtraLanguageDialog(QDialog):
 
     COLUMNS = 2           # languages side by side, each: name, Audio, Subtitles
 
-    def __init__(self, always: list[str], chosen: list[str], parent=None):
+    def __init__(self, always: list[str], chosen: list[str], parent=None, intro: str = "", offered=None):
+        """offered: [(code, has audio, has subtitles)] from the disc: only those languages are shown,
+        and a box the disc has nothing for is greyed out (the "sure you don't want…?" question)."""
         from discrip.config import split_extra
         super().__init__(parent)
-        self.setWindowTitle("Extra language for the next rip")
+        self.setWindowTitle("Keep another language?" if offered is not None else "Extra language for the next rip")
         lay = QVBoxLayout(self)
-        intro = QLabel(f"Always kept: <b>{', '.join(always) or 'none'}</b>.<br>"
+        intro = QLabel(intro.replace("\n", "<br>") if intro else
+                       f"Always kept: <b>{', '.join(always) or 'none'}</b>.<br>"
                        "Tick what this disc should <b>also</b> keep: the language's audio, its "
                        "subtitles, or both. This is for the next rip only; afterwards it goes back "
                        "to normal.")
@@ -445,13 +448,20 @@ class ExtraLanguageDialog(QDialog):
             grid.addWidget(QLabel("<b>Subtitles</b>"), 0, col * 4 + 2)
         self.audio_boxes: dict[str, QCheckBox] = {}
         self.sub_boxes: dict[str, QCheckBox] = {}
-        shown = [(c, n) for c, n in COMMON_LANGUAGES if c not in always]
+        from discrip.tracks import lang_name
+        has = {c: (a, s) for c, a, s in offered} if offered is not None else {}
+        shown = [(c, lang_name(c)) for c in has] if offered is not None else \
+            [(c, n) for c, n in COMMON_LANGUAGES if c not in always]
         for i, (code, name) in enumerate(shown):
             row, col = 1 + i // self.COLUMNS, (i % self.COLUMNS) * 4
             a, s = QCheckBox(), QCheckBox()
             a.setToolTip(f"Keep {name} audio"), s.setToolTip(f"Keep {name} subtitles")
             a.setChecked(code in audio)
             s.setChecked(code in subs)
+            if code in has:                                # only what the disc has can be kept
+                a.setEnabled(has[code][0]), s.setEnabled(has[code][1])
+                if not has[code][1]:
+                    s.setToolTip(f"The disc has no {name} subtitles")
             self.audio_boxes[code], self.sub_boxes[code] = a, s
             grid.addWidget(QLabel(f"{name} ({code})"), row, col)
             grid.addWidget(a, row, col + 1, Qt.AlignHCenter)
@@ -464,7 +474,8 @@ class ExtraLanguageDialog(QDialog):
         self.other.setPlaceholderText("other 3-letter codes, e.g. hun, cze (audio and subtitles)")
         form = QFormLayout()
         form.addRow("Other", self.other)
-        lay.addLayout(form)
+        if offered is None:                                # the disc's own languages: nothing else to type
+            lay.addLayout(form)
         self.error = QLabel()
         self.error.setStyleSheet("color: #c62828")
         lay.addWidget(self.error)

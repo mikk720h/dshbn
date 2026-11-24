@@ -142,6 +142,15 @@ guessing.
 * **A one-time extra language.** **Extra language…** in the desktop app keeps one more language, audio and
   subtitles, on the next disc only. A disc with no audio in your languages offers to keep the language it
   does have.
+* **Made in another language?** When the film or show was made in a language you don't keep (*Akira*:
+  Japanese) and the disc has that audio, you're asked right after the scan: "Are you sure you don't want
+  Japanese too?", with its audio and subtitles ticked. Untick either (or both) before OK; it's for this disc
+  only. The language comes from TMDB and is double-checked against the country the film is from (or the
+  languages spoken in it), never from the disc's first audio track, which is often a dub. When TMDB can't find
+  the name, IMDb finds the film and TMDB is asked by its IMDb id. When TMDB can't tell the language (or its
+  answer doesn't fit the country), the disc's other audio languages are offered instead, nothing ticked.
+  Without a TMDB key nothing is asked, and in `watch` mode nobody is asked: the disc is ripped with your
+  languages.
 
 ### Audio track names
 HandBrake keeps the disc's track names ("Surround 5.1") even when your preset turns the track into stereo AAC.

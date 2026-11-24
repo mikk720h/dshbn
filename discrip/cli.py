@@ -143,6 +143,9 @@ class TerminalUI(UI):
         self.finish()
         return cliui.ask_tracks(title, groups)
 
+    def ask_languages(self, question, offered, suggested):
+        return cliui.ask_languages(question, offered, suggested)
+
     def ask_subtitle_language(self, lang, path, candidates):
         from discrip import cliui
         self.finish()

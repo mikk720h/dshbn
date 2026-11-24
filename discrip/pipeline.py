@@ -46,6 +46,12 @@ class UI:
     def ask_text(self, question: str, default: str = "") -> str | None:
         return None
 
+    def ask_languages(self, question: str, offered: list, suggested: list[str]) -> list[str] | None:
+        """Which of `offered` [(code, has audio, has subtitles)] to keep on this disc too: entries like
+        "jpn" (audio and subtitles), "jpn/a" (audio), "jpn/s" (subtitles); [] = none, None = nobody to
+        ask. `suggested` is ticked to begin with."""
+        return None
+
     def review_episodes(self, plans, show: str, naming: str, first_episode: int, session) -> bool | None:
         return None
 
@@ -136,6 +142,165 @@ def missing_audio_languages(cfg: Config, sc) -> list[str]:
     if kept or not audio:
         return []
     return sorted({s.lang for s in audio if s.lang and not s.untagged})
+
+
+# the languages a country's films are mostly made in (ISO 3166 -> ISO 639-2)
+COUNTRY_LANGUAGES = {
+    "US": {"eng"}, "GB": {"eng"}, "CA": {"eng", "fre"}, "AU": {"eng"}, "NZ": {"eng"}, "IE": {"eng"},
+    "JP": {"jpn"}, "CN": {"chi"}, "HK": {"chi"}, "TW": {"chi"}, "KR": {"kor"}, "FR": {"fre"}, "BE": {"fre", "dut"},
+    "DE": {"ger"}, "AT": {"ger"}, "CH": {"ger", "fre", "ita"}, "IT": {"ita"}, "ES": {"spa"}, "MX": {"spa"},
+    "AR": {"spa"}, "BR": {"por"}, "PT": {"por"}, "SE": {"swe"}, "NO": {"nor"}, "FI": {"fin"}, "DK": {"dan"},
+    "IS": {"ice"}, "NL": {"dut"}, "PL": {"pol"}, "RU": {"rus"}, "IN": {"hin"}, "TH": {"tha"}, "TR": {"tur"},
+    "HU": {"hun"}, "CZ": {"cze"}, "GR": {"gre"}, "IL": {"heb"},
+}
+
+
+def _imdb_to_tmdb(api_key: str, cache_dir, name: str, kind: str, year: int | None, fetch) -> int | None:
+    """TMDB's id of the film/show IMDb finds for a name (when TMDB's own name search finds nothing):
+    IMDb's best match (exact name, the year if known, most votes), looked up on TMDB by its IMDb id."""
+    import json
+    import urllib.parse
+    from discrip import imdb
+    from discrip.series import TMDB_API, _tmdb_auth
+    if cache_dir is None:
+        return None
+    found = [t for t in imdb.search(cache_dir, name, kind) if not year or not t.year or abs(t.year - year) <= 1]
+    if not found:
+        return None
+    best = max(found, key=lambda t: t.votes)
+    headers, kp = _tmdb_auth(api_key)
+    q = urllib.parse.urlencode({**kp, "external_source": "imdb_id"})
+    data = json.loads(fetch(f"{TMDB_API}/find/{best.imdb_id}?{q}", None, headers, 10))
+    hits = data.get("tv_results" if kind == "tv" else "movie_results") or []
+    if hits:
+        log.info("TMDB doesn't know %r by name; IMDb does (%s, %s): its TMDB entry is used", name, best.title,
+                 best.year or "year unknown")
+    return int(hits[0]["id"]) if hits else None
+
+
+def _tmdb_film_language(api_key: str, kinds, name: str, year: int | None, cache_dir=None) -> tuple[str, str]:
+    """(original language, why it's believable) from TMDB, double-checked: the language has to
+    fit the country the film or show is from (Akira: Japanese, Japan), or be one of the languages
+    spoken in it. ('', '') when TMDB doesn't know it or the two don't agree. When TMDB's name search
+    finds nothing, IMDb finds the film and TMDB is asked by its IMDb id (cache_dir: IMDb's data files)."""
+    import json
+    import urllib.parse
+    from discrip.series import LANG_1_TO_2, TMDB_API, _tmdb_auth
+    from discrip.thediscdb import _urllib_fetch
+    headers, kp = _tmdb_auth(api_key)
+    for kind in kinds:
+        year_key = "first_air_date_year" if kind == "tv" else "year"
+        try:
+            q = urllib.parse.urlencode({**kp, "query": name, **({year_key: year} if year else {})})
+            hits = json.loads(_urllib_fetch(f"{TMDB_API}/search/{kind}?{q}", None, headers, 10)).get("results") or []
+            found_id = hits[0]["id"] if hits else _imdb_to_tmdb(api_key, cache_dir, name, kind, year, _urllib_fetch)
+            if not found_id:
+                continue
+            p = urllib.parse.urlencode(kp)
+            info = json.loads(_urllib_fetch(f"{TMDB_API}/{kind}/{found_id}" + (f"?{p}" if p else ""),
+                                            None, headers, 10))
+        except Exception as exc:  # noqa: BLE001 - optional, never fatal
+            log.info("TMDB lookup of %r's language failed: %s", name, exc)
+            return "", ""
+        code = (info.get("original_language") or "").lower()
+        lang = LANG_1_TO_2.get(code, code)
+        countries = [c.get("iso_3166_1", "") for c in info.get("production_countries") or []] + \
+            list(info.get("origin_country") or [])
+        spoken = {LANG_1_TO_2.get(x.get("iso_639_1", ""), x.get("iso_639_1", "")) for x in info.get("spoken_languages") or []}
+        title = info.get("title") or info.get("name") or name
+        if not lang:
+            return "", ""
+        from_country = [c for c in dict.fromkeys(countries) if lang in COUNTRY_LANGUAGES.get(c, set())]
+        if from_country:
+            return lang, f"TMDB: {title}, made in {', '.join(from_country)}"
+        if lang in spoken and not any(c in COUNTRY_LANGUAGES for c in countries):
+            return lang, f"TMDB: {title}, spoken in it"
+        log.info("TMDB says %s is originally in %s, but it's from %s: not trusted, nothing asked", title, lang,
+                 ", ".join(countries) or "an unknown country")
+        return "", ""
+    return "", ""
+
+
+def other_languages(cfg: Config, sc) -> list[tuple[str, bool, bool]]:
+    """[(code, has audio, has subtitles)] for the languages the disc's main title has audio in that
+    you don't keep (the ones worth offering). Subtitle-only languages aren't offered: a Blu-ray has
+    a dozen of them."""
+    from discrip.verify import norm_lang
+    if not sc.info.titles:
+        return []
+    main = max(sc.info.titles, key=lambda t: t.duration)
+    tagged = [(s.type, norm_lang(s.lang)) for s in main.streams if s.lang and not s.untagged]
+    wanted = {norm_lang(c) for c in cfg.languages.audio}
+    audio = list(dict.fromkeys(code for kind, code in tagged if kind == "audio" and code not in wanted))
+    subs = {code for kind, code in tagged if kind == "subtitle"}
+    return [(code, True, code in subs) for code in audio]
+
+
+def original_language(cfg: Config, sc) -> tuple[str, str]:
+    """(language, why) when the disc's film or show was made in a language that isn't one of your
+    audio languages, and the disc has audio in it: Akira -> ('jpn', 'TMDB: Akira, made in JP').
+    ('', 'yours') / ('', 'not on the disc') when TMDB is sure and there's nothing to ask, ('', 'no TMDB
+    key') without TMDB; ('', '') when TMDB can't tell (then the disc's other languages are offered).
+    From TMDB (found through IMDb when TMDB doesn't know the name), double-checked against the
+    country it's from; never the disc's first audio track (discs often list a dub first), and never
+    IMDb alone (its data files don't say where a film is from). ('', '') when it's one of yours, isn't on the disc, or
+    isn't sure."""
+    from discrip.verify import norm_lang
+    if not sc.info.titles:
+        return "", ""
+    if not cfg.tmdb.api_key:
+        return "", "no TMDB key"                # nothing to tell the language by: no box at all
+    main = max(sc.info.titles, key=lambda t: t.duration)
+    on_disc = {norm_lang(s.lang) for s in main.streams if s.type == "audio" and s.lang and not s.untagged}
+    wanted = {norm_lang(c) for c in cfg.languages.audio}
+    name = sc.db.media_title if sc.db and sc.db.media_title else clean_label(sc.label)
+    if not name or not on_disc - wanted:            # nothing on the disc that you don't keep already
+        return "", ""
+    kinds = ("tv", "movie") if sc.db and (sc.db.media_type or "").lower() == "series" else ("movie", "tv")
+    lang, why = _tmdb_film_language(cfg.tmdb.api_key, kinds, name, sc.db.year if sc.db else None,
+                                    cfg.cache_dir if cfg.imdb.enabled else None)
+    if not lang:
+        return "", ""
+    if lang in wanted:
+        return "", "yours"
+    if lang not in on_disc:
+        return "", "not on the disc"
+    return lang, why
+
+
+def _ask_other_language(cfg: Config, ui, sc) -> list[str]:
+    """When you click Rip: a film made in a language you don't keep (Akira: Japanese) asks "Are you
+    sure you don't want Japanese too?", with its audio and subtitles ticked. When TMDB can't tell
+    which language it was made in, the disc's other audio languages are offered, nothing ticked.
+    Returns what to keep too ("jpn", "jpn/a", "jpn/s"); [] = nothing."""
+    offered = other_languages(cfg, sc)
+    if not offered:
+        return []
+    title = sc.db.media_title if sc.db and sc.db.media_title else clean_label(sc.label) or sc.label
+    mine = " and ".join(tracks.lang_name(c) for c in cfg.languages.audio)
+    lang, where = original_language(cfg, sc)
+    if where and not lang:                  # TMDB is sure it's one of yours (or not on the disc), or no TMDB
+        return []
+    if lang:
+        name = tracks.lang_name(lang)
+        subs = next((s for c, _, s in offered if c == lang), False)
+        question = (f"'{title}' is originally in {name} ({where}), and the disc has {name} audio. You are "
+                    f"only keeping {mine}.\n\nAre you sure you don't want {name} too? Tick its audio, its "
+                    f"subtitles or both, for this disc only (nothing ticked = rip with {mine} only).")
+        suggested = [lang if subs else f"{lang}/a"]
+    else:
+        names = ", ".join(tracks.lang_name(c) for c, _, _ in offered)
+        question = (f"DiscRip couldn't tell which language '{title}' was made in. Besides {mine}, the disc has "
+                    f"{names} audio.\n\nKeep any of them for this disc? Tick audio, subtitles or both "
+                    f"(nothing ticked = rip with {mine} only).")
+        suggested = []
+    picked = ui.ask_languages(question, offered, suggested)
+    if picked is None:
+        if lang:
+            log.info("'%s' is originally in %s; nobody to ask, so it's ripped with %s only (Extra language... "
+                     "keeps it next time)", title, tracks.lang_name(lang), mine)
+        return []
+    return picked
 
 
 def _flag_read_errors(sc, result) -> None:
@@ -486,9 +651,14 @@ def _rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipO
                                 f"{', '.join(other)}. Keep the {', '.join(other)} audio for this disc?")
             if answer is not False:          # yes, or nobody to ask: a rip without sound would fail anyway
                 retry_with = other
+                why = f"No {'/'.join(cfg.languages.audio)} audio on '{sc.label}'"
+        elif not opts.extra_languages:            # (languages picked for this disc already: no box)
+            picked = _ask_other_language(cfg, ui, sc)
+            if picked:
+                retry_with = picked
+                why = f"'{sc.label}': you also keep {describe_extra(picked)}"
     if retry_with:
-        log.info("No %s audio on '%s': ripping it with %s audio", "/".join(cfg.languages.audio), sc.label,
-                 ", ".join(retry_with))
+        log.info("%s: ripping it with %s audio too", why, ", ".join(retry_with))
         return rip_disc(cfg, tools, queue, replace(opts, extra_languages=list(opts.extra_languages) + retry_with),
                         ui, db_client)
     with _rip_slot(queue, cfg), makemkv.language_rule(cfg, tools.makemkvcon) as extra:
