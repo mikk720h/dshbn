@@ -2,6 +2,41 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.5.0 — 2026-11-27
+
+### New
+- **Translate subtitles, only when you click**: right-click a finished encode → **Translate subtitles…**,
+  **File → Translate subtitles in a file…**, or `discrip translate <file.mkv> --track N`. An English track
+  becomes Danish (or a Danish one English) and is added to the same file as a new track, "Danish (machine
+  translated)", not switched on by itself. Picture subtitles are read as text by Subtitle Edit first. Only the
+  subtitle text is sent: Google Translate (no key) or DeepL (`[translate] engine = "deepl"`, free key).
+- **Type any episode number in the review**: `11` for one episode, `1-2` for a file holding two. Only that
+  row changes. A title DiscRip guessed as two episodes (Firefly's 86-minute pilot) becomes one when you type
+  one number, so the next episode can be 2 instead of 3. The list shows doubles as `1-2`.
+- **Episodes in DVD order**: `[series] episode_order = "dvd"` (the default) names episodes in the order
+  on the discs, from TMDB's DVD order: Firefly is `S01E01 Serenity`, `S01E02 The Train Job`,
+  `S01E03 Bushwhacked`, not IMDb's TV order (*Serenity* as episode 11). Shows TMDB has no DVD order for keep
+  the TV order; `"aired"` always uses it.
+- **Length check for episodes**: an episode more than 20% longer or shorter than the disc's usual episode
+  gets a note in the review; a double episode is compared against twice the usual length.
+
+### Fixed
+- **Discs where MakeMKV gives every title the same file name** (Firefly's Blu-ray: `FIREFLY- DISC 1.mkv`):
+  each title now gets a file of its own. Before, the second title failed on the first one's file while it was
+  being encoded, DiscRip took the older file for it ("length is 5202 s but the title is 2563 s"), and once the
+  first episode was encoded and its raw file deleted, the next one's encode found "raw file is gone".
+  MakeMKV's "0 titles saved" now always counts as a failed rip, and the encode queue never deletes a raw file
+  another waiting encode still uses.
+- **Disc names with the region stuck on**: `FIREFLYUS_D1` is found as *Firefly* (any show or film, `…US`,
+  `…UK`, `…DK`, `…NORDIC` …) when TMDB or IMDb knows the name without it.
+- **Posters**: only a TMDB result with that very name (and year, when known) is shown; no poster rather than
+  another film's or show's.
+- **Japanese letters in VLC on Firefly**: TMDB's search for "Firefly" also finds this year's Japanese show
+  *Firefly Wedding* (ホタルの嫁入り), and DiscRip took it, so the files' title read `Firefly (ホタルの嫁入り) …`
+  and Firefly counted as a Japanese show. Only a show or film with exactly that name (the most voted-for when
+  there are several) is taken now, for the original language, title, episode titles and poster. The file's
+  title (which VLC shows when a video starts) also never includes an original title in non-Latin letters.
+
 ## v0.4.1 — 2026-11-24
 
 ### New

@@ -314,9 +314,17 @@ def _flag_read_errors(sc, result) -> None:
 
 
 def differs(original: str, title: str) -> bool:
-    """An original title worth showing next to the English one."""
+    """An original title worth showing next to the English one: different, and written in Latin
+    letters (VLC shows the file's title when it starts playing, and Japanese, Chinese or Korean
+    letters there are no help: '新世紀エヴァンゲリオン' is left out)."""
     norm = lambda s: re.sub(r"[^0-9a-z]+", "", (s or "").lower())   # noqa: E731
-    return bool(original) and norm(original) != norm(title)
+    return bool(original) and latin(original) and norm(original) != norm(title)
+
+
+def latin(text: str) -> bool:
+    """True when every letter of `text` is a Latin one (å, é and ø count)."""
+    import unicodedata
+    return all("LATIN" in unicodedata.name(c, "") for c in text if c.isalpha())
 
 
 def _episode_title_tag(session, plan) -> str:
@@ -669,7 +677,10 @@ def _rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipO
             kind, why = series.name_kind(sc.label, cfg.tmdb.api_key)
             if not kind:                     # TMDB doesn't know the name either: IMDb
                 from discrip import lookup
-                kind, why = lookup.imdb_kind(cfg, series.show_from_label(sc.label))
+                for name in series.show_variants(sc.label):
+                    kind, why = lookup.imdb_kind(cfg, name)
+                    if kind:
+                        break
         guess = series.detect_mode(sc.info, sc.db, cfg.series, opts.mode, session_active=session is not None,
                                    name_kind=kind, name_reason=why)
         mode = guess.mode
@@ -734,7 +745,9 @@ def backup_name(cfg, sc, pick):
     query = clean_label(sc.label)
     duration = pick.titles[0].duration if pick.titles else None
     found = lookup.find_movie(cfg, query, duration)
-    if found:
+    glued = series.show_variants(sc.label)[1:]       # 'ALIENUS': a region code glued to the name
+    if not found and glued:
+        found = lookup.find_movie(cfg, glued[0], duration)
         log.info("Name from %s: %s (%s)%s", found.source, found.name, found.year or "year unknown",
                  f", {found.minutes} min" if found.minutes else "")
     elif query:
@@ -927,7 +940,7 @@ def _series_session(cfg, ui, sc, store, session):
             log.info("'%s' is season %d: switching the session to season %d", sc.label, db.season, db.season)
             return store.start(session.show, db.season, year=session.year or db.year), False
     if session and series.label_season(sc.label) == session.season \
-            and series.same_show(series.show_from_label(sc.label), session.show):
+            and any(series.same_show(v, session.show) for v in series.show_variants(sc.label)):
         log.info("'%s' is %s season %d: continuing the session (next episode %d)", sc.label, session.show,
                  session.season, session.next_episode)
         return session, False
@@ -947,14 +960,14 @@ def _series_session(cfg, ui, sc, store, session):
     named_season = series.label_season(sc.label)
     if named_season is not None and series.label_starts_season(sc.label) and series.show_from_label(sc.label):
         # 'ONE_PIECE_S1_P1_D1': show, season and first episode all come from the label
-        show = series.tmdb_show_name(cfg.tmdb.api_key, series.show_from_label(sc.label))
+        show = series.known_show(sc.label, cfg.tmdb.api_key, cfg)
         log.info("Starting series session from the disc name: %s season %d, from episode 1 (change it in the "
                  "episode review)", show, named_season)
         return store.start(show, named_season, 1), False
-    show = ui.ask_text("Show name", series.tmdb_show_name(cfg.tmdb.api_key, series.show_from_label(sc.label)))
+    show = ui.ask_text("Show name", series.known_show(sc.label, cfg.tmdb.api_key, cfg))
     label_season = named_season or 1
     if show is None:  # nobody to ask
-        s = store.start(series.show_from_label(sc.label) or "Unknown Show", label_season)
+        s = store.start(series.known_show(sc.label, cfg.tmdb.api_key, cfg) or "Unknown Show", label_season)
         log.warning("No series session and nobody to ask: using '%s' season 1 — naming held for review", s.show)
         return s, True
     season_txt = ui.ask_text("Season number", str(label_season)) or str(label_season)

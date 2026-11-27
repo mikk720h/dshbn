@@ -145,6 +145,14 @@ guessing.
   in VLC). The track you tick is the one the next rip keeps. Right-click a waiting encode → **Check
   subtitles…** does the same for a disc already ripped, and the pick is used for every encode of that disc
   and remembered for the show.
+* **Translate, only when you ask.** Right-click a finished encode → **Translate subtitles…** (or **File →
+  Translate subtitles in a file…**, or `discrip translate <file.mkv> --track N`) translates an English
+  subtitle track to Danish, or a Danish one to English. The translation is added to the same file as a new
+  track, "Danish (machine translated)", not switched on by itself; the other tracks and the picture are left
+  as they are. DVD and Blu-ray subtitles are pictures, so Subtitle Edit reads them as text first (a few
+  minutes). Only the subtitle text is sent to the translator: `[translate] engine = "google"` (no key) or
+  `"deepl"` with a free `deepl_key` from [deepl.com/pro-api](https://www.deepl.com/pro-api) (better Danish).
+  A machine translation is a help, not a perfect one.
 * **On the command line:** `discrip subs <file.mkv>` lists every subtitle track's lines and sample pictures;
   `discrip subs <file.mkv> --keep 4` keeps only track 4 in that file (nothing is re-encoded).
 * **A one-time extra language.** **Extra language…** in the desktop app keeps one more language, audio and
@@ -345,6 +353,17 @@ titles. Play-all titles, duplicates and extras are detected and skipped (`rip_ex
 names wait until you run `discrip series review`. Inserting the same disc twice in a session is detected.
 
 More about series discs:
+* **Your own numbers.** Double-click an episode number in the review and type it: `11` makes the title one
+  episode 11, `1-2` makes it a file holding two. Only that row changes, nothing is renumbered. Firefly's
+  86-minute pilot *Serenity* looks like two episodes (it's twice as long); type `1` and it is one episode,
+  so *The Train Job* can be 2 (the DVD order, see *Episode names and titles*). **Renumber in list order**
+  numbers every ticked row from **First episode** when you want that instead.
+* **Length check.** An episode more than 20% longer or shorter than the disc's usual episode gets a note
+  ("check: 52 min, 21% longer than the others"), so you look at it before ripping. A file holding two
+  episodes is compared against twice the usual length, so a double-length pilot doesn't make the others look
+  wrong. It's only a note: nothing is unticked.
+* **Disc names with the region stuck on.** `FIREFLYUS_D1` is read as *Firefly* when TMDB or IMDb knows
+  *Firefly* and not *Fireflyus* (any show or film: `…US`, `…UK`, `…DK`, `…NORDIC`, `…EU` and so on).
 * **Box sets:** when TheDiscDB knows the box, DiscRip knows which disc this is, where its episodes start, and
   which discs are still to rip.
 * **Play-all titles** (one long title holding every episode) are ripped once and cut into episodes. If you
@@ -372,6 +391,12 @@ Where the titles come from is `[series] episode_titles` (also in **Settings**):
 | `imdb`: IMDb's original title | Shito, Shuurai |
 | `imdb-english`: IMDb's main (mostly English) title | Angel Attack |
 | `imdb-both`: both | Shito, Shuurai (Angel Attack) |
+
+**DVD order or TV order.** Some shows were shown on TV in another order than they are on the discs: Firefly's
+pilot *Serenity* is episode 1 on the DVD but was shown as episode 11. `[series] episode_order = "dvd"` (the
+default, also in **Settings**) names the episodes in the order on the discs, from TMDB's DVD order:
+`S01E01 Serenity`, `S01E02 The Train Job`, `S01E03 Bushwhacked`. For a show TMDB has no DVD order for, the TV
+order is used (`episode_titles` as below). `"aired"` always uses the TV order.
 
 IMDb's titles replace TheDiscDB's, never one you typed. When IMDb doesn't know a show (or a title), TMDB's or
 TheDiscDB's is used. IMDb's episode titles are kept for shows with at least 100 votes on IMDb.

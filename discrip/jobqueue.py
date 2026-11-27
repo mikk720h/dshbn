@@ -262,8 +262,10 @@ def _remove_empty_dirs(path: Path, levels: int) -> None:
 EncodeProgressFn = Callable[[Job, float, str, float | None], None]
 
 
-def run_job(job: Job, cfg: Config, tools: Toolset, on_progress: EncodeProgressFn | None = None) -> Path:
-    """Encode + verify + move into place + delete the raw file. Raises on failure."""
+def run_job(job: Job, cfg: Config, tools: Toolset, on_progress: EncodeProgressFn | None = None,
+            shared: Callable[[Job], bool] | None = None) -> Path:
+    """Encode + verify + move into place + delete the raw file (not when `shared(job)` says another
+    waiting encode uses the same raw file). Raises on failure."""
     src, dst = Path(job.src), Path(job.dst)
     if not src.is_file():
         raise handbrake.HandBrakeError(f"raw file is gone: {src}")
@@ -300,7 +302,10 @@ def run_job(job: Job, cfg: Config, tools: Toolset, on_progress: EncodeProgressFn
     if job.subtitle_tracks:                                # a subtitle picked on purpose: make sure it has lines
         _check_subtitles_not_empty(job, tools, out)
     if job.delete_raw:
-        _delete_raw(src)
+        if shared is not None and shared(job):
+            log.warning("Kept raw file %s: another waiting encode uses it too", src.name)
+        else:
+            _delete_raw(src)
     return out
 
 
@@ -379,6 +384,11 @@ class EncodeWorker(threading.Thread):
         self._stop = threading.Event()
         self.current: Job | None = None
 
+    def _raw_shared(self, job: Job) -> bool:
+        """Does another encode that hasn't finished use the same raw file?"""
+        return any(j is not job and j.id != job.id and j.status != DONE and Path(j.src) == Path(job.src)
+                   for j in list(self.queue.jobs))
+
     def _all_done(self) -> None:
         """The queue just ran empty: the e-mail (if wanted)."""
         batch, self.batch = self.batch, []
@@ -422,7 +432,7 @@ class EncodeWorker(threading.Thread):
             try:
                 from discrip import power
                 with power.keep_awake(self.cfg.behavior.keep_awake):
-                    out = run_job(job, self.cfg, self.tools, self.on_progress)
+                    out = run_job(job, self.cfg, self.tools, self.on_progress, self._raw_shared)
             except BaseException as exc:  # noqa: BLE001 - one job must never kill the worker
                 if self._stop.is_set():
                     self.queue.update(job, status=PENDING)

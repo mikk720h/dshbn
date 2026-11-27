@@ -96,6 +96,10 @@ episode_titles = "thediscdb"
 #   TV/Matador/Matador - S01E03 - Title.mkv   (specials S00Exx sit there too, extras in Extras/)
 # true: a folder per season, TV/Matador/Season 01/...
 season_folders = false
+# Which episode is which number: "dvd" = the order on the discs (TMDB's DVD order; Firefly's pilot
+# Serenity is episode 1), "aired" = the order shown on TV (Serenity is episode 11). "dvd" uses the aired
+# order for shows TMDB has no DVD order for. Needs [tmdb] api_key.
+episode_order = "dvd"
 
 [thediscdb]
 enabled = true
@@ -108,6 +112,12 @@ api_key = ""                       # optional, for episode titles when TheDiscDB
 [imdb]
 enabled = true                     # when TheDiscDB and TMDB don't know a film: IMDb's own data files
                                    # (about 300 MB, downloaded in the background, refreshed weekly)
+
+[translate]
+# File > Translate subtitles… (and right-click a finished file): English subtitles to Danish or the
+# other way, added to the file as a new track ("Danish (machine translated)"). Only when you click.
+engine = "google"                  # google (no key needed) | deepl (better; free key at deepl.com/pro-api)
+deepl_key = ""
 
 [behavior]
 delete_raw_after_encode = true

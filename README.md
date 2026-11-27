@@ -38,6 +38,8 @@ it rips, ejects and encodes in the background while you put in the next one.
 - **Episode numbers carry on from disc to disc** in a season session; you check and edit the list before
   anything is ripped. Box sets show which discs are still to go.
 - **Play-all titles are cut into episodes**, and titles holding two episodes become `S01E01-E02`.
+- **Type any episode number** in the review list (`11`, or `1-2` for two in one file) and only that row
+  changes. An episode more than 20% longer or shorter than the disc's others gets a note to check it.
 - **Episode titles from TheDiscDB, TMDB or IMDb**, including IMDb's original titles:
   `S1.E1 ∙ Shito, Shuurai (Angel Attack).mkv`. The file name pattern is yours to choose.
 - **One folder per show**: every episode goes straight into `TV/<Show>/`, no `Season 01` folders
@@ -55,6 +57,8 @@ it rips, ejects and encodes in the background while you put in the next one.
   the wrong language,
   drops empty ones, and lets you look at every subtitle track side by side (and play them in VLC) before
   you choose.
+- **Translate subtitles, only when you click**: English to Danish or Danish to English, added to the
+  finished file as a new track (Google Translate, or DeepL with a free key).
 - **Forced subtitles** (signs and foreign lines only) are kept or dropped as you like.
 - **Black-and-white films are encoded in grayscale**, found by looking at a few frames with VLC.
 - **Correct audio track names** in the finished file ("English AAC 2.0", not the disc's "Surround 5.1").
@@ -152,6 +156,7 @@ If DiscRip isn't sure which title is the movie or what the film is called, it as
 | See or retry the encode queue | `discrip queue` / `discrip queue --retry` |
 | Encode everything waiting, then shut down | `discrip queue --run --shutdown` |
 | See what's in a file's subtitle tracks | `discrip subs <file.mkv>` (`--keep 4` keeps only track 4) |
+| Translate a file's English subtitles to Danish (or back) | `discrip translate <file.mkv>` (lists them), then `--track N` |
 | Fix the audio track names of finished files | `discrip names <file or folder>` |
 | Rename the episodes already in your TV folder | `discrip retitle` (preview), then `discrip retitle --apply` |
 | Use the desktop app | `discrip-gui` (or `discrip gui`) |
@@ -178,7 +183,8 @@ be named, run `discrip series review` afterwards to name its episodes.
 - **Check subtitles on disc…** rips a 4-minute sample so you can compare every subtitle track (and play
   them in VLC) and pick the one to keep.
 - **The encode queue**: drag to reorder, retry, rename, remove, double-click to play, or drop files on the
-  window to encode them. Right-click an entry to check its subtitles.
+  window to encode them. Right-click an entry to check its subtitles, or to translate a finished file's
+  subtitles (also **File → Translate subtitles in a file…**).
 - **Shut down when done** and **e-mail me when done** tick boxes, a tray icon and notifications.
 - When it can't decide, a title picker or an episode list you can reorder and edit, with notes such as
   which film names were found.

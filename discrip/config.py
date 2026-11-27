@@ -165,8 +165,13 @@ class SeriesConfig:
     # False: every episode of a show in one folder named after the show (TV/Show/Show - S01E03.mkv);
     # True: a "Season 01" folder per season (TV/Show/Season 01/...)
     season_folders: bool = False
+    # which episode is which number: "dvd" (the order on the discs, TMDB's DVD order: Firefly's pilot
+    # Serenity is episode 1) or "aired" (the order on TV: Serenity is episode 11). "dvd" falls back to
+    # "aired" for a show TMDB has no DVD order for. Needs [tmdb] api_key.
+    episode_order: str = "dvd"
 
 
+EPISODE_ORDERS = ("dvd", "aired")
 EPISODE_TITLE_SOURCES = ("thediscdb", "imdb", "imdb-english", "imdb-both")
 
 
@@ -186,6 +191,18 @@ class TMDBConfig:
 @dataclass
 class IMDbConfig:
     enabled: bool = True        # IMDb's data files (about 250 MB, weekly): names when TheDiscDB and TMDB have none
+
+
+TRANSLATE_ENGINES = ("google", "deepl")
+
+
+@dataclass
+class TranslateConfig:
+    # File > Translate subtitles (only when you click it): English <-> Danish, added as a new track.
+    # "google": Google Translate's free web address (no key); "deepl": DeepL (needs deepl_key,
+    # free at deepl.com/pro-api, 500,000 characters a month). Only the subtitle text is sent.
+    engine: str = "google"
+    deepl_key: str = ""
 
 
 @dataclass
@@ -227,6 +244,7 @@ class Config:
     tmdb: TMDBConfig = field(default_factory=TMDBConfig)
     imdb: IMDbConfig = field(default_factory=IMDbConfig)
     email: EmailConfig = field(default_factory=EmailConfig)
+    translate: TranslateConfig = field(default_factory=TranslateConfig)
     source: Path | None = None  # the file this was loaded from
 
     @property
@@ -411,7 +429,7 @@ def load_config(path: str | os.PathLike | None = None) -> tuple[Config, list[str
 def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
-    known = {"paths", "makemkv", "languages", "handbrake", "behavior", "series", "thediscdb", "tmdb", "imdb", "email"}
+    known = {"paths", "makemkv", "languages", "handbrake", "behavior", "series", "thediscdb", "tmdb", "imdb", "email", "translate"}
     for key in raw:
         if key not in known:
             warnings.append(f"unknown section [{key}] ignored")
@@ -543,6 +561,7 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         remember_tracks=s.bool("remember_tracks", True),
         episode_titles=s.choice("episode_titles", "thediscdb", EPISODE_TITLE_SOURCES),
         season_folders=s.bool("season_folders", False),
+        episode_order=s.choice("episode_order", "dvd", EPISODE_ORDERS),
     )
     if se.max_episode_seconds <= se.min_episode_seconds:
         errors.append("[series] max_episode_seconds must be larger than min_episode_seconds")
@@ -576,9 +595,15 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         errors.append("[email] address must be an e-mail address when enabled = true")
     s.warn_unknown(warnings)
 
+    s = _Section("translate", raw.get("translate", {}), errors)
+    tr = TranslateConfig(engine=s.choice("engine", "google", TRANSLATE_ENGINES), deepl_key=s.str("deepl_key"))
+    if tr.engine == "deepl" and not tr.deepl_key:
+        errors.append('[translate] engine = "deepl" needs deepl_key')
+    s.warn_unknown(warnings)
+
     if errors:
         raise ConfigError("Invalid configuration:\n  - " + "\n  - ".join(errors))
     if paths.series_dir is None:
         paths.series_dir = paths.output_dir
     return Config(paths=paths, makemkv=mk, languages=langs, handbrake=hb, behavior=bh,
-                  series=se, thediscdb=db, tmdb=tm, imdb=im, email=em), warnings
+                  series=se, thediscdb=db, tmdb=tm, imdb=im, email=em, translate=tr), warnings

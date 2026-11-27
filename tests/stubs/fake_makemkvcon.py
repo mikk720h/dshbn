@@ -11,6 +11,8 @@ Environment:
   FAKE_MAKEMKV_FAIL_RIP  if set, the rip fails
   FAKE_MAKEMKV_LOG       append every invocation (argv as JSON) to this file
   FAKE_MAKEMKV_DISC      JSON file with a different disc (same shape as DISC below)
+  FAKE_MAKEMKV_SAME_NAME every title is written as this one file name (like FIREFLY- DISC 1.mkv);
+                         when it is already there the rip fails the way MakeMKV's does (exit 0)
   FAKE_MAKEMKV_DURATION_OFFSET  seconds added to the ripped file's length (verify tests)
 """
 
@@ -236,7 +238,7 @@ def main(argv):
             if t.get("segments"):
                 print(f"TINFO:{i},25,0,{q(len(t['segments'].split(',')))}")
                 print(f"TINFO:{i},26,0,{q(t['segments'])}")
-            print(f"TINFO:{i},27,0,{q(f'title_t{i:02d}.mkv')}")
+            print(f"TINFO:{i},27,0,{q(os.environ.get('FAKE_MAKEMKV_SAME_NAME') or f'title_t{i:02d}.mkv')}")
             for j, (typ, lang, lname, cid, cshort, flags, layout) in enumerate(t["streams"]):
                 print(f"SINFO:{i},{j},1,6201,{q(typ)}")
                 print(f"SINFO:{i},{j},5,0,{q(cid)}")
@@ -266,7 +268,12 @@ def main(argv):
             print('MSG:5003,0,1,"Failed to save title 0 to file","Failed to save title %1 to file","0"')
             return 1
         os.makedirs(dest, exist_ok=True)
-        out = os.path.join(dest, f"{t['name'].replace(' ', '_')}_t{tid:02d}.mkv")
+        same = os.environ.get("FAKE_MAKEMKV_SAME_NAME")
+        out = os.path.join(dest, same or f"{t['name'].replace(' ', '_')}_t{tid:02d}.mkv")
+        if same and os.path.exists(out):
+            print(f'MSG:5003,0,1,"Failed to save title {tid} to file {out}","Failed to save title %1 to file %2","x"')
+            print('MSG:5037,0,1,"Copy complete. 0 titles saved, 1 failed.","Copy complete. %1 titles saved, %2 failed.","0","1"')
+            return 0
         with open(out, "wb") as fh:
             fh.write(b"\x1a\x45\xdf\xa3" + b"\0" * 4096)
         sel = apply_rule(rule, t["streams"], fav)

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import contextlib
+import re
+import shutil
 import tempfile
 import threading
 import time
@@ -192,6 +194,10 @@ class RipEta:
         return moving / done * (1.0 - fraction)
 
 
+# MakeMKV's own summary when it wrote nothing: "Copy complete. 0 titles saved, 1 failed."
+NOTHING_SAVED_RE = re.compile(r"\b0 titles? saved\b", re.IGNORECASE)
+
+
 def rip_title(tool: Tool, source: str, title: Title, out_dir: Path, min_length: int,
               extra: list[str] | None = None, on_progress: ProgressCallback | None = None,
               stats: dict | None = None, on_eta: Callable[[float | None], None] | None = None) -> Path:
@@ -206,6 +212,16 @@ def rip_title(tool: Tool, source: str, title: Title, out_dir: Path, min_length: 
     """
     out_dir = long_path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    final_dir = out_dir
+    if title.output_file and (out_dir / title.output_file).exists():
+        # MakeMKV names every title of some discs alike ("FIREFLY- DISC 1.mkv"): the next title
+        # would overwrite (or, while it is being encoded, fail on) the one before. Rip it into a
+        # folder of its own and move it next to the others under a name of its own.
+        out_dir = final_dir / f".rip-title-{title.id}"
+        shutil.rmtree(out_dir, ignore_errors=True)
+        out_dir.mkdir()
+        log.info("Title %d would get the same file name as an earlier title (%s): it gets a name of its own",
+                 title.id, title.output_file)
     before = {p.name for p in out_dir.glob("*.mkv")}
     bar = None if on_progress else ProgressBar(f"Ripping title {title.id}")
     state = ProgressState()
@@ -216,6 +232,7 @@ def rip_title(tool: Tool, source: str, title: Title, out_dir: Path, min_length: 
     eta = RipEta()
     child: dict = {}
     activity = DriveActivity(lambda: proc.read_count(child["pid"]) if "pid" in child else None)
+    failed: dict = {}
 
     def show(fraction: float, status: str) -> None:
         waiting = time.monotonic() - moved["at"] if moved["paused"] else None
@@ -282,6 +299,9 @@ def rip_title(tool: Tool, source: str, title: Title, out_dir: Path, min_length: 
             _log_message(m.text)
             if _important(m.text):
                 errors.append(m.text)
+            if NOTHING_SAVED_RE.search(m.text):
+                errors.append(m.text)
+                failed["nothing_saved"] = True
             if is_read_error(m.text) and stats is not None:
                 stats["read_errors"] = stats.get("read_errors", 0) + 1
 
@@ -299,14 +319,23 @@ def rip_title(tool: Tool, source: str, title: Title, out_dir: Path, min_length: 
                 moved["paused"] = False
         if bar:
             bar.done()
+    # only a file this rip wrote: never one that was there before (an earlier title of the same name)
     new = sorted((p for p in out_dir.glob("*.mkv") if p.name not in before), key=lambda p: p.stat().st_mtime)
-    if not new and title.output_file and (out_dir / title.output_file).is_file():
-        new = [out_dir / title.output_file]
-    if rc != 0 or not new or new[-1].stat().st_size == 0:
+    if rc != 0 or not new or new[-1].stat().st_size == 0 or failed.get("nothing_saved"):
+        if out_dir != final_dir:
+            shutil.rmtree(out_dir, ignore_errors=True)
         detail = "\n    ".join(errors[-5:])
         raise MakeMKVError(f"Rip of title {title.id} failed (exit code {rc})" + (f":\n    {detail}" if detail else ""))
-    log.info("Ripped %s (%.1f GB)", new[-1].name, new[-1].stat().st_size / 1e9)
-    return new[-1]
+    result = new[-1]
+    if out_dir != final_dir:
+        from discrip.naming import unique_path
+        dest = unique_path(final_dir / f"{result.stem} - title {title.id}{result.suffix}")
+        for side in out_dir.glob(result.name + ".*"):          # files that belong to it (test stubs' track lists)
+            shutil.move(str(side), str(dest) + side.name[len(result.name):])
+        result = Path(shutil.move(str(result), str(dest)))
+        shutil.rmtree(out_dir, ignore_errors=True)
+    log.info("Ripped %s (%.1f GB)", result.name, result.stat().st_size / 1e9)
+    return result
 
 
 # --------------------------------------------------------------------------- language rule

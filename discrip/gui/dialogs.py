@@ -151,6 +151,48 @@ class SubtitleLanguageDialog(QDialog):
         return next(tid for radio, tid in self.choices if radio.isChecked())
 
 
+class TranslateDialog(QDialog):
+    """Which subtitle track to translate (English -> Danish or Danish -> English)."""
+
+    def __init__(self, path, found, engine: str, have_ocr: bool, parent=None):
+        super().__init__(parent)
+        from discrip import subtranslate
+        self.setWindowTitle("Translate subtitles")
+        lay = QVBoxLayout(self)
+        engine_name = "DeepL" if engine == "deepl" else "Google Translate"
+        intro = QLabel(f"<b>{Path(path).name}</b><br>Pick the subtitle to translate. The translation is added "
+                       f"to the file as a new track (not switched on by itself); the others stay as they are.<br>"
+                       f"Only the subtitle text is sent to {engine_name} (Settings: [translate] engine). "
+                       "Picture subtitles (DVD/Blu-ray) are first read as text by Subtitle Edit, which takes a "
+                       "few minutes. A machine translation is a help, not a perfect one.")
+        intro.setWordWrap(True)
+        intro.setTextFormat(Qt.RichText)
+        lay.addWidget(intro)
+        self.choices: list[tuple[QRadioButton, int]] = []
+        for t in found:
+            pictures = not t.is_text
+            text = (f"Subtitle {t.number}: {subtranslate.NAMES[t.lang]} → {subtranslate.NAMES[t.target]}"
+                    + (f" ({t.name})" if t.name else "") + (" — pictures" if pictures else ""))
+            radio = QRadioButton(text)
+            if pictures and not have_ocr:
+                radio.setEnabled(False)
+                radio.setToolTip("Picture subtitles need Subtitle Edit (Settings > Subtitle Edit)")
+            lay.addWidget(radio)
+            self.choices.append((radio, t.number))
+        first = next((r for r, _ in self.choices if r.isEnabled()), None)
+        if first is not None:
+            first.setChecked(True)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Translate")
+        bb.button(QDialogButtonBox.Ok).setEnabled(first is not None)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def track_number(self) -> int:
+        return next(n for radio, n in self.choices if radio.isChecked())
+
+
 # --------------------------------------------------------------------------- episode review
 
 class EpisodeReviewDialog(QDialog):
@@ -165,7 +207,9 @@ class EpisodeReviewDialog(QDialog):
         self.resize(1000, 480)
         lay = QVBoxLayout(self)
         lay.addWidget(QLabel("Tick the titles to rip, drag rows into episode order, double-click a number or a "
-                             "title to edit it. <i>Renumber</i> numbers the ticked episodes in list order."))
+                             "title to edit it: type <b>11</b> for one episode, <b>1-2</b> for a file holding two. "
+                             "Changing a number changes only that row. <i>Renumber</i> numbers the ticked "
+                             "episodes in list order."))
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Rip", "Episode", "Episode title", "File name", "Length", "Playlist", "Note"])
         self.tree.setRootIsDecorated(False)
@@ -204,8 +248,7 @@ class EpisodeReviewDialog(QDialog):
             it.setFlags(it.flags() | Qt.ItemIsUserCheckable | Qt.ItemIsEditable | Qt.ItemIsDragEnabled)
             it.setFlags(it.flags() & ~Qt.ItemIsDropEnabled)
             it.setCheckState(self.COL_RIP, Qt.Checked if p.include else Qt.Unchecked)
-            it.setText(self.COL_EP, p.kind if p.kind in ("extra", "film") else
-                       ("" if p.episode is None else str(p.episode)))
+            it.setText(self.COL_EP, p.kind if p.kind in ("extra", "film") else series.episode_text(p))
             it.setText(self.COL_TITLE, p.episode_title)
             it.setText(self.COL_LEN, fmt_duration(p.title.duration))
             it.setText(self.COL_PL, p.title.source_file)
@@ -228,10 +271,13 @@ class EpisodeReviewDialog(QDialog):
             p = it.data(0, Qt.UserRole)
             p.include = it.checkState(self.COL_RIP) == Qt.Checked
             ep = it.text(self.COL_EP).strip()
-            if ep.isdigit():
-                p.episode, p.kind = int(ep), "episode"
+            nums = series.parse_episode(ep)
+            if nums is not None:
+                if ep != series.episode_text(p) or p.kind != "episode":    # changed by you: this row only
+                    series.set_episode([p], p.title.id, *nums)
+                    p.include = it.checkState(self.COL_RIP) == Qt.Checked
             elif ep == "" and p.kind == "episode":
-                p.episode = None
+                p.episode, p.episode_last = None, None
             title = it.text(self.COL_TITLE).strip()
             if title != p.episode_title:
                 series.set_title([p], p.title.id, title)
@@ -260,7 +306,7 @@ class EpisodeReviewDialog(QDialog):
             p = it.data(0, Qt.UserRole)
             if p.kind == "episode" and p.episode is not None:
                 it.setText(self.COL_NAME, series.episode_name(self.naming, self.show_name, p.season, p.episode,
-                                                             p.episode_title))
+                                                             p.episode_title, p.episode_last))
             else:
                 it.setText(self.COL_NAME, "")
         self._filling = False
@@ -818,11 +864,16 @@ class SettingsDialog(QDialog):
             ("TMDB API key (episode titles)", line("tmdb", "api_key")),
             ("Use IMDb when TheDiscDB and TMDB don't know a film (250 MB download)",
              check("imdb", "enabled", True)),
+            ("Translate subtitles with (only when you click Translate subtitles…)",
+             combo("translate", "engine", "google", ["google", "deepl"])),
+            ("DeepL key (free at deepl.com/pro-api; for engine deepl)", line("translate", "deepl_key")),
             ("Shortest episode (s)", spin("series", "min_episode_seconds", 900, 0, 36000)),
             ("Longest episode (s)", spin("series", "max_episode_seconds", 5400, 1, 36000)),
             ("Episode file name", line("series", "naming", "{show} - S{season:02}E{episode:02} - {episode_title}")),
             ("Episode titles from (imdb = original titles, e.g. Shito, Shuurai)",
              combo("series", "episode_titles", "thediscdb", ["thediscdb", "imdb", "imdb-english", "imdb-both"])),
+            ("Episode order (dvd = as on the discs; aired = as shown on TV)",
+             combo("series", "episode_order", "dvd", ["dvd", "aired"])),
             ("Rip extras", check("series", "rip_extras", False)),
             ("Remember track choices per show", check("series", "remember_tracks", True)),
             ("A Season 01 folder per season (off: every episode in the show's folder)",

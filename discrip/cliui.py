@@ -135,7 +135,7 @@ def ask_subtitle_language(lang: str, path, candidates) -> int | None:
 REVIEW_HELP = """Commands:
   Enter / y        accept and rip
   x N              tick/untick title N
-  e N M            title N is episode M
+  e N M            title N is episode M (M-K: it holds two; only title N changes)
   t N <text>       set the episode title of title N
   m N P            move title N to position P (episodes are renumbered in list order)
   s M              renumber all ticked episodes starting at M
@@ -187,7 +187,10 @@ def review_episodes(plans, show: str, naming: str, first_episode: int, session=N
             if parts[0] == "x":
                 series.toggle(plans, int(parts[1]), start)
             elif parts[0] == "e":
-                series.set_episode(plans, int(parts[1]), int(parts[2]))
+                nums = series.parse_episode(parts[2])
+                if nums is None:
+                    raise ValueError(parts[2])
+                series.set_episode(plans, int(parts[1]), *nums)
             elif parts[0] == "t":
                 series.set_title(plans, int(parts[1]), parts[2] if len(parts) > 2 else "")
             elif parts[0] == "m":

@@ -19,7 +19,7 @@ from discrip.config import Config, load_config
 from discrip.gui.bridge import Bridge, GuiUI, QtLogHandler, Request
 from discrip.gui.dialogs import (AddFilesDialog, EpisodeReviewDialog, ExtraLanguageDialog, SettingsDialog, SubtitleCheckDialog,
                                  WatchLaterDialog, StartSessionDialog, TitlePickerDialog,
-                                 SubtitleLanguageDialog, TrackPickerDialog)
+                                 SubtitleLanguageDialog, TrackPickerDialog, TranslateDialog)
 from discrip.jobqueue import DONE, FAILED, PENDING, RUNNING, EncodeQueue, EncodeWorker
 from discrip.logsetup import log
 from discrip.config import describe_extra
@@ -383,6 +383,10 @@ class MainWindow(QMainWindow):
         menu = self.menuBar().addMenu("&File")
         act = QAction("Check &subtitles in a file…", self)
         act.triggered.connect(lambda: self.check_subtitles())
+        menu.addAction(act)
+        act = QAction("&Translate subtitles in a file…", self)
+        act.setToolTip("English subtitles to Danish, or Danish to English, as a new track in the file")
+        act.triggered.connect(lambda: self.translate_subtitles())
         menu.addAction(act)
         act = QAction("&Add files to encode…", self)
         act.triggered.connect(self.add_files_clicked)
@@ -970,6 +974,8 @@ class MainWindow(QMainWindow):
         folder = menu.addAction("Open folder")
         subs = menu.addAction("Check subtitles…")
         subs.setEnabled(job.status != RUNNING and (Path(job.src).is_file() or Path(job.dst).is_file()))
+        trans = menu.addAction("Translate subtitles…")
+        trans.setEnabled(job.status == DONE and Path(job.dst).is_file())
         for a in (ren, rem):
             a.setEnabled(job.status != RUNNING)
         chosen = menu.exec(self.queue_table.viewport().mapToGlobal(pos))
@@ -979,6 +985,8 @@ class MainWindow(QMainWindow):
             self.remove_job(job)
         elif chosen is subs:
             self.check_subtitles(job)
+        elif chosen is trans:
+            self.translate_subtitles(Path(job.dst))
         elif chosen is play:
             self.play_file(Path(job.dst))
         elif chosen is folder:
@@ -1334,6 +1342,49 @@ class MainWindow(QMainWindow):
         tools, read = self.tools, self.cfg.languages.check_subtitle_text
         self._background(f"Reading the subtitles of {path.name}…", lambda: self._read_subtitles(tools, path, read),
                          lambda result: self._show_subtitles(path, mode, job, result))
+
+    # ------------------------------------------------------------------ translate subtitles
+    def translate_subtitles(self, path=None):
+        """English <-> Danish subtitles for a finished file, only when you click: pick the track, the
+        translation is added as a new track ("Danish (machine translated)")."""
+        from PySide6.QtWidgets import QFileDialog
+        from discrip import subtranslate
+        if path is None:
+            start = str(self.cfg.paths.series_dir or self.cfg.paths.output_dir)
+            name, _ = QFileDialog.getOpenFileName(self, "Translate the subtitles of…", start, "Matroska video (*.mkv)")
+            if not name:
+                return
+            path = Path(name)
+        try:
+            found = subtranslate.translatable(self.tools.mkvmerge, path)
+        except Exception as exc:  # noqa: BLE001 - shown to the user
+            QMessageBox.warning(self, "Translate subtitles", str(exc))
+            return
+        if not found:
+            QMessageBox.information(self, "Translate subtitles",
+                                    f"{path.name} has no English or Danish subtitle track to translate.")
+            return
+        dlg = TranslateDialog(path, found, self.cfg.translate.engine,
+                              getattr(self.tools, "subtitleedit", None) is not None, self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        number = dlg.track_number()
+        status = {"text": ""}
+        cfg, tools = self.cfg, self.tools
+
+        def work():
+            return subtranslate.translate_file(cfg, tools, path, number,
+                                               progress=lambda f, text: status.update(text=f"{text} ({f:.0%})"))
+
+        def done(result):
+            if isinstance(result, Exception):
+                QMessageBox.warning(self, "Translate subtitles", f"Not translated: {result}")
+                return
+            _, lines = result
+            QMessageBox.information(self, "Translate subtitles",
+                                    f"{path.name}: {lines} lines translated and added as a new subtitle track. "
+                                    "It is not switched on by itself: pick it in your player.")
+        self._background(f"Translating the subtitles of {path.name}…", work, done, status)
 
     @staticmethod
     def _read_subtitles(tools, path, read_text=True):

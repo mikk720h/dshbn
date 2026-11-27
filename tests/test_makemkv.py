@@ -259,6 +259,34 @@ class WrapperTests(unittest.TestCase):
             with self.assertRaises(makemkv.MakeMKVError):
                 makemkv.rip_title(self.tool, "disc:0", info.titles[0], self.dir / "rip", 0, on_progress=lambda *a: None)
 
+    def test_titles_with_the_same_file_name_each_get_their_own(self):
+        """Firefly's Blu-ray: MakeMKV names every title 'FIREFLY- DISC 1.mkv'. The second title must
+        not fail on (or be mistaken for) the first one's file."""
+        with mock.patch.dict(os.environ, {"FAKE_MAKEMKV_SAME_NAME": "FIREFLY- DISC 1.mkv"}):
+            info = makemkv.disc_info(self.tool, "disc:0", 0)
+            first = makemkv.rip_title(self.tool, "disc:0", info.titles[0], self.dir / "rip", 0,
+                                      on_progress=lambda *a: None)
+            second = makemkv.rip_title(self.tool, "disc:0", info.titles[1], self.dir / "rip", 0,
+                                       on_progress=lambda *a: None)
+        self.assertEqual(first.name, "FIREFLY- DISC 1.mkv")
+        self.assertNotEqual(first, second)
+        self.assertTrue(first.is_file() and second.is_file())
+        self.assertEqual(second.parent, first.parent)
+        self.assertIn("title 1", second.name)
+        self.assertEqual([p.name for p in (self.dir / "rip").iterdir() if p.is_dir()], [])
+
+    def test_nothing_saved_is_a_failed_rip(self):
+        """MakeMKV's 'Copy complete. 0 titles saved, 1 failed.' with exit code 0 is a failure, and an
+        older file of that name is never taken for the rip."""
+        info = makemkv.disc_info(self.tool, "disc:0", 0)
+        rip = self.dir / "rip"
+        rip.mkdir()
+        with mock.patch.dict(os.environ, {"FAKE_MAKEMKV_SAME_NAME": "X.mkv"}):
+            (rip / "X.mkv").write_bytes(b"old")
+            with mock.patch.object(type(info.titles[0]), "output_file", property(lambda t: "")):
+                with self.assertRaises(makemkv.MakeMKVError):
+                    makemkv.rip_title(self.tool, "disc:0", info.titles[0], rip, 0, on_progress=lambda *a: None)
+
     def test_verify_duration_and_tracks(self):
         info = makemkv.disc_info(self.tool, "disc:0", 0)
         mkvmerge = stub_tool("mkvmerge", "fake_mkvmerge.py")

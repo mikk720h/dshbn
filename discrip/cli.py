@@ -74,6 +74,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("path", help="an .mkv file (a rip or a finished encode)")
     s.add_argument("--keep", help="keep only these subtitle tracks in the file, e.g. 4 or 2,4 (nothing re-encoded)")
 
+    s = sub.add_parser("translate", help="translate a file's English subtitles to Danish (or Danish to English), "
+                                         "added as a new track")
+    s.add_argument("path", help="a finished .mkv file")
+    s.add_argument("--track", type=int, help="the subtitle track to translate (1-based); without it: list them")
+
     s = sub.add_parser("names", help="name the audio tracks of finished .mkv files after what is in them")
     s.add_argument("path", help="an .mkv file or a folder (searched with its subfolders)")
 
@@ -605,6 +610,33 @@ def cmd_gui(cfg, args) -> int:
     return run(cfg)
 
 
+def cmd_translate(cfg, args) -> int:
+    from discrip import subtranslate
+    path = Path(args.path).expanduser()
+    if not path.is_file():
+        log.error("No such file: %s", path)
+        return 1
+    tools = detect_tools(cfg)
+    try:
+        found = subtranslate.translatable(tools.mkvmerge, path)
+        if not found:
+            log.error("%s has no English or Danish subtitle track", path.name)
+            return 1
+        if args.track is None:
+            print(f"Subtitle tracks of {path.name} that can be translated:")
+            for t in found:
+                print(f"  {t.number}: {subtranslate.NAMES[t.lang]} -> {subtranslate.NAMES[t.target]}"
+                      + (f" ({t.name})" if t.name else "") + ("" if t.is_text else " [pictures: read by Subtitle Edit]"))
+            print("Translate one with --track N")
+            return 0
+        _, lines = subtranslate.translate_file(cfg, tools, path, args.track)
+    except (subtranslate.TranslateError, OSError) as exc:
+        log.error("%s", exc)
+        return 1
+    print(f"{path.name}: {lines} lines translated and added as a new subtitle track")
+    return 0
+
+
 def cmd_subs(cfg, args) -> int:
     from discrip import subcheck
     from discrip.naming import safe_name
@@ -684,7 +716,7 @@ def cmd_names(cfg, args) -> int:
 
 
 COMMANDS = {"check": cmd_check, "scan": cmd_scan, "rip": cmd_rip, "watch": cmd_watch, "encode": cmd_encode,
-            "queue": cmd_queue, "series": cmd_series, "gui": cmd_gui, "subs": cmd_subs, "names": cmd_names,
+            "queue": cmd_queue, "series": cmd_series, "gui": cmd_gui, "subs": cmd_subs, "translate": cmd_translate, "names": cmd_names,
             "retitle": cmd_retitle}
 
 
