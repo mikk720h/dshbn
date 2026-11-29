@@ -142,6 +142,57 @@ class NewViewHelperTests(unittest.TestCase):
         ring._tick()
         self.assertNotEqual(ring._pulse, before)                       # the spark pulses as it turns
 
+    def test_cpu_meter(self):
+        from discrip.gui import newview
+        meter = newview.CpuMeter()
+        with mock.patch.object(newview.CpuMeter, "_times", side_effect=[(100, 1000), (400, 2000)]):
+            meter._last = meter._times()
+            self.assertAlmostEqual(meter.sample(), 30.0)                  # 300 busy of 1000
+        with mock.patch.object(newview.CpuMeter, "_times", return_value=None):
+            self.assertIsNone(meter.sample())                           # can't be read: no chip
+
+    def test_sizes_and_drive_names_like_explorer(self):
+        from discrip.gui import newview
+        tb, gb = 1024 ** 4, 1024 ** 3
+        self.assertEqual(newview.fmt_bytes(19.04 * tb), "19.0 TB")       # 1 TB = 1024 GB, as in Explorer
+        self.assertEqual(newview.fmt_bytes(52.39 * tb), "52.3 TB")       # cut off, not rounded up
+        self.assertEqual(newview.fmt_bytes(2.539 * tb), "2.53 TB")
+        self.assertEqual(newview.fmt_bytes(512 * gb), "512 GB")
+        self.assertEqual(newview.drive_title("Z:\\", "M1", r"\\Mikkel-NAS\M1"), r"M1 (\\Mikkel-NAS) (Z:)")
+        self.assertEqual(newview.drive_title("W:\\", "Work"), "Work (W:)")
+        self.assertEqual(newview.drive_title("C:\\", ""), "Local Disk (C:)")
+
+    def test_drive_space_one_row_per_drive(self):
+        from discrip.gui import newview
+        with tempfile.TemporaryDirectory() as tmp:
+            usage = SimpleNamespace(total=100, used=60, free=40)
+            with mock.patch("shutil.disk_usage", return_value=usage),                     mock.patch.object(newview, "volume_info", return_value=("Media", "")):
+                found = newview.drive_space([("Rips", Path(tmp) / "rips"), ("Movies", Path(tmp) / "m"),
+                                             ("TV", None)])
+        self.assertEqual(len(found), 1)                                  # same drive: one row
+        self.assertEqual([n for n, _ in found[0]["uses"]], ["Rips", "Movies"])
+        self.assertEqual((found[0]["total"], found[0]["free"]), (100, 40))
+        with mock.patch("shutil.disk_usage", side_effect=OSError("asleep")):
+            gone = newview.drive_space([("TV", "Q:/TV")])
+        self.assertIsNone(gone[0]["total"])                              # not reachable: said so
+
+    def test_drive_row_and_tonight_paint(self):
+        from discrip.gui import newview
+        self.app = QApplication.instance() or QApplication([])
+        row = newview.DriveRow()
+        row.show_drive({"root": "C:\\", "title": "Work (C:)", "uses": [("Rips", "C:/r")], "total": 100 * 1024 ** 4,
+                        "free": 5 * 1024 ** 4})
+        self.assertEqual(row.free.text(), "5.00 TB free of 100 TB")
+        self.assertIn(newview.BAD_C, row.bar.styleSheet())               # over 90% full: red
+        row.show_drive({"root": "Q:\\", "title": "Q", "uses": [], "total": None, "free": None})
+        self.assertEqual(row.free.text(), "can't be reached")
+        lanes = newview.TonightLanes()
+        lanes.resize(260, 70)
+        lanes.set_times(1000, 2000, 2600, 1500, 5000)
+        lanes.grab()
+        lanes.set_times(1000, 2000, None, None, 2000)                    # nothing known yet: still paints
+        lanes.grab()
+
     def test_box_squares_wrap(self):
         from discrip.gui import newview
         self.app = QApplication.instance() or QApplication([])
@@ -250,6 +301,13 @@ eject_when_done = false
         self.assertIs(win.rip_btn.parentWidget(), win.watch_btn.parentWidget())   # all in the top bar
         self.assertIs(win.rip_btn.parentWidget(), win.rip_later_btn.parentWidget())
         self.assertEqual(win.rip_btn.objectName(), "primary")
+        menus = [b.text() for b in win.studio_menu_buttons]                # the menus are in the top bar
+        self.assertEqual(menus, ["&File", "&Disc", "&Queue", "&Settings", "&Help"])
+        self.assertFalse(win.menuBar().isVisible())
+        file_menu = win.studio_menu_buttons[0].menu()
+        self.assertIn(win.about_act, file_menu.actions())                # About DiscRip is under File
+        win.refresh_queue()
+        self.assertIn("Idle", win.studio_status.text())
         self.assertEqual(self._tabs(win)[0], "This disc")
         self.assertIsNot(win.shutdown_box.parentWidget(), win.tabs.widget(0))     # in the right pane
         self.assertFalse(win.trouble_row.isVisible())                   # Skip/Stop only on a red bar
@@ -271,7 +329,13 @@ eject_when_done = false
         self.assertIn("Bushwhacked", win.studio_queue.text())
         self.assertIn("Shindig", win.studio_recent.text())
         self.assertIn("Firefly S01E03 Bushwhacked.mkv", win.studio_files.text())   # the disc's files
-        self.assertIn("Preset: <b>My Preset</b>", win.studio_preset.text())
+        self.assertTrue(win.studio_preset_chip.toolTip().startswith("My Preset\n"))   # read from the preset itself
+        grid = win.studio_preset_grid
+        cells = [grid.itemAt(i).widget().text() for i in range(grid.count())]
+        self.assertEqual(cells[:2], ["Video", "H.265 · quality 20 · 10-bit"])
+        self.assertIn("Container", cells)
+        self.assertTrue(win.tonight_card.isVisibleTo(win))               # a disc is ripping: Tonight shows
+        self.assertIsNotNone(win.tonight.times)
         win._disc = None
         win._refresh_new([])
         self.assertIsNone(win.disc_spin.progress)                       # no disc: no ring

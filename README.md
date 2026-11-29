@@ -209,7 +209,7 @@ encodes and free space in the library on the left; the disc in the middle; on th
 make, your encode settings, the season's episodes and the Shut down / E-mail me tick boxes. Beside the
 show's name the disc spins while the drive reads it, with a **ring around it that fills blue as the disc
 gets done** (ripping a title is the first half, encoding it the second) and a glowing spark at the head of
-the arc; it turns green when everything is in your library. **File → Settings → About** shows the version,
+the arc; it turns green when everything is in your library. **File → About DiscRip…** shows the version,
 who made it, links to the project page, and where your settings and data are.
 
 The **Progress** box shows ripping on the left and encoding on the right, each with its own poster, and a

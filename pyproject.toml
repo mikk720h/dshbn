@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "discrip"
-version = "0.7.0"
+version = "0.7.1"
 description = "Rip discs with MakeMKV (Danish + English tracks only) and compress them with your own HandBrake preset"
 requires-python = ">=3.11"
 dependencies = []          # stdlib only, so PyInstaller builds stay small

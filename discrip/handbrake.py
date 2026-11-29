@@ -60,6 +60,58 @@ def load_preset(path: Path, name: str) -> dict:
     raise HandBrakeError(f"Preset {name!r} not found in {path}. Presets in that file: {names}")
 
 
+_ENCODERS = {"x264": "H.264", "x264_10bit": "H.264", "x265": "H.265", "x265_10bit": "H.265",
+             "x265_12bit": "H.265", "svt_av1": "AV1", "svt_av1_10bit": "AV1", "vp9": "VP9", "vp9_10bit": "VP9",
+             "vp8": "VP8", "mpeg4": "MPEG-4", "mpeg2": "MPEG-2", "theora": "Theora"}
+_HW = {"nvenc": "NVIDIA", "qsv": "Intel", "vce": "AMD", "mf": "Windows", "vt": "Apple"}
+_AUDIO = {"av_aac": "AAC", "fdk_aac": "AAC", "fdk_haac": "HE-AAC", "ca_aac": "AAC", "ac3": "AC3", "eac3": "E-AC3",
+          "opus": "Opus", "mp3": "MP3", "flac16": "FLAC", "flac24": "FLAC", "vorbis": "Vorbis", "mp2": "MP2",
+          "truehd": "TrueHD"}
+_CONTAINERS = {"av_mkv": "MKV", "av_mp4": "MP4", "av_webm": "WebM"}
+
+
+def describe_preset(preset: dict) -> list[tuple[str, str]]:
+    """[(what, how)] for a window: Video "H.265 · quality 20 · 10-bit", Size "1920 × 1080 ·
+    deinterlaced", Audio "passthrough", Container "MKV"."""
+    enc = str(preset.get("VideoEncoder") or "")
+    base = enc
+    hw = ""
+    for key, who in _HW.items():                         # nvenc_h265, qsv_h264, vce_av1 …
+        if enc.startswith(key + "_"):
+            base, hw = enc[len(key) + 1:], who
+    codec = _ENCODERS.get(base) or {"h264": "H.264", "h265": "H.265", "av1": "AV1"}.get(base.split("_")[0], enc or "?")
+    video = [codec + (f" ({hw})" if hw else "")]
+    if preset.get("VideoQualityType") == 1 and preset.get("VideoBitrate"):
+        video.append(f"{preset['VideoBitrate']} kb/s")
+    elif preset.get("VideoQualitySlider") is not None:
+        q = float(preset["VideoQualitySlider"])
+        video.append(f"quality {q:g}")
+    if "10bit" in enc or "10bit" in str(preset.get("VideoProfile", "")):
+        video.append("10-bit")
+    elif "12bit" in enc:
+        video.append("12-bit")
+    size = []
+    w, h = preset.get("PictureWidth"), preset.get("PictureHeight")
+    if w and h:
+        size.append(f"up to {w} × {h}")
+    if str(preset.get("PictureDeinterlaceFilter") or "off").lower() != "off":
+        size.append("deinterlaced")
+    audio = []
+    for a in preset.get("AudioList") or []:
+        name = str(a.get("AudioEncoder") or "")
+        if name.startswith("copy"):
+            text = "passthrough"
+        else:
+            text = _AUDIO.get(name, name or "?")
+            if a.get("AudioBitrate"):
+                text += f" {a['AudioBitrate']} kb/s"
+        if text not in audio:
+            audio.append(text)
+    return [("Video", " · ".join(video)), ("Size", " · ".join(size) or "as on the disc"),
+            ("Audio", ", ".join(audio) or "as the preset says"),
+            ("Container", _CONTAINERS.get(str(preset.get("FileFormat") or ""), str(preset.get("FileFormat") or "?")))]
+
+
 @dataclass
 class PresetCheck:
     problems: list[str] = field(default_factory=list)   # would lose/garble wanted tracks -> override

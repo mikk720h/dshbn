@@ -256,7 +256,7 @@ Three panes, with the buttons along the top (**Rip disc**, **Watch**, **Pause**,
   failed), your encode settings (preset, DVD and series presets, file type), the season's episodes as
   squares, and the **Shut down** and **E-mail me** tick boxes.
 
-**File → Settings → About:** DiscRip's version, who made it, links to the project page, new versions and
+**File → About DiscRip…:** DiscRip's version, who made it, links to the project page, new versions and
 reporting a problem, what it is built on, where your settings and data are kept, **Open the data folder**
 and **Copy version info**.
 

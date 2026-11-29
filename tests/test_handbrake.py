@@ -189,3 +189,19 @@ class EncodeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DescribePresetTests(unittest.TestCase):
+    def test_describe(self):
+        from discrip.handbrake import describe_preset
+        rows = dict(describe_preset({"VideoEncoder": "nvenc_h265_10bit", "VideoQualitySlider": 22.0,
+                                     "PictureWidth": 1920, "PictureHeight": 1080,
+                                     "PictureDeinterlaceFilter": "decomb", "FileFormat": "av_mp4",
+                                     "AudioList": [{"AudioEncoder": "copy:ac3"}, {"AudioEncoder": "av_aac",
+                                                                                   "AudioBitrate": 160}]}))
+        self.assertEqual(rows["Video"], "H.265 (NVIDIA) · quality 22 · 10-bit")
+        self.assertEqual(rows["Size"], "up to 1920 × 1080 · deinterlaced")
+        self.assertEqual(rows["Audio"], "passthrough, AAC 160 kb/s")
+        self.assertEqual(rows["Container"], "MP4")
+        rows = dict(describe_preset({"VideoEncoder": "x264", "VideoQualityType": 1, "VideoBitrate": 6000}))
+        self.assertEqual(rows["Video"], "H.264 · 6000 kb/s")

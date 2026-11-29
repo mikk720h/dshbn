@@ -750,6 +750,68 @@ def _browse(edit: QLineEdit, parent, folder: bool, caption: str, filt: str = "")
     return run
 
 
+class AboutDialog(QDialog):
+    """File → About DiscRip: what DiscRip is, its version, who made it, where its files are, what it
+    is built on."""
+
+    def __init__(self, config_path: Path, parent=None):
+        super().__init__(parent)
+        self.path = Path(config_path)
+        self.setWindowTitle("About DiscRip")
+        self.resize(620, 380)
+        import platform
+        from html import escape
+        from discrip import __version__, config
+        try:
+            import PySide6
+            qt = PySide6.__version__
+        except (ImportError, AttributeError):
+            qt = "?"
+        repo = "https://github.com/mikk720h/dshbn"
+        v = QVBoxLayout(self)
+        title = QLabel(f"DiscRip {__version__}")
+        f = title.font()
+        f.setPointSizeF(f.pointSizeF() * 1.8)
+        f.setBold(True)
+        title.setFont(f)
+        v.addWidget(title)
+        text = QLabel(
+            "<p>Put in a Blu-ray or DVD, get a properly named movie or TV episode out. DiscRip rips the disc "
+            "with MakeMKV, keeps the languages you want, compresses it with your own HandBrake preset and "
+            "files it the way Plex and Jellyfin like.</p>"
+            "<p><b>Made by</b> jesper (mikk720h on GitHub)</p>"
+            f"<p><a href='{repo}'>Project page</a> &nbsp;·&nbsp; <a href='{repo}/releases'>New versions</a>"
+            f" &nbsp;·&nbsp; <a href='{repo}/issues'>Report a problem</a></p>"
+            "<p><b>Built on</b> MakeMKV, HandBrake, MKVToolNix, TheDiscDB, TMDB, Wikidata and IMDb data, "
+            f"Python {escape(platform.python_version())} and Qt (PySide6 {escape(qt)}).</p>"
+            "<p><b>Your files</b><br>"
+            f"Settings: {escape(str(self.path))}<br>"
+            f"Queue, sessions and posters: {escape(str(config.user_config_dir()))}</p>")
+        text.setTextFormat(Qt.RichText)
+        text.setWordWrap(True)
+        text.setOpenExternalLinks(True)
+        text.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        v.addWidget(text)
+        row = QHBoxLayout()
+        open_btn = QPushButton("Open the data folder")
+        open_btn.clicked.connect(lambda: __import__("os").startfile(str(config.user_config_dir()))
+                                 if hasattr(__import__("os"), "startfile") else None)
+        copy_btn = QPushButton("Copy version info")
+        info = (f"DiscRip {__version__} · Python {platform.python_version()} · PySide6 {qt} · "
+                f"{platform.system()} {platform.release()}")
+        copy_btn.setToolTip(info)
+        copy_btn.clicked.connect(lambda: QApplication.clipboard().setText(info))
+        row.addWidget(open_btn)
+        row.addWidget(copy_btn)
+        row.addStretch()
+        v.addLayout(row)
+        v.addStretch()
+        bb = QDialogButtonBox(QDialogButtonBox.Close)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+        self.about_text = text
+
+
 class SettingsDialog(QDialog):
     """Edits config.toml in place (comments are kept); validates before saving."""
 
@@ -931,7 +993,6 @@ class SettingsDialog(QDialog):
             ("Mail server", line("email", "smtp_host", "smtp.gmail.com")),
             ("Port (STARTTLS)", spin("email", "smtp_port", 587, 1, 65535)),
         ), "Behaviour")
-        tabs.addTab(self._about_page(), "About")
         self.tabs = tabs
 
         lay = QVBoxLayout(self)
@@ -940,59 +1001,6 @@ class SettingsDialog(QDialog):
         bb.accepted.connect(self._save)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
-
-    def _about_page(self):
-        """About: what DiscRip is, its version, who made it, where its files are, what it is built on."""
-        import platform
-        from html import escape
-        from discrip import __version__, config
-        try:
-            import PySide6
-            qt = PySide6.__version__
-        except (ImportError, AttributeError):
-            qt = "?"
-        repo = "https://github.com/mikk720h/dshbn"
-        w = QWidget()
-        v = QVBoxLayout(w)
-        title = QLabel(f"DiscRip {__version__}")
-        f = title.font()
-        f.setPointSizeF(f.pointSizeF() * 1.8)
-        f.setBold(True)
-        title.setFont(f)
-        v.addWidget(title)
-        text = QLabel(
-            "<p>Put in a Blu-ray or DVD, get a properly named movie or TV episode out. DiscRip rips the disc "
-            "with MakeMKV, keeps the languages you want, compresses it with your own HandBrake preset and "
-            "files it the way Plex and Jellyfin like.</p>"
-            "<p><b>Made by</b> jesper (mikk720h on GitHub)</p>"
-            f"<p><a href='{repo}'>Project page</a> &nbsp;·&nbsp; <a href='{repo}/releases'>New versions</a>"
-            f" &nbsp;·&nbsp; <a href='{repo}/issues'>Report a problem</a></p>"
-            "<p><b>Built on</b> MakeMKV, HandBrake, MKVToolNix, TheDiscDB, TMDB, Wikidata and IMDb data, "
-            f"Python {escape(platform.python_version())} and Qt (PySide6 {escape(qt)}).</p>"
-            "<p><b>Your files</b><br>"
-            f"Settings: {escape(str(self.path))}<br>"
-            f"Queue, sessions and posters: {escape(str(config.user_config_dir()))}</p>")
-        text.setTextFormat(Qt.RichText)
-        text.setWordWrap(True)
-        text.setOpenExternalLinks(True)
-        text.setTextInteractionFlags(Qt.TextBrowserInteraction)
-        v.addWidget(text)
-        row = QHBoxLayout()
-        open_btn = QPushButton("Open the data folder")
-        open_btn.clicked.connect(lambda: __import__("os").startfile(str(config.user_config_dir()))
-                                 if hasattr(__import__("os"), "startfile") else None)
-        copy_btn = QPushButton("Copy version info")
-        info = (f"DiscRip {__version__} · Python {platform.python_version()} · PySide6 {qt} · "
-                f"{platform.system()} {platform.release()}")
-        copy_btn.setToolTip(info)
-        copy_btn.clicked.connect(lambda: QApplication.clipboard().setText(info))
-        row.addWidget(open_btn)
-        row.addWidget(copy_btn)
-        row.addStretch()
-        v.addLayout(row)
-        v.addStretch()
-        self.about_text = text
-        return w
 
     def _preset_combo(self, sec, file_key, name_key, g, blank_label: str = ""):
         """Editable dropdown listing the presets inside the chosen preset file. With blank_label, the

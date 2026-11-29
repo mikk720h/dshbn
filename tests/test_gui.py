@@ -225,16 +225,18 @@ poll_interval_seconds = 2
         cfg, _ = load_config(self.cfg.source)
         self.assertEqual(cfg.behavior.poster_size, 240)
 
-    def test_about_tab_and_window_choice(self):
+    def test_about_window_and_window_choice(self):
         from discrip import __version__
-        from discrip.gui.dialogs import SettingsDialog
-        s = SettingsDialog(self.cfg.source)
-        tabs = [s.tabs.tabText(i) for i in range(s.tabs.count())]
-        self.assertEqual(tabs[-1], "About")
-        text = s.about_text.text()
-        self.assertIn(__version__, s.tabs.widget(s.tabs.count() - 1).findChildren(type(s.about_text))[0].text())
+        from discrip.gui.dialogs import AboutDialog, SettingsDialog
+        about = AboutDialog(self.cfg.source)
+        self.assertEqual(about.windowTitle(), "About DiscRip")
+        labels = [lab.text() for lab in about.findChildren(type(about.about_text))]
+        self.assertIn(f"DiscRip {__version__}", labels)
+        text = about.about_text.text()
         self.assertIn("github.com/mikk720h/dshbn", text)
         self.assertIn(str(self.cfg.source), text)                        # where your settings are
+        s = SettingsDialog(self.cfg.source)
+        self.assertNotIn("About", [s.tabs.tabText(i) for i in range(s.tabs.count())])   # it is under File
         window = s.fields[("behavior", "window")]
         self.assertEqual([window.itemText(i) for i in range(window.count())], ["studio", "new", "classic"])
         self.assertEqual(window.currentText(), "studio")

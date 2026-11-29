@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPalette, QPixmap, QRadialGradient
-from PySide6.QtWidgets import (QFileDialog, QSpinBox, QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QGridLayout, QGroupBox,
+from PySide6.QtWidgets import (QSizePolicy, QFileDialog, QSpinBox, QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QGridLayout, QGroupBox,
                                QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMainWindow, QMenu, QMessageBox,
                                QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QSystemTrayIcon,
                                QTableWidget, QTableWidgetItem, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
@@ -44,6 +44,10 @@ QPushButton#primary { background-color: #3b82f6; color: white; border: none; bor
                       padding: 6px 18px; font-weight: bold; }
 QPushButton#primary:hover { background-color: #2f6fe0; }
 QPushButton#primary:disabled { background-color: #9bb8ea; }
+QLabel#chip { border: 1px solid palette(mid); border-radius: 6px; padding: 3px 10px;
+              color: palette(placeholder-text); }
+QToolButton#menu { padding: 4px 10px; }
+QToolButton#menu::menu-indicator { image: none; width: 0px; }
 """
 
 
@@ -456,9 +460,65 @@ class MainWindow(QMainWindow):
         act = QAction("Check for tool &updates…", self)
         act.triggered.connect(lambda: self.check_updates(quiet=False))
         menu.addAction(act)
+        menu.addSeparator()
+        act = QAction("A&bout DiscRip…", self)
+        act.triggered.connect(self.show_about)
+        menu.addAction(act)
+        self.about_act = act
         act = QAction("&Quit", self)
         act.triggered.connect(self.quit_app)
         menu.addAction(act)
+        if self.studio:
+            self._build_studio_menus()
+
+    def _build_studio_menus(self):
+        """The studio window's menus (File, Disc, Queue, Settings, Help) sit in its top bar, by the name,
+        instead of a menu bar of their own."""
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        from PySide6.QtWidgets import QToolButton
+        bar = self.menuBar()
+
+        def add(title, items):
+            m = bar.addMenu(title)
+            for text, slot in items:
+                if text is None:
+                    m.addSeparator()
+                    continue
+                a = QAction(text, self)
+                a.triggered.connect(slot)
+                m.addAction(a)
+            return m
+        add("&Disc", (("&Rip disc", self.rip_btn.click), ("&Watch", self.watch_btn.click),
+                      ("Rip &later…", self.rip_later_btn.click), ("Watch l&ater…", self.watch_later_btn.click),
+                      (None, None), ("&Extra language…", self.extra_lang_btn.click),
+                      ("Check &subtitles on disc…", self.disc_subs_btn.click)))
+        add("&Queue", (("&Add files…", self.add_files_clicked), ("Add a &folder…", self.add_folder_clicked),
+                       (None, None), ("&Retry failed", self.retry_btn.click),
+                       ("Clear &failed", self.clear_failed_btn.click), ("Clear fi&nished", self.clear_btn.click)))
+        add("&Settings", (("&Settings…", self.open_settings),
+                          ("Check for tool &updates…", lambda: self.check_updates(quiet=False))))
+        repo = "https://github.com/mikk720h/dshbn"
+        add("&Help", (("&Project page", lambda: QDesktopServices.openUrl(QUrl(repo))),
+                      ("&New versions", lambda: QDesktopServices.openUrl(QUrl(repo + "/releases"))),
+                      ("&Report a problem", lambda: QDesktopServices.openUrl(QUrl(repo + "/issues")))))
+        self.studio_menu_buttons = []
+        at = self._studio_header.indexOf(self._studio_name) + 1
+        for i, a in enumerate(bar.actions()):
+            b = QToolButton()
+            b.setText(a.text())
+            b.setMenu(a.menu())
+            b.setPopupMode(QToolButton.InstantPopup)
+            b.setAutoRaise(True)
+            b.setObjectName("menu")
+            self._studio_header.insertWidget(at + i, b)
+            self.studio_menu_buttons.append(b)
+        self._studio_header.insertSpacing(at, 12)
+        bar.hide()                                       # the menus are in the top bar now
+
+    def show_about(self):
+        from discrip.gui.dialogs import AboutDialog
+        AboutDialog(self.cfg.source, self).exec()
 
     def _build_progress_new(self, pg):
         """Ripping on the left, encoding on the right, each with its own poster; the disc's steps
@@ -632,14 +692,29 @@ class MainWindow(QMainWindow):
             lab.setWordWrap(True)
             lab.setAlignment(Qt.AlignTop | Qt.AlignLeft)
             return lab
+        from discrip.gui.newview import CpuMeter
         h = self._studio_header
+        icon = QLabel()
+        icon.setPixmap(disc_icon(24).pixmap(24, 24))
+        h.addWidget(icon)
         name = QLabel("DiscRip")
         f = name.font()
         f.setPointSizeF(f.pointSizeF() * 1.35)
         f.setBold(True)
         name.setFont(f)
         h.addWidget(name)
+        self._studio_name = name                         # the menus go right after it
         h.addStretch()
+        self.studio_status = QLabel("")                  # Watching drive E: / Ripping / Encoding / Idle
+        self.studio_status.setObjectName("chip")
+        self.studio_status.setTextFormat(Qt.RichText)
+        self.studio_cpu = QLabel("")
+        self.studio_cpu.setObjectName("chip")
+        self.studio_cpu.setToolTip("How busy the processor is (encoding uses all of it)")
+        self._cpu = CpuMeter()
+        for chip in (self.studio_status, self.studio_cpu):
+            h.addWidget(chip)
+        h.addSpacing(8)
         self.rip_btn.setObjectName("primary")
         for b in (self.rip_btn, self.watch_btn, self.pause_btn, self.cancel_btn):
             h.addWidget(b)
@@ -658,37 +733,84 @@ class MainWindow(QMainWindow):
             left.addWidget(lab)
             left.addSpacing(10)
         left.addStretch()
-        space = QFrame()
-        space.setObjectName("card")
-        sl = QVBoxLayout(space)
-        self.studio_space = rich()
-        self.studio_space_bar = QProgressBar()
-        self.studio_space_bar.setRange(0, 1000)
-        self.studio_space_bar.setTextVisible(False)
-        self.studio_space_bar.setFixedHeight(8)
+        space, sl, _ = self._studio_card("Storage")   # like Explorer: icon, name, bar, free
+        self._space_layout = sl
+        self._space_rows: list = []
+        self.studio_space = QLabel("Looking…")
+        self.studio_space.setStyleSheet("color: palette(placeholder-text);")
         sl.addWidget(self.studio_space)
-        sl.addWidget(self.studio_space_bar)
         left.addWidget(space)
 
+        from PySide6.QtWidgets import QScrollArea
+        from discrip.gui.newview import TonightLanes
         right = self._studio_right
-        right.setSpacing(6)
-        self.studio_files, self.studio_preset = rich(), rich()
+        right.setSpacing(12)
+        card, lay, top = self._studio_card("Encode settings")
+        self.studio_preset_chip = QLabel("")
+        self.studio_preset_chip.setObjectName("chip")
+        self.studio_preset_chip.setMaximumWidth(112)       # a long preset name is cut short, not the title
+        top.addWidget(self.studio_preset_chip)
+        self.studio_preset_grid = QGridLayout()
+        self.studio_preset_grid.setHorizontalSpacing(14)
+        self.studio_preset_grid.setVerticalSpacing(4)
+        lay.addLayout(self.studio_preset_grid)
+        self.studio_preset = QLabel("")                 # other presets (DVD, series), when set
+        self.studio_preset.setStyleSheet("color: palette(placeholder-text);")
+        self.studio_preset.setWordWrap(True)
+        lay.addWidget(self.studio_preset)
+        right.addWidget(card)
+
+        card, lay, _ = self._studio_card("Files it will make")
+        self.studio_files = QLabel("")
+        self.studio_files.setTextFormat(Qt.RichText)
         self.studio_files.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        for title, lab in (("Files it will make", self.studio_files), ("Encode settings", self.studio_preset)):
-            right.addWidget(head(title))
-            right.addWidget(lab)
-            right.addSpacing(10)
-        right.addWidget(head("Season"))
-        self.box_squares.columns = 14                   # wraps onto more rows in the narrow pane
-        for w in (self.box_label, self.box_squares, self.box_next):
-            right.addWidget(w)
-        right.addStretch()
+        self.studio_files.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        mono = self.studio_files.font()
+        mono.setFamilies(["Consolas", "Cascadia Mono", "DejaVu Sans Mono", "monospace"])
+        self.studio_files.setFont(mono)
+        files_scroll = QScrollArea()                    # long names scroll sideways, like the design
+        files_scroll.setWidget(self.studio_files)
+        files_scroll.setWidgetResizable(True)
+        files_scroll.setFrameShape(QFrame.NoFrame)
+        files_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        files_scroll.setMinimumHeight(40)
+        files_scroll.setMaximumHeight(150)
+        self.studio_files_scroll = files_scroll
+        lay.addWidget(files_scroll)
+        right.addWidget(card)
+
+        card, lay, top = self._studio_card("Tonight")
+        self.studio_done_at = QLabel("")
+        self.studio_done_at.setTextFormat(Qt.RichText)
+        self.studio_done_at.setStyleSheet("color: palette(placeholder-text);")
+        top.addWidget(self.studio_done_at)
+        self.tonight = TonightLanes()
+        lay.addWidget(self.tonight)
+        self.tonight_card = card
+        right.addWidget(card)
+
+        card, lay, top = self._studio_card("Season")
+        self.season_title = card.findChild(QLabel, "cardTitle")
+        self.season_count = QLabel("")
+        self.season_count.setStyleSheet("color: palette(placeholder-text);")
+        top.addWidget(self.season_count)
+        self.box_squares.columns = 7                    # big squares, seven to a row, like the design
+        self.box_squares.cell = 36
+        self.box_label.hide()                           # the card's title says it
+        lay.addWidget(self.box_squares)
+        self.box_next.setStyleSheet("color: palette(placeholder-text);")
+        lay.addWidget(self.box_next)
+        self.season_card = card
+        right.addWidget(card)
+        right.addSpacing(6)
         self.shutdown_box.setText("Shut down the PC when done")
-        self.mail_box.setText("E-mail me when done")
+        self.mail_box.setText("E-mail me when encodes finish")
         right.addWidget(self.shutdown_box)
         right.addWidget(self.mail_box)
+        right.addStretch()
         self._space_at = None                           # when the free space was last looked up
         self._space = None
+        self._preset_seen = None                        # (file, name, mtime) the settings card shows
         self._show_studio_drives()
         self._refresh_studio()
 
@@ -708,6 +830,27 @@ class MainWindow(QMainWindow):
             lines.append(f"<b>{name}</b><br>{state}")
         self.studio_drives.setText("<br><br>".join(lines) or f"<span style='color:{WAIT_C}'>Looking for drives…</span>")
 
+    def _show_studio_status(self, jobs):
+        """The chips in the top bar: what DiscRip is doing, and how busy the processor is."""
+        from discrip.gui.newview import WAIT_C, WORK_C
+        here = next((d for d in self.drives if d.source == self.source), None)
+        drive = (here.device or here.drive_name) if here is not None else ""
+        drive = drive or self.source
+        if proc.user_paused():
+            text, colour = "Paused", WAIT_C
+        elif self.watching:
+            text, colour = f"Watching drive {drive}", WORK_C
+        elif self.rip_thread is not None:
+            text, colour = f"Ripping from {drive}", WORK_C
+        elif any(j.status == RUNNING for j in jobs):
+            text, colour = "Encoding", WORK_C
+        else:
+            text, colour = "Idle", WAIT_C
+        self.studio_status.setText(f"<span style='color:{colour}'>●</span> {text}")
+        cpu = self._cpu.sample()
+        self.studio_cpu.setText(f"CPU {cpu:.0f}%" if cpu is not None else "")
+        self.studio_cpu.setVisible(cpu is not None)
+
     def _studio_names(self):
         """The show's name over the disc card: the same as over the Ripping side."""
         if self.studio:
@@ -722,6 +865,7 @@ class MainWindow(QMainWindow):
         label = lambda j: escape(j.label or Path(j.dst).stem)  # noqa: E731
         self._studio_names()
         self._show_studio_drives()
+        self._show_studio_status(jobs)
         enc_id, enc_f = getattr(self, "_enc_fraction", ("", None))
         lines = []
         for j in (j for j in jobs if j.status == RUNNING):
@@ -756,55 +900,153 @@ class MainWindow(QMainWindow):
         else:
             self.studio_files.setText(f"<span style='color:{WAIT_C}'>The file names show here once a disc "
                                       "is ripping.</span>")
-        hb = self.cfg.handbrake
-        rows = [f"Preset: <b>{escape(hb.preset_name or 'your HandBrake preset')}</b>"]
-        if hb.dvd_preset_name:
-            rows.append(f"DVD: {escape(hb.dvd_preset_name)}")
-        if hb.series_preset_name:
-            rows.append(f"Series: {escape(hb.series_preset_name)}")
-        rows.append(f"Files: .{escape(hb.output_ext)}")
-        self.studio_preset.setText("<br>".join(rows))
+        bar = self.studio_files_scroll.horizontalScrollBar().sizeHint().height()
+        self.studio_files_scroll.setFixedHeight(min(150, self.studio_files.sizeHint().height() + bar + 2))
+        self._show_preset()
+        self._show_tonight(jobs)
+        self._show_season(jobs)
         self._show_space()
 
+    def _studio_card(self, title):
+        """A rounded card with a bold title; returns (card, its layout, the title row to add to)."""
+        from PySide6.QtWidgets import QFrame
+        card = QFrame()
+        card.setObjectName("card")
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(12, 10, 12, 12)
+        lay.setSpacing(6)
+        top = QHBoxLayout()
+        name = QLabel(title)
+        name.setObjectName("cardTitle")
+        f = name.font()
+        f.setBold(True)
+        name.setFont(f)
+        name.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)   # the title is never squeezed by a chip
+        card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)  # cards don't stretch taller
+        top.addWidget(name)
+        top.addStretch()
+        lay.addLayout(top)
+        return card, lay, top
+
+    def _show_preset(self):
+        """Encode settings: Video, Size, Audio and Container, read from your HandBrake preset."""
+        from discrip import handbrake
+        from discrip.config import handbrake_gui_presets
+        hb = self.cfg.handbrake
+        path = hb.preset_file or handbrake_gui_presets()
+        try:
+            seen = (str(path), hb.preset_name, Path(path).stat().st_mtime)
+        except (OSError, TypeError):
+            seen = (str(path), hb.preset_name, None)
+        if seen == self._preset_seen:
+            return
+        self._preset_seen = seen
+        try:
+            rows = handbrake.describe_preset(handbrake.load_preset(path, hb.preset_name))
+        except Exception:  # noqa: BLE001 - a missing preset is shown, not raised
+            rows = [("Preset", "not found: check Settings → HandBrake")]
+        grid = self.studio_preset_grid
+        while grid.count():
+            w = grid.takeAt(0).widget()
+            if w is not None:
+                w.deleteLater()
+        for r, (what, how) in enumerate(rows):
+            key = QLabel(what)
+            key.setStyleSheet("color: palette(placeholder-text);")
+            val = QLabel(how)
+            val.setWordWrap(True)
+            grid.addWidget(key, r, 0, Qt.AlignTop)
+            grid.addWidget(val, r, 1)
+        grid.setColumnStretch(1, 1)
+        chip = hb.preset_name or "HandBrake preset"
+        self.studio_preset_chip.setText(self.studio_preset_chip.fontMetrics().elidedText(chip, Qt.ElideRight, 88))
+        self.studio_preset_chip.setToolTip(f"{chip}\n{path}")    # the whole name, if the chip cut it short
+        more = []
+        if hb.dvd_preset_name:
+            more.append(f"DVDs: {hb.dvd_preset_name}")
+        if hb.series_preset_name:
+            more.append(f"Series: {hb.series_preset_name}")
+        self.studio_preset.setText(" · ".join(more))
+        self.studio_preset.setVisible(bool(more))
+
+    def _show_tonight(self, jobs):
+        """Tonight: the rip and the encodes of this disc on one clock, and when it should all be done."""
+        from datetime import datetime
+        d = self._disc
+        now = time.time()
+
+        def stamp(text):
+            try:
+                return datetime.strptime(text, "%Y-%m-%d %H:%M:%S").timestamp()
+            except (TypeError, ValueError):
+                return None
+        start = stamp((d or {}).get("since")) if d else None
+        left = getattr(self, "_all_left", None)              # seconds until every encode is done
+        if start is None:
+            mine = [j for j in jobs if j.status in (RUNNING, PENDING)]
+            starts = [t for t in (stamp(getattr(j, "started", "")) for j in jobs if j.status == RUNNING) if t]
+            if not mine or not starts:
+                self.tonight_card.setVisible(False)
+                return
+            start = min(starts)
+        self.tonight_card.setVisible(True)
+        mine = self._disc_jobs(jobs) if d else []
+        if d is not None and d.get("stage") in ("scan", "rip"):
+            eta = getattr(self, "_rip_left", None)
+            rip_end = now + eta if eta else None
+        else:
+            made = [t for t in (stamp(getattr(j, "created", "")) for j in mine) if t]
+            rip_end = max(made) if made else now
+        started = [t for t in (stamp(getattr(j, "started", "")) for j in mine) if t]
+        enc_start = min(started) if started else None
+        end = now + left if left else max(now, rip_end or now)
+        if rip_end and rip_end > end:
+            end = rip_end
+        self.tonight.set_times(start, now, rip_end, enc_start, end)
+        when = datetime.fromtimestamp(end).strftime("%H:%M")
+        self.studio_done_at.setText(f"all done ~ <b>{when}</b>" if left or rip_end else "")
+
+    def _show_season(self, jobs):
+        """Season card: the show's season, how many episodes are in your library, the squares."""
+        from discrip.gui import newview
+        s = self._store().active()
+        squares, nxt = newview.box_states(s, jobs)
+        self.season_card.setVisible(bool(squares))
+        if not squares:
+            return
+        self.season_title.setText(f"Season {s.season}" if s.season else "Season")
+        self.season_title.setToolTip(s.show)
+        self.box_squares.set_squares(squares)
+        self.box_squares.setVisible(True)
+        done = sum(state == "done" for _, state in squares)
+        self.season_count.setText(f"{done} / {len(squares)}")
+        self.box_next.setText(nxt[:1].upper() + nxt[1:] if nxt else "")
+
     def _show_space(self):
-        """Free space in the library folders, looked up in the background once a minute (a network
-        drive can take a while to answer)."""
-        import shutil
+        """The drives your rips, films and shows are on, like Explorer shows them: icon, name, a bar
+        and how much is free. Looked up in the background once a minute (a NAS can be slow to wake)."""
+        from discrip.gui.newview import DriveRow, drive_space
         now = time.monotonic()
         if self._space_at is None or now - self._space_at > 60:
             self._space_at = now
-            folders = [("Movies", self.cfg.paths.output_dir)]
-            if self.cfg.paths.series_dir and self.cfg.paths.series_dir != self.cfg.paths.output_dir:
-                folders.append(("TV", self.cfg.paths.series_dir))
+            p = self.cfg.paths
+            folders = [("Rips", p.rip_dir), ("Movies", p.output_dir), ("TV", p.series_dir)]
 
             def work():
-                found = []
-                for name, folder in folders:
-                    path = Path(folder)
-                    while not path.exists() and path.parent != path:
-                        path = path.parent
-                    try:
-                        found.append((name, str(folder), shutil.disk_usage(path)))
-                    except OSError:
-                        found.append((name, str(folder), None))
-                self._space = found
+                self._space = drive_space(folders)
             threading.Thread(target=work, name="free-space", daemon=True).start()
         if not self._space:
-            self.studio_space.setText("Library")
             return
-        from html import escape
-        lines = []
-        for name, folder, usage in self._space:            # the folder's own name; the whole path as a tip
-            where = escape(Path(folder).name or folder)
-            if usage is None:
-                lines.append(f"<b>{name}</b> ({where}): not reachable")
-            else:
-                lines.append(f"<b>{name}</b> ({where}): {usage.free / 1e9:,.0f} GB free of "
-                             f"{usage.total / 1e12:.1f} TB")
-        self.studio_space.setText("<br>".join(lines))
-        self.studio_space.setToolTip("\n".join(f"{name}: {folder}" for name, folder, _ in self._space))
-        first = self._space[0][2]
-        self.studio_space_bar.setValue(int(1000 * first.used / first.total) if first and first.total else 0)
+        self.studio_space.hide()
+        while len(self._space_rows) < len(self._space):
+            row = DriveRow()
+            self._space_layout.addWidget(row)
+            self._space_rows.append(row)
+        for row, d in zip(self._space_rows, self._space):
+            row.show_drive(d)
+            row.show()
+        for row in self._space_rows[len(self._space):]:
+            row.hide()
 
     def wrong_show(self):
         """The poster shows another show than this disc's: pick the right one from a list of five."""
@@ -1337,6 +1579,7 @@ class MainWindow(QMainWindow):
             known = getattr(self, "_rip_known_eta", None)
             if known is not None:           # from the rip itself: drive pauses counted
                 eta = known
+            self._rip_left = eta            # for Tonight in the studio window
             if eta is not None and fraction < 1.0:
                 from datetime import datetime, timedelta
                 end = datetime.now() + timedelta(seconds=eta)
@@ -1930,6 +2173,7 @@ class MainWindow(QMainWindow):
         from datetime import datetime, timedelta
         waiting = [j for j in jobs if j.status == PENDING]
         running = [j for j in jobs if j.status == RUNNING]
+        self._all_left = None
         if not waiting and not running:
             self.total_label.setText("")
             return
@@ -1938,6 +2182,7 @@ class MainWindow(QMainWindow):
         if self._enc_rate:
             seconds = (self._enc_eta or 0) + sum((j.expected_duration or 0) for j in waiting) * self._enc_rate
             if seconds > 0:
+                self._all_left = seconds
                 end = datetime.now() + timedelta(seconds=seconds)
                 text += f", about {fmt_duration(seconds)} — done around {end:%H:%M}"
         if self.queue.is_ripping and not self.cfg.behavior.encode_while_ripping:

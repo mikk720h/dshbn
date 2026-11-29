@@ -2,6 +2,22 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.7.1 — 2026-11-29
+
+### New
+- **Storage like Explorer**: each drive your rips, films and shows are on gets one row with its icon, name
+  ("M1 (\\\\NAS) (Z:)", "Work (W:)"), a blue bar (red when over 90% full) and "19.0 TB free of 52.3 TB",
+  counted the way Explorer counts. Films and shows on the same drive show once.
+- **The right pane as cards**, like the design: *Encode settings* (Video, Size, Audio, Container read from
+  your HandBrake preset, with the preset's name as a chip), *Files it will make* (scrolls sideways for long
+  names), *Tonight* (the rip and the encodes on one clock, "all done ~ 22:40") and *Season* ("5 / 14" with
+  big squares, seven to a row, and what's next).
+- **Menus in the top bar**: File, Disc, Queue, Settings and Help sit beside the show's name, with status and
+  CPU chips, like the design.
+
+### Changed
+- **About DiscRip** moved from Settings to **File → About DiscRip…**.
+
 ## v0.7.0 — 2026-11-29
 
 ### New

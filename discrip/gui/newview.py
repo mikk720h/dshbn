@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QSizePolicy, QWidget
 
 from discrip.jobqueue import DONE, FAILED, PENDING, RUNNING
@@ -288,6 +288,230 @@ def disc_progress(rows, rip_fraction: float = 0.0, enc_fraction: float | None = 
     return sum(parts) / len(parts) if parts else None
 
 
+def fmt_bytes(n: float) -> str:
+    """Sizes the way Explorer shows them (1 TB = 1024 GB), three figures: 2.53 TB, 19.0 TB, 512 GB."""
+    import math
+    for unit, size in (("TB", 1024 ** 4), ("GB", 1024 ** 3), ("MB", 1024 ** 2), ("KB", 1024)):
+        if n >= size:
+            v = n / size
+            digits = 2 if v < 10 else 1 if v < 100 else 0
+            v = math.floor(v * 10 ** digits + 1e-9) / 10 ** digits     # cut off, like Explorer
+            return f"{v:.{digits}f} {unit}"
+    return f"{n:.0f} bytes"
+
+
+def drive_title(root: str, label: str = "", remote: str = "") -> str:
+    """A drive's name the way Explorer writes it: 'Work (W:)', 'M1 (\\\\Mikkel-NAS) (Z:)'."""
+    letter = root.rstrip("\\/") or root
+    if remote.startswith("\\\\"):
+        parts = remote.strip("\\").split("\\")
+        server, share = parts[0], (parts[1] if len(parts) > 1 else "")
+        return f"{share or label or server} (\\\\{server}) ({letter})"
+    if len(letter) == 2 and letter[1] == ":":
+        return f"{label or 'Local Disk'} ({letter})"
+    return label or root                                  # Linux: the mount point
+
+
+def volume_info(root: str) -> tuple[str, str]:
+    """(volume label, network path) of a drive on Windows: ('M1', '\\\\Mikkel-NAS\\M1'); ('', '')
+    elsewhere or when it can't be read."""
+    import sys
+    if sys.platform != "win32":
+        return "", ""
+    import ctypes
+    label, remote = "", ""
+    try:
+        buf = ctypes.create_unicode_buffer(261)
+        if ctypes.windll.kernel32.GetVolumeInformationW(ctypes.c_wchar_p(root), buf, 261, None, None, None,
+                                                        None, 0):
+            label = buf.value
+    except (OSError, AttributeError):
+        pass
+    try:
+        size = ctypes.c_ulong(1024)
+        buf = ctypes.create_unicode_buffer(1024)
+        if ctypes.windll.mpr.WNetGetConnectionW(ctypes.c_wchar_p(root.rstrip("\\/")), buf, ctypes.byref(size)) == 0:
+            remote = buf.value
+    except (OSError, AttributeError):
+        pass
+    return label, remote
+
+
+def drive_space(folders) -> list[dict]:
+    """[{root, title, uses: [(name, folder)], total, free}] for the drives the folders are on, each
+    drive once (Movies and TV on the same NAS share one row). total/free are None when the drive
+    can't be reached. folders: [(name, path)]. Slow on a sleeping network drive: call it in a thread."""
+    import shutil
+    from pathlib import Path
+    drives: dict[str, dict] = {}
+    for name, folder in folders:
+        if not folder:
+            continue
+        path = Path(folder)
+        root = path.anchor or "/"
+        d = drives.get(root)
+        if d is None:
+            probe = path
+            while not probe.exists() and probe.parent != probe:
+                probe = probe.parent
+            try:
+                usage = shutil.disk_usage(probe)
+                total, free = usage.total, usage.free
+            except OSError:
+                total = free = None
+            label, remote = volume_info(root)
+            d = drives[root] = {"root": root, "title": drive_title(root, label, remote), "uses": [],
+                                "total": total, "free": free}
+        d["uses"].append((name, str(folder)))
+    return list(drives.values())
+
+
+class DriveRow(QWidget):
+    """One drive like in Explorer: its icon, its name, a bar of how full it is, 'x free of y'."""
+
+    def __init__(self, parent=None):
+        from PySide6.QtWidgets import QGridLayout, QProgressBar
+        super().__init__(parent)
+        g = QGridLayout(self)
+        g.setContentsMargins(0, 2, 0, 2)
+        g.setHorizontalSpacing(8)
+        g.setVerticalSpacing(2)
+        self.icon = QLabel()
+        self.title = QLabel()
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 1000)
+        self.bar.setTextVisible(False)
+        self.bar.setFixedHeight(12)
+        self.free = QLabel()
+        self.free.setStyleSheet("color: palette(placeholder-text);")
+        g.addWidget(self.icon, 0, 0, 3, 1, Qt.AlignVCenter)
+        g.addWidget(self.title, 0, 1)
+        g.addWidget(self.bar, 1, 1)
+        g.addWidget(self.free, 2, 1)
+        g.setColumnStretch(1, 1)
+        self.root = ""
+
+    def show_drive(self, d: dict) -> None:
+        from PySide6.QtCore import QFileInfo
+        from PySide6.QtWidgets import QFileIconProvider
+        if d["root"] != self.root:
+            self.root = d["root"]
+            self.icon.setPixmap(QFileIconProvider().icon(QFileInfo(d["root"])).pixmap(32, 32))
+        self.title.setText(d["title"])
+        self.setToolTip("\n".join(f"{name}: {folder}" for name, folder in d["uses"]))
+        if d["total"]:
+            used = 1 - d["free"] / d["total"]
+            self.bar.setValue(int(used * 1000))
+            red = used > 0.9                                   # nearly full: red, like Explorer
+            self.bar.setStyleSheet("QProgressBar { border: 1px solid palette(mid); background: palette(base); }"
+                                   f"QProgressBar::chunk {{ background-color: {BAD_C if red else '#26a0da'}; }}")
+            self.free.setText(f"{fmt_bytes(d['free'])} free of {fmt_bytes(d['total'])}")
+        else:
+            self.bar.setValue(0)
+            self.free.setText("can't be reached")
+
+
+class TonightLanes(QWidget):
+    """Two lanes, Rip and Encode, on one clock: done (blue) up to now, still to come (grey) after it,
+    with the times underneath. set_times(start, now, rip_end, enc_start, end) in seconds since the epoch;
+    rip_end / enc_start may be None (not known yet)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.times = None
+        self.setMinimumHeight(64)
+
+    def set_times(self, start, now, rip_end, enc_start, end) -> None:
+        self.times = (start, now, rip_end, enc_start, end)
+        self.update()
+
+    def paintEvent(self, _event):
+        import time as _time
+        from PySide6.QtCore import QRectF
+        if not self.times:
+            return
+        start, now, rip_end, enc_start, end = self.times
+        end = max(end, now + 60, start + 60)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        muted = self.palette().placeholderText().color()
+        fm = p.fontMetrics()
+        left = max(fm.horizontalAdvance(t) for t in ("Rip", "Encode")) + 10   # room for the lane names
+        width = self.width() - left - 4
+        x = lambda t: left + width * (min(max(t, start), end) - start) / (end - start)  # noqa: E731
+        track = QColor(self.palette().mid().color())
+        blue = QColor(WORK_C)
+        for row, name, a, b in ((0, "Rip", start, rip_end), (1, "Encode", enc_start, end)):
+            y = 6 + row * 22
+            p.setPen(muted)
+            p.drawText(QRectF(0, y - 3, left, 18), Qt.AlignVCenter | Qt.AlignLeft, name)
+            p.setPen(Qt.NoPen)
+            p.setBrush(track)
+            p.drawRoundedRect(QRectF(left, y, width, 12), 4, 4)
+            if a is None:
+                continue
+            b = b if b is not None else now
+            p.setBrush(QColor(track.lighter(140)))
+            p.drawRoundedRect(QRectF(x(a), y, max(4, x(b) - x(a)), 12), 4, 4)   # all of it, planned
+            done = QColor(blue)
+            if row == 1:
+                done.setAlpha(190)
+            p.setBrush(done)
+            p.drawRoundedRect(QRectF(x(a), y, max(4, x(min(b, now)) - x(a)), 12), 4, 4)   # done so far
+        p.setPen(muted)
+        f = p.font()
+        f.setPointSizeF(f.pointSizeF() * 0.9)
+        p.setFont(f)
+        marks = [(start, _time.strftime("%H:%M", _time.localtime(start))), (now, "now"),
+                 (end, _time.strftime("%H:%M", _time.localtime(end)))]
+        last = -100
+        for t, text in marks:
+            w = p.fontMetrics().horizontalAdvance(text) + 4
+            cx = min(max(x(t), left + w / 2), self.width() - w / 2)   # kept inside the widget
+            if cx - last < w + 6:                              # don't print labels over each other
+                continue
+            p.drawText(QRectF(cx - w / 2, 50, w, 14), Qt.AlignCenter, text)
+            last = cx
+        p.end()
+
+
+class CpuMeter:
+    """How busy the processor is, in % since the last sample (Windows: GetSystemTimes; Linux:
+    /proc/stat). sample() is None the first time and where it can't be read."""
+
+    def __init__(self):
+        self._last = self._times()
+
+    @staticmethod
+    def _times() -> tuple[int, int] | None:
+        """(busy, total) processor time so far."""
+        import sys
+        try:
+            if sys.platform == "win32":
+                import ctypes
+                from ctypes import wintypes
+                idle, kernel, user = wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME()
+                if not ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel),
+                                                             ctypes.byref(user)):
+                    return None
+                val = lambda ft: (ft.dwHighDateTime << 32) | ft.dwLowDateTime  # noqa: E731
+                total = val(kernel) + val(user)          # kernel time includes the idle time
+                return total - val(idle), total
+            with open("/proc/stat", encoding="ascii") as f:
+                nums = [int(x) for x in f.readline().split()[1:]]
+            idle = nums[3] + (nums[4] if len(nums) > 4 else 0)
+            return sum(nums) - idle, sum(nums)
+        except (OSError, ValueError, AttributeError, IndexError):
+            return None
+
+    def sample(self) -> float | None:
+        now, last = self._times(), self._last
+        self._last = now
+        if now is None or last is None or now[1] <= last[1]:
+            return None
+        return min(100.0, max(0.0, 100.0 * (now[0] - last[0]) / (now[1] - last[1])))
+
+
 class RingDisc(SpinningDisc):
     """The studio window's disc beside the show's name: the same live disc, with a ring around it
     that fills blue as the disc gets done, and a glowing spark at the head of the blue arc."""
@@ -404,14 +628,15 @@ class BoxSquares(QWidget):
         super().__init__(parent)
         self.squares: list[tuple[int, str]] = []
         self.columns = 0                    # 0 = one row; more: wrap onto rows of that many
+        self.cell = 16                      # the size of one square with its gap
         self.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
         self.setFixedHeight(16)
 
     def set_squares(self, squares) -> None:
         self.squares = list(squares)
         per_row = self.columns or max(1, len(self.squares))
-        self.setMinimumWidth(min(len(self.squares), per_row) * 16)
-        self.setFixedHeight(max(1, -(-len(self.squares) // per_row)) * 16)
+        self.setMinimumWidth(min(len(self.squares), per_row) * self.cell)
+        self.setFixedHeight(max(1, -(-len(self.squares) // per_row)) * self.cell)
         self.setToolTip("  ".join(f"E{n:02d}: {'in library' if s == 'done' else 'working on it' if s == 'now' else 'failed' if s == 'failed' else 'not ripped yet'}"
                                   for n, s in self.squares[:40]))
         self.update()
@@ -421,15 +646,20 @@ class BoxSquares(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         per_row = self.columns or max(1, len(self.squares))
         for i, (_, state) in enumerate(self.squares):
-            x, y = (i % per_row) * 16, (i // per_row) * 16
+            c = self.cell
+            x, y = (i % per_row) * c, (i // per_row) * c
             color = QColor(STATE_COLORS.get(state, WAIT_C))
             if state == "todo":
-                p.setPen(color)
+                pen = QPen(color)
+                if c > 20:                                     # big squares: a dashed outline
+                    pen.setStyle(Qt.DashLine)
+                p.setPen(pen)
                 p.setBrush(Qt.NoBrush)
             else:
                 p.setPen(Qt.NoPen)
                 p.setBrush(color)
-            p.drawRoundedRect(x + 1, y + 1, 13, 13, 3, 3)
+            r = 3 if c <= 20 else 6
+            p.drawRoundedRect(x + 1, y + 1, c - 3, c - 3, r, r)
         p.end()
 
 
