@@ -366,6 +366,35 @@ eject_when_done = false
         cancelled.assert_called_once()
         win.rip_thread = None
 
+    def test_disc_spins_while_it_is_read(self):
+        from discrip import proc
+        win = self._open()
+        spin = win.disc_spin
+        win.drives = []
+        win._update_disc_spin()
+        self.assertEqual(spin.state, "empty")                                   # no disc: an outline
+        win.drives = [SimpleNamespace(source=win.source, has_disc=True, disc_name="FIREFLY", drive_name="BD",
+                                      device="E:")]
+        win._update_disc_spin()
+        self.assertEqual(spin.state, "still")                                   # a disc in, not read
+        win.rip_thread = SimpleNamespace(is_alive=lambda: False)
+        win._update_disc_spin()
+        self.assertEqual(spin.state, "spinning")
+        self.assertTrue(spin._timer.isActive())                                # live: it turns by itself
+        before = spin.angle
+        spin._tick()
+        self.assertNotEqual(spin.angle, before)
+        with mock.patch.object(proc, "user_paused", return_value=True):
+            win._update_disc_spin()
+        self.assertEqual(spin.state, "still")                                   # paused: it stops
+        self.assertFalse(spin._timer.isActive())
+        win.rip_thread = None
+        spin.grab()                                                             # it paints in every state
+        spin.set_state("spinning")
+        spin.grab()
+        spin.set_state("empty")
+        spin.grab()
+
     def test_asks_before_renaming_library_files(self):
         from PySide6.QtWidgets import QMessageBox
         from discrip import pipeline, series

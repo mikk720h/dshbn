@@ -2,6 +2,13 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.6.4 — 2026-11-29
+
+### New
+- **A live spinning disc** beside the Disc box (Drive, Disc is a, Languages): it turns while the drive
+  reads the disc (scan and rip), stops when you pause, stands still when a disc is in but not being read,
+  and is a faint outline when the drive is empty.
+
 ## v0.6.3 — 2026-11-29
 
 ### New

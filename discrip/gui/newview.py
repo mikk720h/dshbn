@@ -180,6 +180,87 @@ def box_states(session, jobs) -> tuple[list[tuple[int, str]], str]:
 
 # --------------------------------------------------------------------------- widgets
 
+class SpinningDisc(QWidget):
+    """A live disc beside the Disc box: it turns while the drive reads the disc (scan and rip), stands
+    still when a disc is in but not being read, and is a faint outline when the drive is empty."""
+
+    FPS = 30
+    TURN = 9.0                          # degrees per frame: about one turn every 1.3 s
+
+    def __init__(self, size: int = 76, parent=None):
+        from PySide6.QtCore import QTimer
+        super().__init__(parent)
+        self.setFixedSize(size, size)
+        self.state = "empty"            # empty | still | spinning
+        self.angle = 0.0
+        self._timer = QTimer(self)
+        self._timer.setInterval(1000 // self.FPS)
+        self._timer.timeout.connect(self._tick)
+        self.setToolTip("No disc in the drive")
+
+    def set_state(self, state: str) -> None:
+        if state == self.state:
+            return
+        self.state = state
+        self.setToolTip({"empty": "No disc in the drive", "still": "A disc is in the drive",
+                         "spinning": "The drive is reading the disc"}[state])
+        if state == "spinning":
+            self._timer.start()
+        else:
+            self._timer.stop()
+        self.update()
+
+    def _tick(self) -> None:
+        self.angle = (self.angle + self.TURN) % 360
+        self.update()
+
+    def paintEvent(self, _event):
+        from PySide6.QtCore import QPointF, QRectF
+        from PySide6.QtGui import QBrush, QConicalGradient, QPen, QRadialGradient
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        side = min(self.width(), self.height()) - 4
+        r = side / 2
+        c = QPointF(self.width() / 2, self.height() / 2)
+        if self.state == "empty":       # an empty drive: just the outline of where a disc goes
+            pen = QPen(QColor(WAIT_C))
+            pen.setStyle(Qt.DashLine)
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            p.drawEllipse(c, r, r)
+            p.drawEllipse(c, r * 0.16, r * 0.16)
+            p.end()
+            return
+        p.translate(c)
+        p.rotate(self.angle)
+        disc = QRadialGradient(QPointF(0, 0), r)            # silver, a little darker at the rim
+        disc.setColorAt(0.0, QColor("#f4f4f4"))
+        disc.setColorAt(0.75, QColor("#d9dce1"))
+        disc.setColorAt(1.0, QColor("#a9adb5"))
+        p.setPen(QPen(QColor("#8a8f98"), 1))
+        p.setBrush(QBrush(disc))
+        p.drawEllipse(QPointF(0, 0), r, r)
+        sheen = QConicalGradient(QPointF(0, 0), 0)           # the rainbow shine of the data side
+        for at, col in ((0.0, "#ffffff00"), (0.08, "#7fd3ff90"), (0.16, "#c69cff80"), (0.24, "#ffffff00"),
+                        (0.5, "#ffffff00"), (0.58, "#ffe08a90"), (0.66, "#8affc480"), (0.74, "#ffffff00"),
+                        (1.0, "#ffffff00")):
+            qc = QColor(col[:7])
+            qc.setAlpha(int(col[7:], 16))
+            sheen.setColorAt(at, qc)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(sheen))
+        p.drawEllipse(QPointF(0, 0), r * 0.97, r * 0.97)
+        mark = QColor(WORK_C if self.state == "spinning" else WAIT_C)   # a printed stripe: you see it turn
+        p.setBrush(mark)
+        p.drawPie(QRectF(-r * 0.92, -r * 0.92, r * 1.84, r * 1.84), 80 * 16, 20 * 16)
+        p.setBrush(QColor("#e8e8e8"))                        # the clear ring and the hole
+        p.setPen(QPen(QColor("#8a8f98"), 1))
+        p.drawEllipse(QPointF(0, 0), r * 0.32, r * 0.32)
+        p.setBrush(self.palette().window())
+        p.drawEllipse(QPointF(0, 0), r * 0.14, r * 0.14)
+        p.end()
+
+
 class StepStrip(QWidget):
     """Scan › Identify › Review › Rip › Encode › Done as small coloured chips."""
 

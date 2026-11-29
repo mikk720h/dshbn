@@ -171,7 +171,12 @@ class MainWindow(QMainWindow):
         root = QVBoxLayout(central)
 
         top = QGroupBox("Disc")
-        g = QGridLayout(top)
+        from discrip.gui.newview import SpinningDisc
+        outer = QHBoxLayout(top)
+        self.disc_spin = SpinningDisc()             # turns while the drive reads the disc
+        outer.addWidget(self.disc_spin, 0, Qt.AlignVCenter)
+        g = QGridLayout()
+        outer.addLayout(g, 1)
         self.drive_combo = QComboBox()
         self.drive_combo.setMinimumWidth(320)
         self.drive_status = QLabel("Looking for drives…")
@@ -890,6 +895,7 @@ class MainWindow(QMainWindow):
             self.drive_status.setText(f"<b>Disc inserted:</b> {d.disc_name or '(no label)'}")
         else:
             self.drive_status.setText("No disc")
+        self._update_disc_spin()
 
     # ------------------------------------------------------------------ ripping
     def _ensure_tools(self, *names) -> bool:
@@ -1160,6 +1166,21 @@ class MainWindow(QMainWindow):
         """Pause works while something rips or encodes (or waits to); Resume always while paused."""
         working = self.busy() or any(j.status in (RUNNING, PENDING) for j in list(self.queue.jobs))
         self.pause_btn.setEnabled(working or proc.user_paused())
+        self._update_disc_spin()
+
+    def _update_disc_spin(self):
+        """The disc beside the Disc box turns while the drive reads it (not while paused)."""
+        if not hasattr(self, "disc_spin"):
+            return
+        d = next((d for d in getattr(self, "drives", []) if d.source == self.source), None)
+        reading = self.rip_thread is not None and (       # Watch waits between discs: no disc read then
+            not self.watching or (getattr(self, "_disc", None) or {}).get("stage") in ("scan", "rip"))
+        if reading and not proc.user_paused():
+            self.disc_spin.set_state("spinning")
+        elif self.rip_thread is not None or (d is not None and d.has_disc):
+            self.disc_spin.set_state("still")
+        else:
+            self.disc_spin.set_state("empty")
 
     def toggle_pause(self, on: bool):
         """Freeze ripping, encoding and cutting where they are; Resume carries on from the same spot."""
@@ -1586,6 +1607,7 @@ class MainWindow(QMainWindow):
 
     def _show_timeline(self, jobs=None):
         """One line for the current/last disc: scan › rip › encode n/m › done."""
+        self._update_disc_spin()
         d = self._disc
         if d is None:
             return
