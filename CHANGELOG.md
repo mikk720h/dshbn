@@ -2,6 +2,15 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.6.3 — 2026-11-29
+
+### New
+- **Skip for now** on a bad disc: when the drive has been stuck on one bad spot for a minute, the rip bar turns
+  red (only the rip bar) and **Skip for now** and **Stop ripping** appear under it. Skip for now leaves that
+  title (no slower second try) and goes on with the next one; the disc is noted with what was skipped. Put
+  the disc in again later and only the skipped titles are ripped, with the same episode numbers, without
+  asking "already ripped, rip it again?". Works in Watch mode too.
+
 ## v0.6.2 — 2026-11-29
 
 ### New

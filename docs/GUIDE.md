@@ -319,6 +319,10 @@ are noted in the review ("or the film …? check it"), so you can swap them.
   scratch doesn't stall the rip for minutes. If the rip fails with read errors, it is tried once more with many
   more re-reads. While the drive struggles the progress bar says so, and a disc with many read errors is
   flagged ("clean the disc and check the files").
+* **Skip for now** (new window): when the drive has been stuck on one bad spot for a minute, the rip bar turns
+  red and two buttons appear under it. **Skip for now** leaves that title and goes on with the next one;
+  **Stop ripping** stops the disc (what is ripped is still encoded). Put the disc in again later (cleaned, or
+  in another drive) and DiscRip rips only the titles you skipped, with the same episode numbers.
 * **A rip that stops early** (Cancel, an error, Ctrl+C, a crash, a power cut) leaves no half files behind:
   titles that finished ripping stay for their encode, everything else in the raw folder is deleted. A rip that
   was killed is cleaned up by the next one. Put the disc back in and DiscRip offers to rip only the missing

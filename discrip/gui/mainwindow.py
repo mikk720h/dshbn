@@ -31,6 +31,7 @@ STATUS_COLORS = {DONE: "#2e9d42", FAILED: "#d23f3f", RUNNING: "#3b82f6", PENDING
 DONE_BAR_STYLE = ("QProgressBar { border: 1px solid #888; border-radius: 3px; text-align: center; }"
                   "QProgressBar::chunk { background-color: #2e9d42; }")
 RIP_STUCK_SECONDS = 10 * 60      # no rip progress this long: it looks stuck (bars red)
+REREAD_RED_SECONDS = 60           # the drive on one bad spot this long: rip bar red, Skip this title / Stop
 ENC_STUCK_SECONDS = 5 * 60
 SUSPECT_BAR_STYLE = ("QProgressBar { border: 1px solid #888; border-radius: 3px; text-align: center; }"
                      "QProgressBar::chunk { background-color: #d23f3f; }")
@@ -283,6 +284,9 @@ class MainWindow(QMainWindow):
         self._plain_palette = None             # the window's colours before the poster tint
         self._poster_colour = None
         self._show_choice = None               # Wrong show, picked while a disc rips
+        self._skip_title = pipeline.SkipTitle()  # Skip this title, on a bad disc
+        self._rip_trouble = ""                 # the drive stuck on a bad spot (rip bar red)
+        self._reread_since = None              # when the drive started re-reading the spot it is on
         self.enc_poster = QLabel()
         for lab in (self.rip_poster, self.enc_poster):
             lab.setFixedWidth(80)
@@ -479,6 +483,22 @@ class MainWindow(QMainWindow):
             texts.addWidget(label)
             texts.addStretch()
             texts.addWidget(bar)                        # the bar beside the poster, not across it
+            if head == "Ripping":                       # shown while the rip bar is red (a bad disc)
+                self.trouble_row = QWidget()
+                tr = QHBoxLayout(self.trouble_row)
+                tr.setContentsMargins(0, 0, 0, 0)
+                self.skip_btn = QPushButton("Skip for now")
+                self.skip_btn.setToolTip("Leave this title for now and go on with the next one. Put the disc in again later "
+                                         "and only this title is ripped again")
+                self.skip_btn.clicked.connect(self.skip_title)
+                self.stop_rip_btn = QPushButton("Stop ripping")
+                self.stop_rip_btn.setToolTip("Stop this disc; what is ripped already is still encoded")
+                self.stop_rip_btn.clicked.connect(self.stop_ripping)
+                tr.addWidget(self.skip_btn)
+                tr.addWidget(self.stop_rip_btn)
+                tr.addStretch()
+                self.trouble_row.setVisible(False)
+                texts.addWidget(self.trouble_row)
             row.addLayout(texts, 1)
             v.addLayout(row)
             self._poster_boxes.append(box)
@@ -966,7 +986,7 @@ class MainWindow(QMainWindow):
         opts = pipeline.RipOptions(source=source or self.source, mode=self.mode,
                                    extra_languages=list(self.extra_languages), subtitle_pick=list(self.subtitle_pick),
                                    episodes=self.episodes_spin.value(),
-                                   show_choice=pipeline.ShowChoice())
+                                   show_choice=pipeline.ShowChoice(), skip_title=self._skip_title)
         self._show_choice = opts.show_choice
         self.episodes_spin.setValue(0)                  # next rip only
         drive = next((d for d in self.drives if d.source == opts.source), None)
@@ -1022,9 +1042,11 @@ class MainWindow(QMainWindow):
                 end = datetime.now() + timedelta(seconds=eta)
                 left = f"  —  about {fmt_duration(eta)} left (done around {end:%H:%M})"
         from discrip.makemkv import is_pause_status
-        if is_pause_status(status):         # the drive is working on a hard spot: show it moving
+        rereading = is_pause_status(status)
+        if rereading:                       # the drive is working on a hard spot: show it moving
             from discrip.progress import spinner
             status = f"{spinner(time.monotonic())} {status}"
+        self._note_reread(rereading)
         self.rip_bar.setFormat(f"{fraction * 100:.1f}%{left}  {status}".rstrip())
         self._rip_fraction = fraction
         if not self.classic:
@@ -1051,6 +1073,8 @@ class MainWindow(QMainWindow):
     def _finish_rip(self, result, error):
         self.rip_thread = None
         self._rip_moved = None
+        self._reread_since, self._rip_trouble = None, ""
+        self._skip_title.take()                     # a Skip pressed as the rip ended: not for the next disc
         self.rip_bar.setRange(0, 1000)
         self._set_busy(False)
         self.refresh_queue()
@@ -1108,7 +1132,8 @@ class MainWindow(QMainWindow):
 
             def run():
                 try:
-                    watch_loop(cfg, tools, queue, source, self.stop, ui=ui, mode=mode, on_result=on_result)
+                    watch_loop(cfg, tools, queue, source, self.stop, ui=ui, mode=mode, on_result=on_result,
+                               skip_title=self._skip_title)
                 except Exception as exc:  # noqa: BLE001
                     log.error("Watch stopped: %s", exc)
                 bridge.watch_finished.emit()
@@ -1367,6 +1392,39 @@ class MainWindow(QMainWindow):
         self._enc_poster_for = key
         self._load_poster(*key, self.enc_poster)
 
+    def _note_reread(self, rereading: bool):
+        """A minute on one hard-to-read spot: the rip bar turns red, with Skip this title / Stop ripping."""
+        now = time.monotonic()
+        if not rereading:
+            self._reread_since = None
+            trouble = ""
+        else:
+            if self._reread_since is None:
+                self._reread_since = now
+            stuck = now - self._reread_since
+            trouble = (f"The drive has been re-reading a bad spot for {fmt_duration(stuck)}: skip this title "
+                       "and go on with the next one, or stop ripping" if stuck >= REREAD_RED_SECONDS else "")
+        if trouble != self._rip_trouble:
+            self._rip_trouble = trouble
+            self._paint_bars()
+
+    def skip_title(self):
+        """Skip this title: MakeMKV is stopped, the title left out, and the rip goes on with the next one."""
+        if self.rip_thread is None and not self.watching:
+            return
+        log.warning("Skip this title: stopping MakeMKV on this title; the rip goes on with the next one")
+        self._skip_title.press()
+        proc.terminate_matching("makemkvcon")
+        proc.terminate_matching("mkvmerge")             # cutting a title into episodes
+        self._reread_since, self._rip_trouble = None, ""
+        self._paint_bars()
+
+    def stop_ripping(self):
+        """Stop ripping (the red bar's other choice): the same as Cancel; encodes go on."""
+        self._reread_since, self._rip_trouble = None, ""
+        self.cancel()
+        self._paint_bars()
+
     def _mark_done(self, bar, done: bool):
         """A finished progress bar turns green."""
         self._bar_done[bar] = done
@@ -1375,8 +1433,16 @@ class MainWindow(QMainWindow):
     def _paint_bars(self):
         """Both bars red while something may have gone wrong; otherwise a finished bar is green."""
         why = "\n".join(r for r in (self._rip_suspect, self._enc_suspect, self._stuck) if r)
+        if hasattr(self, "trouble_row"):          # rip bar red while ripping: skip for now, or stop
+            ripping = self.rip_thread is not None or self.watching
+            self.trouble_row.setVisible(ripping and bool(self._rip_trouble or "Ripping looks stuck" in self._stuck))
         for bar in (self.rip_bar, self.enc_bar):
             from discrip.gui.newview import RUN_BAR_STYLE
+            if bar is self.rip_bar and self._rip_trouble:   # the drive on a bad spot: only the rip bar
+                if bar.styleSheet() != SUSPECT_BAR_STYLE:
+                    bar.setStyleSheet(SUSPECT_BAR_STYLE)
+                bar.setToolTip("\n".join(r for r in (self._rip_trouble, why) if r))
+                continue
             running = "" if self.classic else RUN_BAR_STYLE     # new window: working = blue, done = green
             style = SUSPECT_BAR_STYLE if why else (DONE_BAR_STYLE if self._bar_done.get(bar) else running)
             if bar.styleSheet() != style:

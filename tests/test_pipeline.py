@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from discrip import cli, pipeline, series
+from discrip import cli, makemkv, pipeline, series
 from discrip.jobqueue import DONE, FAILED, PENDING, RUNNING, EncodeQueue, EncodeWorker, Job, run_job
 from discrip.tools import Toolset
 from discrip.verify import VerifyError
@@ -672,6 +672,51 @@ class SeriesPipelineTests(Base):
         finally:
             w.stop()
             w.join(30)
+
+    def test_skip_this_title_goes_on_with_the_next(self):
+        self.store.start("Matador", 1)
+        skip = pipeline.SkipTitle()
+        real, calls = pipeline._rip_once, []
+
+        def bad_second(cfg, tools, sc, title, *a, **kw):
+            calls.append(title.id)
+            if len(calls) == 2:                  # a bad spot: you press Skip, the window stops MakeMKV
+                sc.stats["read_errors"] = sc.stats.get("read_errors", 0) + 5
+                skip.press()
+                raise makemkv.MakeMKVError(f"Rip of title {title.id} failed (exit code 1)")
+            return real(cfg, tools, sc, title, *a, **kw)
+        with mock.patch.object(pipeline, "_rip_once", bad_second):
+            res = self.rip(ScriptedUI(review=True), skip_title=skip)
+        self.assertEqual(len(calls), 4)                                  # no slower second try of the bad one
+        self.assertEqual(len(res.jobs), 3)                               # the others are ripped and queued
+        self.assertIn("skipped for now", res.flagged)
+        self.assertIn("S01E02", res.flagged)
+        self.assertFalse(skip.pressed())                                 # used up: the next title is not skipped
+        st = series.SessionStore(self.cfg.state_dir).active()
+        disc = next(iter(st.discs.values()))
+        self.assertEqual(disc["episodes"], [1, 3, 4])                    # E02 is not done
+        self.assertEqual([e["episode"] for e in disc["skipped"]], [2])
+        self.assertEqual(st.next_episode, 5)                             # the next disc still starts at E05
+        ui = ScriptedUI(review=True)
+        again = self.rip(ui, skip_title=skip)                            # the disc goes in again
+        self.assertFalse([a for a in ui.asked if "already ripped" in str(a)], ui.asked)   # not "rip it again?"
+        self.assertIn(("review", ["S01E02"]), ui.asked)
+        self.assertEqual([Path(j.dst).stem for j in again.jobs], ["Matador - S01E02"])   # only E02, same number
+        st = series.SessionStore(self.cfg.state_dir).active()
+        disc = next(iter(st.discs.values()))
+        self.assertEqual(disc["episodes"], [1, 2, 3, 4])
+        self.assertNotIn("skipped", disc)
+        self.assertEqual(st.next_episode, 5)
+        ui = ScriptedUI(review=True, confirm=False)
+        self.assertEqual(self.rip(ui).skipped, "already ripped in this session")   # now it is done
+
+    def test_a_failed_title_without_skip_still_stops_the_disc(self):
+        self.store.start("Matador", 1)
+
+        def broken(cfg, tools, sc, title, *a, **kw):
+            raise makemkv.MakeMKVError("Rip of title 1 failed (exit code 1)")
+        with mock.patch.object(pipeline, "_rip_once", broken), self.assertRaises(makemkv.MakeMKVError):
+            self.rip(ScriptedUI(review=True), skip_title=pipeline.SkipTitle())
 
     def test_interrupted_disc_resumes_with_the_missing_episodes(self):
         self.store.start("Matador", 1)

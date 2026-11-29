@@ -95,6 +95,7 @@ class RipOptions:
     subtitle_pick: list[int] = field(default_factory=list)     # picked in the disc check (this rip only)
     episodes: int = 0               # "this disc has N episodes": cut the play-all title into N (0 = find out)
     show_choice: "ShowChoice | None" = None   # Wrong show picked in the window while this disc rips
+    skip_title: "SkipTitle | None" = None     # Skip this title, pressed in the window on a bad disc
 
 
 @dataclass
@@ -305,7 +306,47 @@ def _ask_other_language(cfg: Config, ui, sc) -> list[str]:
     return picked
 
 
+class SkipTitle:
+    """**Skip this title**, pressed in the window while a bad disc rips: the window stops MakeMKV, the
+    title being ripped is left out (no second try), and the rip goes on with the next title."""
+
+    def __init__(self):
+        import threading
+        self._pressed = threading.Event()
+
+    def press(self) -> None:
+        self._pressed.set()
+
+    def pressed(self) -> bool:
+        return self._pressed.is_set()
+
+    def take(self) -> bool:
+        was = self._pressed.is_set()
+        self._pressed.clear()
+        return was
+
+
+def _skip_pressed(sc) -> bool:
+    skip = sc.stats.get("skip")
+    return skip is not None and skip.pressed()
+
+
+def _took_skip(sc, what: str) -> bool:
+    """The rip of `what` stopped because you pressed Skip this title: noted, and the rip goes on."""
+    skip = sc.stats.get("skip")
+    if skip is None or not skip.take():
+        return False
+    log.warning("Skipped %s (you pressed Skip this title); the rip goes on with the next title", what)
+    sc.stats.setdefault("skipped", []).append(what)
+    return True
+
+
 def _flag_read_errors(sc, result) -> None:
+    skipped = sc.stats.get("skipped") or []
+    if skipped:
+        note = (f"skipped for now: {', '.join(skipped)} (put the disc in again later: only "
+                f"{'that title is' if len(skipped) == 1 else 'those titles are'} ripped)")
+        result.flagged = f"{result.flagged}; {note}" if result.flagged else note
     n = sc.stats.get("read_errors", 0)
     if n >= makemkv.MANY_READ_ERRORS:
         note = f"{n} read errors: clean the disc and check the files"
@@ -385,8 +426,8 @@ def _rip_with_retry(cfg: Config, tools: Toolset, sc, title, raw_dir: Path, extra
         with _read_retries(cfg, cfg.makemkv.read_retries):
             return _rip_once(cfg, tools, sc, title, raw_dir, extra, ui)
     except makemkv.MakeMKVError:
-        if sc.stats.get("read_errors", 0) == before or ui.cancelled():
-            raise
+        if sc.stats.get("read_errors", 0) == before or ui.cancelled() or _skip_pressed(sc):
+            raise                                      # (skipped by you: no second, slower try)
     retries = max(RETRY_READS, _own_retries(cfg))      # your own MakeMKV setting when it is higher
     log.warning("Title %d failed with read errors: trying once more, letting MakeMKV re-read each bad spot up "
                 "to %d times (slower)", title.id, retries)
@@ -655,6 +696,9 @@ def _rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipO
     retry_with = None
     with _rip_slot(queue, cfg), makemkv.language_rule(cfg, tools.makemkvcon) as extra:
         sc = identify.scan(cfg, tools.makemkvcon, source, extra, db_client, on_progress=ui.rip_progress)
+        if opts.skip_title is not None:
+            opts.skip_title.take()                     # a Skip pressed while the disc was scanned: not for a title
+            sc.stats["skip"] = opts.skip_title
         other = missing_audio_languages(cfg, sc)
         if other:
             answer = ui.confirm(f"'{sc.label}' has no {'/'.join(cfg.languages.audio)} audio, only "
@@ -853,7 +897,12 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
             shown = (o["name"], o["year"])
             ui.disc_identified(o["name"], o["year"], "movie", o["note"])
         ui.rip_started(f"{o['display']} (title {title.id})", i, len(outputs))
-        raw, choice = _rip_and_verify(cfg, tools, sc, title, raw_dir, extra, ui, choices[title.id])
+        try:
+            raw, choice = _rip_and_verify(cfg, tools, sc, title, raw_dir, extra, ui, choices[title.id])
+        except (makemkv.MakeMKVError, VerifyError):
+            if not _took_skip(sc, f"{o['display']} (title {title.id})"):
+                raise
+            continue
         result.ripped.append(raw)
         rawdir.keep(raw)                      # finished: kept if the rip stops later
         job = Job(src=str(raw), dst=str(dst), preset_file=str(preset_file), disc_key=_disc_key(sc),
@@ -1078,6 +1127,29 @@ def _find_piece(parts: dict, source_file: str):
                  if x.source_file.lower() == (source_file or "").lower()), None)
 
 
+def _plan_entry(plan) -> dict:
+    """A title's plan as kept with the disc (known discs, titles skipped for now)."""
+    return {"source_file": plan.title.source_file, "duration": plan.title.duration, "season": plan.season,
+            "episode": plan.episode, "episode_last": plan.episode_last, "episode_title": plan.episode_title,
+            "kind": plan.kind}
+
+
+def _skipped_plans(sc, entries, parts: dict | None = None) -> list | None:
+    """The titles you skipped for now on this disc last time, with the numbers they had then
+    (None when there are none, or the disc doesn't have them)."""
+    plans = []
+    for e in entries or []:
+        t = find_by_source(sc.info, e["source_file"], e.get("duration")) or _find_piece(parts or {}, e["source_file"])
+        if t is None:
+            log.warning("'%s': the title skipped last time (%s) isn't on the disc now; it is planned as usual",
+                        sc.label, e["source_file"])
+            return None
+        plans.append(series.EpisodePlan(t, True, e["season"], e.get("episode"), e.get("episode_title", ""),
+                                        e.get("kind", "episode"), "skipped for now last time",
+                                        "user" if e.get("episode_title") else "", episode_last=e.get("episode_last")))
+    return plans or None
+
+
 def _known_episode_plans(cfg, sc, parts: dict | None = None) -> list | None:
     entry = KnownDiscs(cfg.state_dir / "known_discs.json").get(sc.content_hash, sc.label)
     if not entry or "episodes" not in entry:
@@ -1102,7 +1174,13 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
     series.pin_show(session, cfg.tmdb.api_key)    # name and year, before the poster is shown
     key = _disc_key(sc)
     result = RipResult(sc.label, "series")
-    if session.has_disc(key):
+    parts = episode_parts(cfg, sc)
+    again_plans = _skipped_plans(sc, session.discs.get(key, {}).get("skipped"), parts)
+    if again_plans:                         # Skip for now, last time: only those titles, same numbers
+        log.info("'%s': ripping what you skipped for now last time: %s", sc.label,
+                 ", ".join(p.code if p.kind == "episode" else (p.episode_title or f"title {p.title.id}")
+                           for p in again_plans))
+    elif session.has_disc(key):
         done = session.discs[key].get("episodes", [])
         again = ui.confirm(f"'{sc.label}' was already ripped in this session "
                            f"({', '.join(f'E{e:02d}' for e in done) or 'no episodes'}). Rip it again?", default=False)
@@ -1113,9 +1191,10 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
 
     ui.disc_identified(session.show, session.year, "tv",
                        f"disc {sc.db.disc_index} of {sc.db.disc_count}" if sc.db and sc.db.disc_count else "")
-    parts = episode_parts(cfg, sc)
-    known = _known_episode_plans(cfg, sc, parts)
-    if known:
+    known = None if again_plans else _known_episode_plans(cfg, sc, parts)
+    if again_plans:
+        plans, source = again_plans, "known"
+    elif known:
         plans, source = known, "known"
     else:
         # TheDiscDB knows which disc of the set this is: number from there, not from the session
@@ -1205,6 +1284,8 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
         raise playlist.SplitError("This disc has its episodes in one long title; cutting them apart needs mkvmerge "
                                   "(install MKVToolNix).")
     cut: dict[int, dict[int, Path]] = {}            # parent title id -> {piece id: file}
+    skipped_whole: set[int] = set()                 # titles you skipped that hold several episodes
+    skipped_plans: list = []                        # Skip for now: ripped when the disc goes in again
     films = _name_films(cfg, ui, sc, session, [p for p in todo if p.kind == "film"])
     for i, plan in enumerate(todo, 1):
         film = films.get(plan.title.id)
@@ -1217,11 +1298,27 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
             final = series.episode_path(cfg, session.show, plan, ext)
             dst = staging / final.name if hold else final
             ui.rip_started(f"{session.show} {plan.code}", i, len(todo))
-        if isinstance(plan.title, playlist.TitlePart):
-            raw, choice = _rip_piece(cfg, tools, sc, plan.title, todo, raw_dir, extra, ui, choices[plan.title.id],
-                                     cut, parts)
-        else:
-            raw, choice = _rip_and_verify(cfg, tools, sc, plan.title, raw_dir, extra, ui, choices[plan.title.id])
+        what = film["display"] if film else f"{session.show} {plan.code} (title {plan.title.id})"
+        piece = isinstance(plan.title, playlist.TitlePart)
+        if piece and plan.title.parent_id in skipped_whole:      # its whole title was skipped
+            log.warning("Skipped %s too: it is in the title you skipped", what)
+            sc.stats.setdefault("skipped", []).append(what)
+            skipped_plans.append(plan)
+            continue
+        try:
+            if piece:
+                raw, choice = _rip_piece(cfg, tools, sc, plan.title, todo, raw_dir, extra, ui,
+                                         choices[plan.title.id], cut, parts)
+            else:
+                raw, choice = _rip_and_verify(cfg, tools, sc, plan.title, raw_dir, extra, ui,
+                                              choices[plan.title.id])
+        except (makemkv.MakeMKVError, VerifyError):
+            if not _took_skip(sc, what):
+                raise
+            if piece:
+                skipped_whole.add(plan.title.parent_id)
+            skipped_plans.append(plan)
+            continue
         if memory is not None and choice and choice.decided in ("lines", "timing", "ask") and choice.signature:
             memory[choice.signature] = {"audio": choice.audio, "subtitles": choice.subtitles}
         result.ripped.append(raw)
@@ -1275,7 +1372,17 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
                                        "episode_title": plan.episode_title,
                                        "kind": plan.kind, "job_id": job.id, "raw": str(raw)})
 
-    session.record_disc(key, sc.label, series.covered(todo), sc.db.disc_index if sc.db else 0)
+    ripped = [p for p in todo if not any(p is q for q in skipped_plans)]
+    before = session.discs.get(key, {}).get("episodes", []) if again_plans else []
+    session.record_disc(key, sc.label, sorted(set(before) | set(series.covered(ripped))),
+                        sc.db.disc_index if sc.db else 0)
+    if series.covered(todo):                        # the next disc starts after the skipped ones too
+        session.next_episode = max(session.next_episode, max(series.covered(todo)) + 1)
+    if skipped_plans:
+        session.discs[key]["skipped"] = [_plan_entry(p) for p in skipped_plans]
+        log.warning("'%s': %s skipped for now; put the disc in again later and only %s ripped", sc.label,
+                    ", ".join(p.code if p.kind == "episode" else f"title {p.title.id}" for p in skipped_plans),
+                    "that is" if len(skipped_plans) == 1 else "those are")
     if sc.db and sc.db.disc_count:
         session.box_discs = sc.db.disc_count
     progress = session.box_progress()
@@ -1287,12 +1394,15 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
         session.pending_review.append(pending_entry)
         result.flagged = "episode naming waits for review"
     else:
-        KnownDiscs(cfg.state_dir / "known_discs.json").put(sc.content_hash, sc.label, {
-            "name": session.show, "season": session.season,
-            "episodes": [{k: e.get(k) for k in ("source_file", "duration", "season", "episode", "episode_last",
-                                                "episode_title", "kind")}
-                         for e in pending_entry["plans"]],
-        })
+        known_discs = KnownDiscs(cfg.state_dir / "known_discs.json")
+        episodes = [{k: e.get(k) for k in ("source_file", "duration", "season", "episode", "episode_last",
+                                           "episode_title", "kind")} for e in pending_entry["plans"]]
+        if again_plans:                              # the rest of the disc was ripped last time: kept
+            new = {e["source_file"] for e in episodes}
+            had = (known_discs.get(sc.content_hash, sc.label) or {}).get("episodes", [])
+            episodes = [e for e in had if e.get("source_file") not in new] + episodes
+        known_discs.put(sc.content_hash, sc.label, {"name": session.show, "season": session.season,
+                                                    "episodes": episodes})
     store.save(session)
     log.info("%s season %d: next disc starts at episode %d", session.show, session.season, session.next_episode)
     _flag_read_errors(sc, result)
@@ -1903,4 +2013,4 @@ def undo_show_change(cfg: Config, queue: EncodeQueue | None, store: series.Sessi
 
 
 __all__ = ["UI", "NonInteractiveUI", "RipOptions", "RipResult", "rip_disc", "apply_review", "rename_session",
-           "HELD", "switch_show", "undo_show_change", "show_change_preview"]
+           "HELD", "switch_show", "undo_show_change", "show_change_preview", "SkipTitle"]

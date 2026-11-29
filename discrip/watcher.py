@@ -28,7 +28,7 @@ def watch_loop(cfg: Config, tools: Toolset, queue: EncodeQueue, source: str, sto
                ui: pipeline.UI | None = None, mode: str = "auto",
                on_disc: Callable[[Drive], None] | None = None,
                on_result: Callable[[pipeline.RipResult | None, Exception | None], None] | None = None,
-               max_discs: int | None = None) -> int:
+               max_discs: int | None = None, skip_title: "pipeline.SkipTitle | None" = None) -> int:
     """Rip discs until `stop` is set. Returns the number of discs handled."""
     ui = ui or pipeline.UI()
     interval = cfg.behavior.poll_interval_seconds
@@ -44,7 +44,7 @@ def watch_loop(cfg: Config, tools: Toolset, queue: EncodeQueue, source: str, sto
             on_disc(drive)
         result, error = None, None
         try:
-            result = pipeline.rip_disc(cfg, tools, queue, pipeline.RipOptions(source=source, mode=mode), ui)
+            result = pipeline.rip_disc(cfg, tools, queue, pipeline.RipOptions(source=source, mode=mode, skip_title=skip_title), ui)
             if result.flagged:
                 log.warning("FLAGGED '%s': %s", result.label, result.flagged)
         except pipeline.Cancelled:

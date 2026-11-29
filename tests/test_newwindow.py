@@ -2,6 +2,7 @@
 
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -332,6 +333,38 @@ eject_when_done = false
         win.set_poster_size(5000)
         self.assertEqual(win.rip_poster.width(), 400)                       # kept within 80-400
         win.set_poster_size(150)
+
+    def test_red_rip_bar_offers_skip_and_stop(self):
+        from discrip import proc
+        from discrip.gui import mainwindow
+        from discrip.makemkv import PAUSE_TEXT
+        win = self._open()
+        win.rip_thread = SimpleNamespace(is_alive=lambda: False)
+        win.on_rip_progress(0.4, "Saving to MKV file")
+        self.assertFalse(win.trouble_row.isVisibleTo(win))
+        win.on_rip_progress(0.4, f"{PAUSE_TEXT}: paused 20 s; the drive is still trying")
+        self.assertFalse(win.trouble_row.isVisibleTo(win))                 # a short pause: nothing yet
+        win._reread_since -= mainwindow.REREAD_RED_SECONDS + 1
+        win.on_rip_progress(0.4, f"{PAUSE_TEXT}: paused 1 min; the drive is still trying")
+        self.assertTrue(win.trouble_row.isVisibleTo(win))                  # a minute on one spot: red
+        self.assertIn("re-reading a bad spot", win.rip_bar.toolTip())
+        self.assertNotIn("d23f3f", win.enc_bar.styleSheet())              # encoding is fine: not red
+        self.assertIn("d23f3f", win.rip_bar.styleSheet())
+        self.assertEqual(win.skip_btn.text(), "Skip for now")
+        with mock.patch.object(proc, "terminate_matching") as killed:
+            win.skip_btn.click()
+        self.assertIn(mock.call("makemkvcon"), killed.call_args_list)
+        self.assertTrue(win._skip_title.pressed())                         # the rip leaves this title out
+        self.assertFalse(win.trouble_row.isVisibleTo(win))
+        win.on_rip_progress(0.0, "Saving to MKV file")                     # the next title goes fine
+        self.assertFalse(win.trouble_row.isVisibleTo(win))
+        win._skip_title.take()
+        win._reread_since = time.monotonic() - mainwindow.REREAD_RED_SECONDS - 1
+        win.on_rip_progress(0.5, f"{PAUSE_TEXT}: paused 1 min")
+        with mock.patch.object(win, "cancel") as cancelled:
+            win.stop_rip_btn.click()
+        cancelled.assert_called_once()
+        win.rip_thread = None
 
     def test_asks_before_renaming_library_files(self):
         from PySide6.QtWidgets import QMessageBox

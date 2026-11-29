@@ -80,6 +80,8 @@ it rips, ejects and encodes in the background while you put in the next one.
 - **Checks every file**: the raw rip is deleted only once the encode has the right length and tracks; a
   suspect encode is kept as `CHECK-ME`, and the bars turn red.
 - **Scratched discs**: a few quick re-reads first, many more only if needed; heavy read errors are flagged.
+- **Skip for now**: stuck on a bad spot? Skip that title and go on; put the disc in again later and only the
+  skipped titles are ripped.
 - **Cleans up after itself**: a cancelled or interrupted rip leaves no half files behind.
 - **Tells you when it's done**: a sound, a notification, an e-mail, or shutting the PC down.
 - **Keeps the PC awake** while it works, and **puts your MakeMKV settings back** afterwards.
