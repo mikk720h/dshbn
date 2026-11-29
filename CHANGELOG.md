@@ -2,7 +2,7 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
-## Unreleased
+## v0.6.0 — 2026-11-29
 
 ### New
 - **A new window**: the Progress box shows **ripping on the left and encoding on the right**, each with its
