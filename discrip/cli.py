@@ -110,7 +110,9 @@ def build_parser() -> argparse.ArgumentParser:
     rn.add_argument("--season", type=int, help="new season number (default: keep)")
     ssub.add_parser("review", help="name the episodes of discs ripped unattended")
 
-    sub.add_parser("gui", help="start the desktop GUI")
+    s = sub.add_parser("gui", help="start the desktop GUI")
+    s.add_argument("--classic", action="store_true",
+                   help="open the classic window (as up to v0.5.0) instead of the new one, this time only")
 
     s = sub.add_parser("init", help="create a config.toml from the example")
     s.add_argument("--here", action="store_true", help="write to the current folder instead of the user config folder")
@@ -354,7 +356,7 @@ def cmd_scan(cfg, args) -> int:
         series.fill_titles(s, cfg)                       # a scan's own session isn't saved
         series.apply_known_titles(plans, s)
         from discrip.pipeline import note_film_names
-        note_film_names(cfg, s.show, plans)           # the same notes as in the episode review
+        note_film_names(cfg, s.show, plans, s.tmdb_id)           # the same notes as in the episode review
         print(cliui.episode_table(plans, s.show, cfg.series.naming), flush=True)
         log.info("Episode numbers from: %s", source_name)
         return 0
@@ -607,7 +609,13 @@ def cmd_gui(cfg, args) -> int:
     except ImportError as exc:
         log.error("The GUI needs PySide6 (pip install PySide6): %s", exc)
         return 2
-    return run(cfg)
+    return run(cfg, classic=getattr(args, "classic", False))
+
+
+def gui_argv(argv: list[str]) -> list[str]:
+    """`discrip-gui --classic -c my.toml` -> ['-c', 'my.toml', 'gui', '--classic']."""
+    rest = [a for a in argv if a != "--classic"]
+    return [*rest, "gui", *(["--classic"] if "--classic" in argv else [])]
 
 
 def cmd_translate(cfg, args) -> int:

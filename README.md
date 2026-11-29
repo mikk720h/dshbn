@@ -190,6 +190,17 @@ be named, run `discrip series review` afterwards to name its episodes.
   which film names were found.
 - **File → Settings** edits your config, light or dark look included.
 
+The **Progress** box shows ripping on the left and encoding on the right, each with its own poster, and a
+row of steps (Scan › Identify › Review › Rip › Encode › Done) for the disc in the drive. The **This disc**
+tab lists every title on the disc with its own status, plus the box-set squares for a series. The **Library**
+tab shows the films and shows in your folders and which episodes are missing. Colours: green is only for
+finished things, blue is working, grey is waiting, red is failed or missing; the window takes a soft tint of
+the poster. If the poster shows the wrong show, click **Wrong poster?** and pick the right one of five: the
+names, episode titles and files change to it while the rip goes on.
+
+**The old window is still there.** Start it with `discrip-gui --classic` (or `discrip gui --classic`), or
+set **File → Settings → Window layout** to *classic* (`[behavior] window = "classic"`) to always get it.
+
 ---
 
 ## When something goes wrong

@@ -8,11 +8,11 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QTimer, Qt, Signal
-from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap, QRadialGradient
+from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPalette, QPixmap, QRadialGradient
 from PySide6.QtWidgets import (QFileDialog, QSpinBox, QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QGridLayout, QGroupBox,
                                QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMainWindow, QMenu, QMessageBox,
                                QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QSystemTrayIcon,
-                               QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
+                               QTableWidget, QTableWidgetItem, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from discrip import discplatform, makemkv, pipeline, power, proc, series, sounds
 from discrip.config import Config, load_config
@@ -115,9 +115,12 @@ def disc_icon(size: int = 64) -> QIcon:
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, cfg: Config, start_encoder: bool = True):
+    def __init__(self, cfg: Config, start_encoder: bool = True, classic: bool | None = None):
         super().__init__()
         self.cfg = cfg
+        # the classic window (up to v0.5.0) is kept as it was: `discrip gui --classic`, or
+        # [behavior] window = "classic"
+        self.classic = (getattr(cfg.behavior, "window", "new") == "classic") if classic is None else classic
         self.bridge = Bridge()
         self.stop = threading.Event()             # cancels the current rip / watch loop
         self.rip_thread: threading.Thread | None = None
@@ -152,6 +155,7 @@ class MainWindow(QMainWindow):
         self.queue_timer.start(2000)
         QTimer.singleShot(0, self.poll_drives)
         QTimer.singleShot(8000, self.check_updates)             # at most once a week, quietly
+        QTimer.singleShot(3000, self._prune_posters)            # posters older than a day go
         if cfg.imdb.enabled:                                    # IMDb data files, in the background
             QTimer.singleShot(20000, lambda: __import__("discrip.imdb").imdb.ensure_index(self.cfg.cache_dir))
         self.refresh_queue()
@@ -276,6 +280,9 @@ class MainWindow(QMainWindow):
         self.total_label = QLabel("")
         # posters: the disc being ripped next to the rip bar, the title being encoded next to the encode bar
         self.rip_poster = QLabel()
+        self._plain_palette = None             # the window's colours before the poster tint
+        self._poster_colour = None
+        self._show_choice = None               # Wrong show, picked while a disc rips
         self.enc_poster = QLabel()
         for lab in (self.rip_poster, self.enc_poster):
             lab.setFixedWidth(80)
@@ -292,17 +299,22 @@ class MainWindow(QMainWindow):
             f = lab.font()
             f.setPointSizeF(f.pointSizeF() * 1.15)
             lab.setFont(f)
-        pg.addWidget(self.timeline_label, 0, 0)
-        pg.addWidget(self.rip_label, 1, 0)
-        pg.addWidget(self.rip_bar, 2, 0)
-        pg.addWidget(self.enc_label, 3, 0)
-        pg.addWidget(self.enc_bar, 4, 0)
-        pg.addWidget(self.total_label, 5, 0)
-        pg.addWidget(self.rip_poster, 0, 1, 3, 1)
-        pg.addWidget(self.enc_poster, 3, 1, 3, 1)
-        pg.setColumnStretch(0, 1)
+        if self.classic:                   # the window as it was up to v0.5.0
+            pg.addWidget(self.timeline_label, 0, 0)
+            pg.addWidget(self.rip_label, 1, 0)
+            pg.addWidget(self.rip_bar, 2, 0)
+            pg.addWidget(self.enc_label, 3, 0)
+            pg.addWidget(self.enc_bar, 4, 0)
+            pg.addWidget(self.total_label, 5, 0)
+            pg.addWidget(self.rip_poster, 0, 1, 3, 1)
+            pg.addWidget(self.enc_poster, 3, 1, 3, 1)
+            pg.setColumnStretch(0, 1)
+        else:
+            self._build_progress_new(pg)
         root.addWidget(prog)
         self._disc = None                  # timeline of the current/last disc
+        self._disc_plans = []              # the episode review's plans of that disc (new window: This disc)
+        self._rip_fraction = 0.0
         self._enc_rate = None              # encoding seconds per second of video, from the running encode
         self._enc_seen: dict = {}          # job id -> (start time, first fraction)
         self._enc_eta = None
@@ -345,13 +357,15 @@ class MainWindow(QMainWindow):
         self.shutdown_box.setToolTip("When the rip and every encode are finished, Windows shuts down after a "
                                      "60-second warning (you can cancel it). Not in Watch mode: it never ends.")
         self._work_seen = False
-        qb.addWidget(self.shutdown_box)
+        if self.classic:                    # the new window has them on the This disc tab
+            qb.addWidget(self.shutdown_box)
         self.mail_box = QCheckBox("E-mail me when the encodes are done")
         self.mail_box.setToolTip("One e-mail when every encode in the queue has finished (address and app "
                                  "password: Settings > Behaviour). Stays on until you untick it.")
         self.mail_box.setChecked(self.cfg.email.enabled)
         self.mail_box.toggled.connect(self.toggle_mail)
-        qb.addWidget(self.mail_box)
+        if self.classic:
+            qb.addWidget(self.mail_box)
         ql.addLayout(qb)
         self.tabs.addTab(qw, "Encode queue")
         # series tab
@@ -377,6 +391,8 @@ class MainWindow(QMainWindow):
         self.log_view.setReadOnly(True)
         self.log_view.setMaximumBlockCount(5000)
         self.tabs.addTab(self.log_view, "Log")
+        if not self.classic:
+            self._build_new_tabs()
         root.addWidget(self.tabs, 1)
         self.setCentralWidget(central)
 
@@ -394,6 +410,11 @@ class MainWindow(QMainWindow):
         act = QAction("Add a &folder to encode…", self)
         act.triggered.connect(self.add_folder_clicked)
         menu.addAction(act)
+        act = QAction("&Undo last show change…", self)
+        act.setToolTip("Wrong poster? picked the wrong show: every file gets its old name back")
+        act.triggered.connect(lambda: self.undo_show_change())
+        menu.addAction(act)
+        self.undo_show_act = act
         act = QAction("&Settings…", self)
         act.triggered.connect(self.open_settings)
         menu.addAction(act)
@@ -403,6 +424,303 @@ class MainWindow(QMainWindow):
         act = QAction("&Quit", self)
         act.triggered.connect(self.quit_app)
         menu.addAction(act)
+
+    def _build_progress_new(self, pg):
+        """Ripping on the left, encoding on the right, each with its own poster; the disc's steps
+        and the time it should all be done underneath."""
+        from PySide6.QtWidgets import QFrame
+        from discrip.gui.newview import StepStrip
+        self.timeline_label.hide()                 # still kept up to date; the step strip shows it
+        self.rip_title = QLabel("Put a disc in")
+        self.enc_title = QLabel("Nothing to encode")
+        self.rip_sub, self.enc_sub = QLabel(""), QLabel("")
+        for t in (self.rip_title, self.enc_title):
+            f = t.font()
+            f.setPointSizeF(f.pointSizeF() * 1.3)
+            f.setBold(True)
+            t.setFont(f)
+            t.setWordWrap(True)
+        for t in (self.rip_sub, self.enc_sub):
+            t.setStyleSheet("color: palette(placeholder-text);")
+            t.setWordWrap(True)
+        for lab in (self.rip_poster, self.enc_poster):
+            lab.setFixedWidth(92)
+            lab.setMinimumHeight(132)
+        sides = QHBoxLayout()
+        for head, poster, title, sub, label, bar in (
+                ("Ripping", self.rip_poster, self.rip_title, self.rip_sub, self.rip_label, self.rip_bar),
+                ("Encoding", self.enc_poster, self.enc_title, self.enc_sub, self.enc_label, self.enc_bar)):
+            box = QFrame()
+            box.setFrameShape(QFrame.StyledPanel)
+            box.setAutoFillBackground(True)
+            if head == "Ripping":
+                self.rip_box = box
+            v = QVBoxLayout(box)
+            h = QLabel(f"<b>{head}</b>")
+            h.setStyleSheet("color: palette(placeholder-text);")
+            v.addWidget(h)
+            row = QHBoxLayout()
+            if head == "Ripping":                   # you can see on the poster that it's the wrong show
+                col = QVBoxLayout()
+                col.addWidget(poster)
+                self.wrong_btn = QPushButton("Wrong poster?")
+                self.wrong_btn.setToolTip("Not this disc's show? Pick the right one from a list of five. Names, "
+                                          "episode titles and files change to it; the rip goes on.")
+                self.wrong_btn.clicked.connect(self.wrong_show)
+                self.wrong_btn.setVisible(False)
+                col.addWidget(self.wrong_btn)
+                col.addStretch()
+                row.addLayout(col)
+                poster.mousePressEvent = lambda _e: self.wrong_btn.isVisible() and self.wrong_show()
+            else:
+                row.addWidget(poster)
+            texts = QVBoxLayout()
+            texts.addWidget(title)
+            texts.addWidget(sub)
+            label.setWordWrap(True)
+            texts.addWidget(label)
+            texts.addStretch()
+            row.addLayout(texts, 1)
+            v.addLayout(row)
+            v.addWidget(bar)
+            sides.addWidget(box, 1)
+        pg.addLayout(sides, 0, 0)
+        bottom = QHBoxLayout()
+        self.steps = StepStrip()
+        bottom.addWidget(self.steps)
+        bottom.addStretch()
+        bottom.addWidget(self.total_label)
+        pg.addLayout(bottom, 1, 0)
+        pg.setColumnStretch(0, 1)
+        from discrip.gui.newview import RUN_BAR_STYLE
+        for bar in (self.rip_bar, self.enc_bar):      # working = blue (green only once it is done)
+            bar.setStyleSheet(RUN_BAR_STYLE)
+
+    def wrong_show(self):
+        """The poster shows another show than this disc's: pick the right one from a list of five."""
+        from discrip import series
+        from discrip.gui.newview import WrongShowDialog
+        s = self._store().active()
+        if s is None:
+            QMessageBox.information(self, "Wrong show", "There is no series session to change.")
+            return
+        if not self.cfg.tmdb.api_key:
+            QMessageBox.information(self, "Wrong show", "Finding the other shows needs a TMDB key "
+                                    "(File -> Settings). You can rename the session on the Series tab.")
+            return
+        cfg = self.cfg
+
+        def find(query):
+            try:
+                return pipeline.other_shows(cfg, s, query)
+            except Exception as exc:  # noqa: BLE001 - shown as "TMDB didn't answer"
+                log.info("Wrong show list: %s", exc)
+                return None
+        guessed = s.show + (f" ({s.year})" if s.year else "")
+        dlg = WrongShowDialog(guessed, find, series.tmdb_image, self)
+        if dlg.exec() != QDialog.Accepted or dlg.choice() is None:
+            return
+        self.use_show(dlg.choice())
+
+    def use_show(self, choice):
+        """The show picked under Wrong poster: handed to the running rip, or applied now. Picking
+        DiscRip's guess itself takes back a pick that is still waiting."""
+        if choice.get("mark") == "now":
+            if self._show_choice is not None and self._show_choice.take():
+                log.info("Wrong show: keeping %s; the show picked before is dropped", choice["name"])
+            self._load_poster(choice["name"], choice.get("year"), "tv", self.rip_poster)
+            self._pending_show_text = ""
+            self._refresh_new()
+            return
+        if not self._ok_to_rename(choice):
+            return
+        log.info("Wrong show: it is %s (%s)", choice["name"], choice.get("year") or "year unknown")
+        self._load_poster(choice["name"], choice.get("year"), "tv", self.rip_poster)
+        if self.rip_thread is not None and self._show_choice is not None:
+            self._show_choice.set(choice)               # the rip takes it before it queues the next title
+            log.info("  the titles ripped so far are renamed as soon as this title is done")
+            self._pending_show_text = (f"Becomes {choice['name']} ({choice.get('year') or '?'}) after this title; "
+                                       "Wrong poster? again to change it")
+            self._refresh_new()
+        else:
+            self._switch_show_now(choice)
+
+    def _ok_to_rename(self, choice) -> bool:
+        """Files already in your library are renamed only when you say so."""
+        s = self._store().active()
+        if s is None:
+            return True
+        try:
+            n = pipeline.show_change_preview(self.cfg, self.queue, s)
+        except Exception:  # noqa: BLE001
+            return True
+        if not n["done"]:
+            return True
+        more = n["encoding"] + n["waiting"]
+        text = (f"This renames {n['done']} file(s) in {n['folder']} to {choice['name']}"
+                + (f" ({choice['year']})" if choice.get("year") else "")
+                + (f", and {more} still to encode" if more else "")
+                + ". It can be undone with File → Undo last show change.\n\nContinue?")
+        return QMessageBox.question(self, "Wrong show", text) == QMessageBox.Yes
+
+    def undo_show_change(self):
+        """File → Undo last show change: every file of the last show change back to its old name."""
+        if self.rip_thread is not None:
+            QMessageBox.information(self, "Undo show change", "Wait until the rip is done, then undo.")
+            return
+        found = pipeline.last_show_change(self.cfg)
+        if found is None:
+            QMessageBox.information(self, "Undo show change", "There is no show change to undo.")
+            return
+        _, data = found
+        n = len(data.get("jobs", []))
+        text = (f"Change {data.get('to')} season {data.get('season')} back to {data.get('from')}"
+                f" (made {data.get('when')})? {n} file(s) get their old names back, and the season's "
+                "notes go back to how they were before the change.")
+        if QMessageBox.question(self, "Undo show change", text) != QMessageBox.Yes:
+            return
+        try:
+            msgs = pipeline.undo_show_change(self.cfg, self.queue, self._store(), self.tools)
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "Undo show change", f"Not undone: {exc}")
+            return
+        for m in msgs:
+            log.info("  %s", m)
+        s = self._store().active()
+        if s is not None and self._disc is not None:
+            self._on_identified(s.show, s.year, "tv", self._disc.get("note", ""))
+        self.refresh_session()
+        self.refresh_queue()
+
+    def _switch_show_now(self, choice):
+        """No rip running: rename the session and its episodes in the background."""
+        store, cfg, queue, tools = self._store(), self.cfg, self.queue, self.tools
+        s = store.active()
+        if s is None:
+            return
+        box = {}
+
+        def work():
+            try:
+                box["r"] = pipeline.switch_show(cfg, queue, store, s, choice, tools=tools)
+            except (ValueError, OSError) as exc:
+                box["error"] = exc
+        t = threading.Thread(target=work, name="wrong-show", daemon=True)
+        t.start()
+
+        def poll():
+            if t.is_alive():
+                QTimer.singleShot(200, poll)
+                return
+            if "error" in box:
+                QMessageBox.warning(self, "Wrong show", f"Not changed: {box['error']}")
+                return
+            session, msgs = box["r"]
+            for m in msgs:
+                log.info("  %s", m)
+            self._on_identified(session.show, session.year, "tv", (self._disc or {}).get("note", ""))
+            self.refresh_session()
+            self.refresh_queue()
+        QTimer.singleShot(200, poll)
+
+    def _build_new_tabs(self):
+        """This disc (first) and Library (before Log)."""
+        from discrip.gui.newview import BoxSquares, LibraryTab
+        dw = QWidget()
+        dl = QVBoxLayout(dw)
+        self.disc_tree = QTreeWidget()
+        self.disc_tree.setHeaderLabels(["Ep", "Title", "Length", "Status"])
+        self.disc_tree.setRootIsDecorated(False)
+        self.disc_empty = QLabel("Put a disc in and press <b>Rip disc</b>: its titles show up here, each with "
+                                 "its own status from ripping to <i>In library</i>.")
+        self.disc_empty.setWordWrap(True)
+        dl.addWidget(self.disc_empty)
+        dl.addWidget(self.disc_tree, 1)
+        row = QHBoxLayout()
+        self.box_label = QLabel("")
+        self.box_squares = BoxSquares()
+        self.box_next = QLabel("")
+        for w in (self.box_label, self.box_squares, self.box_next):
+            row.addWidget(w)
+        row.addStretch()
+        row.addWidget(self.shutdown_box)
+        row.addWidget(self.mail_box)
+        dl.addLayout(row)
+        self.tabs.insertTab(0, dw, "This disc")
+        self.library_tab = LibraryTab(self.cfg, {"translate": self.translate_subtitles,
+                                                 "subtitles": lambda p: self.check_subtitles(path=p),
+                                                 "play": self.play_file})
+        self.tabs.insertTab(self.tabs.indexOf(self.log_view), self.library_tab, "Library")
+        self.tabs.setCurrentIndex(0)
+
+    def _disc_jobs(self, jobs):
+        """The encode jobs of the current disc: its own, or (while it rips) the ones queued since it started."""
+        d = self._disc or {}
+        ids = set(d.get("jobs") or [])
+        if ids:
+            return [j for j in jobs if j.id in ids]
+        since = d.get("since")
+        return [j for j in jobs if since and j.created >= since] if since else []
+
+    def _refresh_disc_tab(self, jobs=None):
+        if self.classic or not hasattr(self, "disc_tree"):
+            return
+        from discrip import pipeline as pl
+        from discrip.gui import newview
+        jobs = list(jobs if jobs is not None else self.queue.jobs)
+        enc_id, enc_f = getattr(self, "_enc_fraction", ("", None))
+        ripping = self.rip_thread is not None and (self._disc or {}).get("stage") == "rip"
+        rows = newview.disc_rows(self._disc_plans, self._disc_jobs(jobs), ripping, self._rip_fraction,
+                                 enc_id, enc_f, key=pl.title_key) if self._disc else []
+        self.disc_empty.setVisible(not rows)
+        self.disc_tree.setVisible(bool(rows))
+        if self.disc_tree.topLevelItemCount() != len(rows):
+            self.disc_tree.clear()
+            for _ in rows:
+                self.disc_tree.addTopLevelItem(QTreeWidgetItem())
+        for i, r in enumerate(rows):
+            it = self.disc_tree.topLevelItem(i)
+            title = r["title"] + (f"   [{r['note']}]" if r["note"] else "")
+            for c, v in enumerate((str(r["ep"]), title, f"{r['minutes']} min" if r["minutes"] else "", r["status"])):
+                it.setText(c, v)
+            color = {"done": newview.DONE_C, "now": newview.WORK_C, "failed": newview.BAD_C}.get(r["state"])
+            it.setForeground(3, QColor(color) if color else self.palette().text().color())
+            if r["state"] == "skip":
+                for c in range(4):
+                    it.setForeground(c, QColor(newview.WAIT_C))
+        for c in range(4):
+            self.disc_tree.resizeColumnToContents(c)
+        squares, nxt = newview.box_states(self._store().active(), jobs)
+        self.box_label.setText("Box set" if squares else "")
+        self.box_squares.set_squares(squares)
+        self.box_squares.setVisible(bool(squares))
+        self.box_next.setText(nxt if squares else "")
+
+    def _refresh_new(self, jobs=None):
+        """The new window's extra parts: names over both sides, the step strip, This disc."""
+        if self.classic:
+            return
+        from discrip.gui import newview
+        jobs = list(jobs if jobs is not None else self.queue.jobs)
+        d = self._disc
+        if d is not None and d.get("name"):
+            self.rip_title.setText(d["name"])
+            pending = getattr(self, "_pending_show_text", "")
+            self.rip_sub.setText(" · ".join(x for x in (d.get("note", ""), pending) if x))
+        elif self.rip_thread is None:
+            self.rip_title.setText("Put a disc in")
+            s = self._store().active()
+            self.rip_sub.setText(f"{s.show} season {s.season}: next episode {s.next_episode}" if s else "")
+        current = next((j for j in jobs if j.status == RUNNING), None)
+        waiting = sum(j.status == PENDING for j in jobs)
+        if current is not None:
+            self.enc_title.setText(current.label or Path(current.dst).stem)
+            self.enc_sub.setText(f"{waiting} more waiting after this" if waiting else "the last one")
+        else:
+            self.enc_title.setText("Nothing to encode" if not waiting else f"{waiting} waiting")
+            self.enc_sub.setText("")
+        self.steps.set_steps(newview.disc_steps(d, jobs))
+        self._refresh_disc_tab(jobs)
 
     def _build_tray(self):
         self.tray = None
@@ -648,10 +966,14 @@ class MainWindow(QMainWindow):
         ui = GuiUI(self.bridge, self.stop, interactive=True)
         opts = pipeline.RipOptions(source=source or self.source, mode=self.mode,
                                    extra_languages=list(self.extra_languages), subtitle_pick=list(self.subtitle_pick),
-                                   episodes=self.episodes_spin.value())
+                                   episodes=self.episodes_spin.value(),
+                                   show_choice=pipeline.ShowChoice())
+        self._show_choice = opts.show_choice
         self.episodes_spin.setValue(0)                  # next rip only
         drive = next((d for d in self.drives if d.source == opts.source), None)
-        self._disc = {"label": (drive.disc_name if drive else "") or opts.source, "stage": "scan", "jobs": []}
+        self._disc = {"label": (drive.disc_name if drive else "") or opts.source, "stage": "scan", "jobs": [],
+                      "since": time.strftime("%Y-%m-%d %H:%M:%S")}
+        self._disc_plans = []
         self._show_timeline()
         cfg, tools, queue, bridge = self.cfg, self.tools, self.queue, self.bridge
 
@@ -705,9 +1027,19 @@ class MainWindow(QMainWindow):
             from discrip.progress import spinner
             status = f"{spinner(time.monotonic())} {status}"
         self.rip_bar.setFormat(f"{fraction * 100:.1f}%{left}  {status}".rstrip())
+        self._rip_fraction = fraction
+        if not self.classic:
+            self._refresh_disc_tab()
 
     def on_rip_finished(self, result, error):
         self._finish_rip(result, error)
+        left = self._show_choice.take() if self._show_choice else None
+        self._show_choice = None
+        self._pending_show_text = ""
+        if left and error is None and result is not None and result.ripped:
+            self._switch_show_now(left)                  # picked after the last title was queued
+        elif left:
+            log.info("Wrong show: %s not used, the rip stopped first (pick it again if it's right)", left["name"])
         if self._disc is not None and (error is not None or result is None or not result.ripped):
             self._disc["stage"] = "failed" if error is not None and not self.stop.is_set() else "stopped"
             self._show_timeline()
@@ -855,7 +1187,15 @@ class MainWindow(QMainWindow):
             elif req.kind == "review":
                 plans, show, naming, first, session = req.args
                 d = EpisodeReviewDialog(plans, show, naming, first, session, parent=self)
+                if self._disc is not None:
+                    self._disc["reviewing"] = True
+                    self._refresh_new()
                 req.result = d.exec() == QDialog.Accepted
+                if self._disc is not None:
+                    self._disc.update(reviewing=False, reviewed=bool(req.result))
+                if req.result:
+                    self._disc_plans = plans
+                self._refresh_new()
             elif req.kind == "tracks":
                 d = TrackPickerDialog(*req.args, parent=self)
                 req.result = d.selection() if d.exec() == QDialog.Accepted else None
@@ -902,6 +1242,8 @@ class MainWindow(QMainWindow):
         self.enc_bar.setFormat(f"{fraction * 100:.1f}%")
         if job is not None:
             self._show_encode_poster(job)
+        self._enc_fraction = (job_id, fraction)
+        self._refresh_new()
         self.enc_label.setText(f"Encoding {label}  —  ETA {fmt_duration(eta)}" + (f"  ({status})" if status else ""))
 
     def selected_job(self):
@@ -1007,7 +1349,14 @@ class MainWindow(QMainWindow):
         """The disc is known: show its name (and box-set place) in the timeline, and its poster."""
         if self._disc is None:
             self._disc = {"stage": "scan", "jobs": []}
-        self._disc.update(name=name, note=note, label=name + (f" ({note})" if note else ""))
+        self._disc.update(name=name, note=note, label=name + (f" ({note})" if note else ""), identified=True,
+                          kind=kind, year=year)
+        if getattr(self, "_pending_show_text", "").startswith(f"Becomes {name} ("):
+            self._pending_show_text = ""                 # the rip took the pick
+        if hasattr(self, "wrong_btn"):
+            self.wrong_btn.setVisible(kind == "tv")
+            self.rip_poster.setCursor(Qt.PointingHandCursor if kind == "tv" else Qt.ArrowCursor)
+            self.rip_poster.setToolTip("Wrong show? Click to pick the right one" if kind == "tv" else "")
         self._show_timeline()
         self._load_poster(name, year, kind, self.rip_poster)
 
@@ -1028,7 +1377,9 @@ class MainWindow(QMainWindow):
         """Both bars red while something may have gone wrong; otherwise a finished bar is green."""
         why = "\n".join(r for r in (self._rip_suspect, self._enc_suspect, self._stuck) if r)
         for bar in (self.rip_bar, self.enc_bar):
-            style = SUSPECT_BAR_STYLE if why else (DONE_BAR_STYLE if self._bar_done.get(bar) else "")
+            from discrip.gui.newview import RUN_BAR_STYLE
+            running = "" if self.classic else RUN_BAR_STYLE     # new window: working = blue, done = green
+            style = SUSPECT_BAR_STYLE if why else (DONE_BAR_STYLE if self._bar_done.get(bar) else running)
             if bar.styleSheet() != style:
                 bar.setStyleSheet(style)
             bar.setToolTip(why)
@@ -1061,9 +1412,10 @@ class MainWindow(QMainWindow):
         from discrip.naming import safe_name
         key = self.cfg.tmdb.api_key
         cache = self.cfg.cache_dir / "posters" / f"{safe_name(f'{kind} {name} {year or ''}')}.jpg"
-        if not cache.is_file() and not year:     # e.g. a show's episode: the poster saved when the disc was named
-            cache = next(iter(sorted(cache.parent.glob(f"{safe_name(f'{kind} {name}')} *.jpg"))), cache)
-        if cache.is_file():
+        if not series.poster_fresh(cache) and not year:   # e.g. a show's episode: the poster saved when the disc was named
+            cache = next(iter(sorted(p for p in cache.parent.glob(f"{safe_name(f'{kind} {name}')} *.jpg")
+                                     if series.poster_fresh(p))), cache)
+        if series.poster_fresh(cache):
             self._show_poster(cache.read_bytes(), target)
             return
         if not key:
@@ -1095,6 +1447,50 @@ class MainWindow(QMainWindow):
             target.setPixmap(pix.scaledToWidth(target.width(), Qt.SmoothTransformation))
         else:
             target.clear()
+            pix = None
+        if target is self.rip_poster:
+            self._tint(pix)
+
+    def _prune_posters(self):
+        try:
+            gone = series.prune_posters(self.cfg.cache_dir)
+        except OSError:
+            return
+        if gone:
+            log.info("Threw away %d saved poster(s) older than a day; they are fetched again when needed", gone)
+
+    def changeEvent(self, event):
+        """Light/dark switched (in Settings or by Windows): the poster tint starts from the new colours."""
+        from PySide6.QtCore import QEvent
+        super().changeEvent(event)
+        if event.type() == QEvent.ApplicationPaletteChange and not getattr(self, "_retinting", False):
+            self._retint()
+
+    def _retint(self):
+        if self.classic or not hasattr(self, "rip_box") or self._plain_palette is None:
+            return
+        from PySide6.QtWidgets import QApplication
+        self._retinting = True
+        try:
+            self._plain_palette = None
+            self.setPalette(QApplication.palette())
+            self.rip_box.setPalette(QApplication.palette())
+            self._tint(getattr(self, "_tint_pix", None))
+        finally:
+            self._retinting = False
+
+    def _tint(self, pix):
+        """The window takes on a little of the rip poster's colour (new window only). Bars and steps
+        keep their own colours: green done, blue working, red wrong."""
+        if self.classic or not hasattr(self, "rip_box"):
+            return
+        from discrip.gui import newview
+        if self._plain_palette is None:
+            self._plain_palette = QPalette(self.palette())
+        colour = newview.poster_colour(pix) if pix is not None else None
+        self._poster_colour, self._tint_pix = colour, pix
+        self.setPalette(newview.tinted(self._plain_palette, colour, 0.10))
+        self.rip_box.setPalette(newview.tinted(self._plain_palette, colour, 0.22))
 
     def _show_timeline(self, jobs=None):
         """One line for the current/last disc: scan › rip › encode n/m › done."""
@@ -1105,6 +1501,7 @@ class MainWindow(QMainWindow):
         stage = d["stage"]
         if stage in ("failed", "stopped"):
             self.timeline_label.setText(f"<b>{d['label']}</b> — rip {stage}")
+            self._refresh_new(jobs)
             return
         mine = [j for j in (jobs or self.queue.jobs) if j.id in d["jobs"]]
         finished = sum(j.status in (DONE, FAILED) for j in mine)
@@ -1118,6 +1515,7 @@ class MainWindow(QMainWindow):
             mark = "✓" if i < now or stage == "done" else ("●" if i == now else "○")
             parts.append(f"<b>{mark} {text}</b>" if i == now else f"{mark} {text}")
         self.timeline_label.setText(f"<b>{d['label']}</b>:  " + "  ›  ".join(parts))
+        self._refresh_new(jobs)
 
     def _show_total(self, jobs):
         """Encodes left, time left and the clock time it should all be done."""
@@ -1324,12 +1722,14 @@ class MainWindow(QMainWindow):
             self._shutdown_notice = box
 
     # ------------------------------------------------------------------ check subtitles
-    def check_subtitles(self, job=None):
+    def check_subtitles(self, job=None, path=None):
         """Open the subtitle check for a queue entry (its waiting rip, or its finished file) or for a
         file picked by hand. Reading the tracks runs in the background."""
         from PySide6.QtWidgets import QFileDialog
         from discrip.jobqueue import HELD
-        if job is not None and job.status in (PENDING, HELD) and Path(job.src).is_file():
+        if path is not None:
+            path, mode = Path(path), "file"
+        elif job is not None and job.status in (PENDING, HELD) and Path(job.src).is_file():
             path, mode = Path(job.src), "queue"
         elif job is not None and Path(job.dst).is_file():
             path, mode = Path(job.dst), "file"
@@ -1696,6 +2096,7 @@ class MainWindow(QMainWindow):
         from PySide6.QtWidgets import QApplication
         from discrip.gui import theme
         theme.apply(QApplication.instance(), cfg.behavior.theme)
+        self._retint()
         self.set_extra_languages([c for c in self.extra_languages if c.partition("/")[0] not in cfg.languages.audio])
         if self.worker:
             self.worker.cfg, self.worker.tools = cfg, self.tools   # used from the next job on

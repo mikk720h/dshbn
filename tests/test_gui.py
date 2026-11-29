@@ -533,7 +533,7 @@ poll_interval_seconds = 2
         self.win._mark_done(self.win.rip_bar, True)
         self.assertIn("#2e9d42", self.win.rip_bar.styleSheet())
         self.win._mark_done(self.win.rip_bar, False)
-        self.assertEqual(self.win.rip_bar.styleSheet(), "")
+        self.assertNotIn("#2e9d42", self.win.rip_bar.styleSheet())    # green only when done
 
     def test_bars_red_when_suspect(self):
         self.win._mark_done(self.win.rip_bar, True)
@@ -550,7 +550,8 @@ poll_interval_seconds = 2
         job.status = "done"
         self.win._check_suspect_jobs([job])
         self.assertIn("#2e9d42", self.win.rip_bar.styleSheet())
-        self.assertEqual(self.win.enc_bar.styleSheet(), "")
+        self.assertNotIn("#d23f3f", self.win.enc_bar.styleSheet())
+        self.assertNotIn("#2e9d42", self.win.enc_bar.styleSheet())
 
     def test_bars_red_when_stuck(self):
         import time

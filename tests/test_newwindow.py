@@ -1,0 +1,442 @@
+"""The new window (This disc, Library, split Progress box) and the classic backup window."""
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+try:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    HAVE_QT = True
+except ImportError:  # pragma: no cover
+    HAVE_QT = False
+
+from discrip import library
+from tests.helpers import FIXTURES, stub_cmdline
+
+
+def _plan(code, title, minutes, include=True, kind="episode", note="", tid=0):
+    return SimpleNamespace(code=code, episode_title=title, include=include, kind=kind, note=note,
+                           title=SimpleNamespace(id=tid, duration=minutes * 60, source_file=f"0000{tid}.m2ts"))
+
+
+def _job(jid, label, status, key="", kind="episode"):
+    return SimpleNamespace(id=jid, label=label, status=status, title_key=key, kind=kind,
+                           expected_duration=0, flag="", created="2026-11-27 10:00:00")
+
+
+class LibraryScanTests(unittest.TestCase):
+    def test_shows_films_and_gaps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            show = root / "Firefly (2002)"
+            show.mkdir()
+            for name in ("S1.E1-E2 ∙ Serenity.mkv", "S1.E3 ∙ Bushwhacked.mkv", "S1.E5 ∙ Safe.mkv",
+                         "S1.E6.incomplete.mkv"):
+                (show / name).write_bytes(b"x")
+            film = root / "Alien (1979) [tmdbid-348]"
+            film.mkdir()
+            (film / "Alien (1979).mkv").write_bytes(b"x")
+            (root / "Empty").mkdir()
+            items = library.scan(root, root)          # same folder twice: listed once
+            self.assertEqual([i.name for i in items], ["Alien", "Firefly"])
+            alien, ff = items
+            self.assertEqual((alien.kind, alien.year, alien.summary()), ("movie", 1979, "Film"))
+            self.assertEqual(ff.kind, "tv")
+            self.assertEqual(ff.episodes, {1: [1, 2, 3, 5]})
+            self.assertEqual(ff.missing(), {1: [4]})
+            self.assertEqual(ff.gaps_text(), "E04 missing")
+            self.assertEqual(len(ff.files), 3)
+
+    def test_episode_numbers(self):
+        self.assertEqual(library.episode_numbers("Show - S01E01-E02 - Pilot.mkv"), (1, [1, 2]))
+        self.assertEqual(library.episode_numbers("S2.E10 ∙ X.mkv"), (2, [10]))
+        self.assertIsNone(library.episode_numbers("Alien (1979).mkv"))
+
+
+class ClassicSwitchTests(unittest.TestCase):
+    def test_gui_argv(self):
+        from discrip.cli import gui_argv
+        self.assertEqual(gui_argv(["--classic", "-c", "my.toml"]), ["-c", "my.toml", "gui", "--classic"])
+        self.assertEqual(gui_argv([]), ["gui"])
+
+    def test_window_setting(self):
+        from discrip.config import parse_config
+        base = {"paths": {"rip_dir": "r", "output_dir": "o"},
+                "handbrake": {"preset_file": str(FIXTURES / "handbrake" / "my-preset.json"), "preset_name": "My Preset"}}
+        cfg, _ = parse_config({**base, "behavior": {"window": "classic"}}, base_dir=Path("."))
+        self.assertEqual(cfg.behavior.window, "classic")
+        cfg, _ = parse_config(base, base_dir=Path("."))
+        self.assertEqual(cfg.behavior.window, "new")
+
+
+@unittest.skipUnless(HAVE_QT, "PySide6 not installed")
+class NewViewHelperTests(unittest.TestCase):
+    def test_steps_never_green_while_working(self):
+        from discrip.gui import newview
+        disc = {"stage": "encode", "identified": True, "reviewed": True, "jobs": ["a", "b"]}
+        jobs = [_job("a", "Show S01E01 A", "done"), _job("b", "Show S01E02 B", "running")]
+        steps = newview.disc_steps(disc, jobs)
+        self.assertEqual([t for t, _ in steps], ["Scan", "Identify", "Review", "Rip", "Encode 1 of 2", "Done"])
+        self.assertEqual(steps[4][1], "now")
+        self.assertEqual(steps[5][1], "todo")
+        jobs[1].status = "done"
+        self.assertEqual(newview.disc_steps(disc, jobs)[-1], ("Done", "done"))
+        self.assertEqual(newview.disc_steps({"stage": "failed", "identified": True}, [])[-1][1], "failed")
+        self.assertEqual(newview.disc_steps(None, []), [])
+
+    def test_disc_rows(self):
+        from discrip.gui import newview
+        plans = [_plan("S01E01-E02", "Serenity", 86, tid=1), _plan("S01E03", "The Train Job", 43, tid=2),
+                 _plan("S01E04", "Bushwhacked", 43, tid=3), _plan("S01E05", "Shindig", 43, tid=4),
+                 _plan("", "", 3, include=False, kind="extra", note="extra: menu loop")]
+        jobs = [_job("j1", "Firefly S01E01-E02 Serenity", "done", key="k1"),
+                _job("j2", "Firefly S01E03 The Train Job", "running", key="k2")]
+        rows = newview.disc_rows(plans, jobs, ripping=True, rip_fraction=0.42, enc_job_id="j2",
+                                 enc_fraction=0.5, key=lambda t: f"k{t.id}")
+        self.assertEqual([r["ep"] for r in rows], ["1-2", "3", "4", "5", "extra"])
+        self.assertEqual([r["status"] for r in rows[:4]],
+                         ["In library", "Encoding 50%", "Ripping 42%", "Next to rip"])
+        self.assertEqual([r["state"] for r in rows], ["done", "now", "now", "todo", "skip"])
+        self.assertEqual(rows[0]["minutes"], 86)
+
+    def test_film_disc_rows(self):
+        from discrip.gui import newview
+        rows = newview.disc_rows([], [_job("m", "Alien (1979)", "pending", kind="movie")], ripping=False)
+        self.assertEqual((rows[0]["title"], rows[0]["state"]), ("Alien (1979)", "todo"))
+
+    def test_box_squares(self):
+        from discrip.gui import newview
+        session = SimpleNamespace(show="Firefly", season=1, discs={"d1": {"episodes": [1, 2, 3, 4], "disc": 1}},
+                                  episode_titles={n: "" for n in range(1, 15)}, next_episode=5, box_discs=4)
+        jobs = [_job("a", "Firefly S01E03 X", "done"), _job("b", "Firefly S01E04 Y", "running")]
+        squares, nxt = newview.box_states(session, jobs)
+        self.assertEqual(len(squares), 14)
+        self.assertEqual([s for _, s in squares[:6]], ["done", "done", "done", "now", "todo", "todo"])
+        self.assertEqual(nxt, "next: disc 2 of 4")
+        self.assertEqual(newview.box_states(None, []), ([], ""))
+
+
+@unittest.skipUnless(HAVE_QT, "PySide6 not installed")
+class WindowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        env = mock.patch.dict(os.environ, {"DISCRIP_HOME": str(self.dir / "home"),
+                                           "FAKE_MAKEMKV_SETTINGS": str(self.dir / "mk.conf")})
+        env.start()
+        self.addCleanup(env.stop)
+        for p in (mock.patch("discrip.discid.find_mount_point", return_value=None),
+                  mock.patch("discrip.series.tmdb_poster", return_value=None)):
+            p.start()
+            self.addCleanup(p.stop)
+        (self.dir / "movies" / "Alien (1979)").mkdir(parents=True)
+        (self.dir / "movies" / "Alien (1979)" / "Alien (1979).mkv").write_bytes(b"x")
+        cfg_path = self.dir / "config.toml"
+        cfg_path.write_text(f"""
+[paths]
+rip_dir = "rips"
+output_dir = '{self.dir / "movies"}'
+series_dir = '{self.dir / "tv"}'
+makemkvcon = '{stub_cmdline("fake_makemkvcon.py")}'
+handbrake = '{stub_cmdline("fake_handbrake.py")}'
+mkvmerge = '{stub_cmdline("fake_mkvmerge.py")}'
+[makemkv]
+settings_file = '{self.dir / "mk.conf"}'
+[handbrake]
+preset_file = '{FIXTURES / "handbrake" / "my-preset.json"}'
+preset_name = "My Preset"
+[thediscdb]
+enabled = false
+[behavior]
+eject_when_done = false
+""")
+        from discrip.config import load_config
+        self.cfg, _ = load_config(cfg_path)
+
+    def _open(self, **kw):
+        from discrip.gui.mainwindow import MainWindow
+        win = MainWindow(self.cfg, **kw)
+        win.show()
+
+        def close():
+            with mock.patch("PySide6.QtWidgets.QApplication.quit"):
+                win.shutdown()
+            win.deleteLater()
+            self.app.processEvents()
+        self.addCleanup(close)
+        return win
+
+    def _tabs(self, win):
+        return [win.tabs.tabText(i) for i in range(win.tabs.count())]
+
+    def test_new_window(self):
+        win = self._open()
+        self.assertFalse(win.classic)
+        tabs = self._tabs(win)
+        self.assertEqual(tabs[0], "This disc")
+        self.assertEqual(tabs[-2:], ["Library", "Log"])
+        self.assertIs(win.shutdown_box.parentWidget(), win.tabs.widget(0))   # moved to This disc
+        self.assertTrue(hasattr(win, "rip_title") and hasattr(win, "enc_title"))
+        # a disc that is ripping: rows, steps, blue (never green) bar
+        win._disc = {"label": "FIREFLY_D1", "stage": "rip", "identified": True, "reviewed": True, "jobs": [],
+                     "since": "2026-11-27 09:00:00"}
+        win._disc_plans = [_plan("S01E01-E02", "Serenity", 86, tid=1), _plan("S01E03", "The Train Job", 43, tid=2)]
+        win._refresh_new([])
+        self.assertEqual(win.disc_tree.topLevelItemCount(), 2)
+        self.assertEqual(win.disc_tree.topLevelItem(0).text(1), "Serenity")
+        self.assertIn("Rip", win.steps.text())
+        self.assertNotIn("#2e9d42", win.rip_bar.styleSheet())
+
+    def test_library_tab(self):
+        win = self._open()
+        tab = win.library_tab
+        tab.set_items(library.scan(self.cfg.paths.output_dir))
+        self.assertEqual(tab.grid.count(), 1)
+        tab.grid.setCurrentRow(0)
+        self.assertIn("Alien", tab.detail.text())
+        seen = []
+        tab.actions["play"] = seen.append
+        tab._do("play")
+        self.assertEqual(seen[0].name, "Alien (1979).mkv")
+        tab.filter.setCurrentText("Something missing")
+        self.assertEqual(tab.grid.count(), 0)
+
+    def test_classic_backup(self):
+        win = self._open(classic=True)
+        self.assertTrue(win.classic)
+        tabs = self._tabs(win)
+        self.assertNotIn("This disc", tabs)
+        self.assertNotIn("Library", tabs)
+        self.assertFalse(hasattr(win, "disc_tree"))
+        self.assertFalse(hasattr(win, "rip_title"))
+        win._refresh_new([])                     # does nothing, doesn't fail
+        win._refresh_disc_tab([])
+
+    def test_wrong_poster_button(self):
+        from discrip import pipeline
+        win = self._open()
+        self.assertFalse(win.wrong_btn.isVisibleTo(win))
+        win._on_identified("Alien", 1979, "movie")
+        self.assertFalse(win.wrong_btn.isVisibleTo(win))           # films: not this button
+        win._on_identified("Firefly", 2025, "tv")
+        self.assertTrue(win.wrong_btn.isVisibleTo(win))
+        pick = {"id": 1437, "name": "Firefly", "year": 2002}
+        # while a disc rips: handed to the rip
+        win.rip_thread, win._show_choice = object(), pipeline.ShowChoice()
+        with mock.patch.object(win, "_switch_show_now") as now:
+            win.use_show(pick)
+            now.assert_not_called()
+        self.assertEqual(win._show_choice.take(), pick)
+        # after the rip: done at once (in the background)
+        win.rip_thread, win._show_choice = None, None
+        with mock.patch.object(win, "_switch_show_now") as now:
+            win.use_show(pick)
+            now.assert_called_once_with(pick)
+        # the poster itself opens the list
+        with mock.patch.object(win, "wrong_show") as opened:
+            win.rip_poster.mousePressEvent(None)
+            opened.assert_called_once()
+
+    def test_list_never_picks_by_itself(self):
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+        from discrip.gui.newview import WrongShowDialog
+        found = [{"id": 1437, "name": "Firefly", "year": 2002, "original": "", "poster_path": "", "overview": "",
+                  "mark": "now"},
+                 {"id": 3, "name": "Grace Under Fire", "year": 1993, "original": "", "poster_path": "", "overview": ""}]
+        searched = []
+        dlg = WrongShowDialog("Firefly (2002)", lambda q: searched.append(q) or found, lambda p: b"")
+        dlg.show_found(found)
+        self.assertEqual(dlg.list.currentRow(), -1)                    # nothing picked yet
+        self.assertIsNone(dlg.choice())
+        self.assertIn("DiscRip's guess now", dlg.list.item(0).text())
+        dlg.search.setFocus()
+        dlg.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_Return, Qt.NoModifier))
+        self.assertEqual(dlg.result(), 0)                              # Enter searched, didn't accept
+        dlg.show_found(None)
+        self.assertIn("didn't answer", dlg.status.text())
+
+    def test_every_row_gets_a_poster_or_a_plain_card(self):
+        import time
+        from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+        from PySide6.QtGui import QPixmap
+        from PySide6.QtWidgets import QApplication
+        from discrip.gui.newview import WrongShowDialog
+        img = QPixmap(10, 15)
+        img.fill()
+        raw = QByteArray()
+        buf = QBuffer(raw)
+        buf.open(QIODevice.WriteOnly)
+        img.save(buf, "PNG")
+        png = bytes(raw)
+
+        def image(path):
+            if path == "/slow.jpg":
+                time.sleep(1.5)
+            return b"" if path == "/broken.jpg" else png
+        found = [{"id": 1, "name": "Firefly", "year": 2002, "poster_path": "/ff.jpg", "mark": "now"},
+                 {"id": 2, "name": "Slow", "year": 2001, "poster_path": "/slow.jpg"},
+                 {"id": 3, "name": "No poster", "year": 2000, "poster_path": ""},
+                 {"id": 4, "name": "Broken", "year": 1999, "poster_path": "/broken.jpg"}]
+        dlg = WrongShowDialog("Firefly (2002)", lambda q: found, image)
+        dlg.show_found(found)
+        self.assertFalse(dlg.list.item(2).icon().isNull())             # no poster on TMDB: a plain card at once
+        end = time.time() + 1.0
+        while time.time() < end and dlg.list.item(0).icon().isNull():
+            QApplication.processEvents()
+            time.sleep(0.02)
+        self.assertFalse(dlg.list.item(0).icon().isNull())             # here before the slow one is done
+        self.assertTrue(dlg.list.item(1).icon().isNull())
+        end = time.time() + 4
+        while time.time() < end and dlg.list.item(1).icon().isNull():
+            QApplication.processEvents()
+            time.sleep(0.02)
+        self.assertFalse(dlg.list.item(1).icon().isNull())
+        self.assertFalse(dlg.list.item(3).icon().isNull())             # failed download: plain card
+
+    def test_only_newer_namesakes_says_so(self):
+        from discrip.gui.newview import WrongShowDialog
+        found = [{"id": 1, "name": "Firefly", "year": 2002, "poster_path": "", "mark": "now"},
+                 {"id": 2, "name": "Firefly Lane", "year": 2021, "poster_path": "", "mark": "newer"}]
+        dlg = WrongShowDialog("Firefly (2002)", lambda q: found, lambda p: b"")
+        dlg.show_found(found)
+        self.assertIn("No other show of that name is as old as your disc (1 newer", dlg.status.text())
+        self.assertIn("IMDb number", dlg.status.text())
+
+    def test_asks_before_renaming_library_files(self):
+        from PySide6.QtWidgets import QMessageBox
+        from discrip import pipeline, series
+        win = self._open()
+        win.rip_thread, win._show_choice = None, None
+        pick = {"id": 1437, "name": "Firefly", "year": 2002}
+        store = SimpleNamespace(active=lambda: series.Session("Firefly Wedding", 1))
+        preview = {"done": 3, "encoding": 0, "waiting": 1, "folder": r"Z:\TV\Firefly Wedding"}
+        with mock.patch.object(win, "_store", return_value=store),                 mock.patch.object(pipeline, "show_change_preview", return_value=preview),                 mock.patch.object(win, "_switch_show_now") as now:
+            with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.No) as asked:
+                win.use_show(pick)
+            now.assert_not_called()                                        # No: nothing renamed
+            self.assertIn(r"renames 3 file(s) in Z:\TV\Firefly Wedding to Firefly (2002)", asked.call_args.args[2])
+            self.assertIn("Undo last show change", asked.call_args.args[2])
+            with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+                win.use_show(pick)
+            now.assert_called_once_with(pick)
+            preview["done"] = 0                                            # nothing in the library yet: no question
+            with mock.patch.object(QMessageBox, "question") as asked:
+                win.use_show(pick)
+            asked.assert_not_called()
+
+    def test_undo_menu(self):
+        from PySide6.QtWidgets import QMessageBox
+        from discrip import pipeline
+        win = self._open()
+        win.rip_thread = None
+        self.assertIn("Undo last show change", win.undo_show_act.text().replace("&", ""))
+        data = {"from": "Firefly Wedding", "to": "Firefly", "season": 1, "when": "2026-11-27 16:00", "jobs": [{}]}
+        with mock.patch.object(pipeline, "last_show_change", return_value=("x", data)),                 mock.patch.object(pipeline, "undo_show_change", return_value=["back"]) as undo:
+            with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.No):
+                win.undo_show_change()
+            undo.assert_not_called()
+            with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes) as asked:
+                win.undo_show_change()
+            undo.assert_called_once()
+            self.assertIn("back to Firefly Wedding", asked.call_args.args[2])
+
+    def test_becomes_line_stays_while_ripping(self):
+        from discrip import pipeline
+        win = self._open()
+        win.rip_thread, win._show_choice = object(), pipeline.ShowChoice()
+        win._disc = {"stage": "rip", "jobs": [], "name": "Firefly Wedding", "note": "disc 1"}
+        with mock.patch.object(win, "_ok_to_rename", return_value=True):
+            win.use_show({"id": 1437, "name": "Firefly", "year": 2002})
+        win._refresh_new()                                                 # the window refreshes often
+        self.assertIn("Becomes Firefly (2002) after this title", win.rip_sub.text())
+        self.assertIn("disc 1", win.rip_sub.text())
+        win._on_identified("Firefly", 2002, "tv", "disc 1")               # the rip took the pick
+        win._refresh_new()
+        self.assertNotIn("Becomes", win.rip_sub.text())
+        win.rip_thread = None
+
+    def test_picking_the_guess_takes_back_a_waiting_pick(self):
+        from discrip import pipeline
+        win = self._open()
+        win.rip_thread, win._show_choice = object(), pipeline.ShowChoice()
+        win.use_show({"id": 3, "name": "Grace Under Fire", "year": 1993})
+        win.use_show({"id": 1437, "name": "Firefly", "year": 2002, "mark": "now"})
+        self.assertIsNone(win._show_choice.take())
+        # a pick still waiting when the rip stops is not used
+        win._show_choice.set({"id": 3, "name": "Grace Under Fire", "year": 1993})
+        win.rip_thread = None
+        with mock.patch.object(win, "_switch_show_now") as now, mock.patch.object(win, "_finish_rip"):
+            win.on_rip_finished(None, RuntimeError("cancelled"))
+            now.assert_not_called()
+
+    def test_ticking_a_possible_episode(self):
+        from PySide6.QtCore import Qt
+        from discrip import series
+        from discrip.gui.dialogs import EpisodeReviewDialog
+        plans = [series.EpisodePlan(SimpleNamespace(id=i, duration=m * 60, source_file=f"{i}.m2ts"), True, 1, i + 1)
+                 for i, m in enumerate((44, 43, 24, 44))]
+        series.drop_non_episodes(plans, [44, 43, 44, 42])
+        series.renumber(plans, 5)
+        self.assertEqual([p.episode for p in plans], [5, 6, None, 7])
+        dlg = EpisodeReviewDialog(plans, "Firefly", self.cfg.series.naming, 5, None)
+        row = dlg.tree.topLevelItem(2)
+        self.assertEqual(row.checkState(dlg.COL_RIP), Qt.Unchecked)
+        row.setCheckState(dlg.COL_RIP, Qt.Checked)
+        for _ in range(3):
+            self.app.processEvents()
+        self.assertEqual([(p.kind, p.episode) for p in dlg.plans],
+                         [("episode", 5), ("episode", 6), ("episode", 7), ("episode", 8)])
+        dlg.deleteLater()
+
+    def test_window_takes_the_poster_colour(self):
+        from PySide6.QtGui import QPalette
+        from discrip.gui import newview
+        win = self._open()
+        plain = win.palette().color(QPalette.Window)
+        red = self._image(0xC02020)
+        self.assertGreater(newview.poster_colour(red).red(), 150)
+        self.assertIsNone(newview.poster_colour(self._image(0x808080)))     # grey poster: no tint
+        win._show_poster(self._png(red), win.rip_poster)
+        tinted = win.palette().color(QPalette.Window)
+        self.assertGreater(tinted.red() - tinted.blue(), plain.red() - plain.blue())
+        self.assertNotIn("#2e9d42", win.rip_bar.styleSheet())                # bars keep their own colours
+        win._show_poster(b"", win.rip_poster)                                # no poster: plain again
+        self.assertEqual(win.palette().color(QPalette.Window), plain)
+
+    def test_classic_has_no_tint_or_button(self):
+        from PySide6.QtGui import QPalette
+        win = self._open(classic=True)
+        plain = win.palette().color(QPalette.Window)
+        win._show_poster(self._png(self._image(0xC02020)), win.rip_poster)
+        self.assertEqual(win.palette().color(QPalette.Window), plain)
+        self.assertFalse(hasattr(win, "wrong_btn"))
+
+    @staticmethod
+    def _image(rgb):
+        from PySide6.QtGui import QImage
+        img = QImage(40, 60, QImage.Format_RGB32)
+        img.fill(rgb)
+        return img
+
+    @staticmethod
+    def _png(img):
+        from PySide6.QtCore import QBuffer, QByteArray
+        data = QByteArray()
+        buf = QBuffer(data)
+        buf.open(QBuffer.WriteOnly)
+        img.save(buf, "PNG")
+        return bytes(data)
+
+    def test_classic_from_settings(self):
+        self.cfg.behavior.window = "classic"
+        self.assertTrue(self._open().classic)

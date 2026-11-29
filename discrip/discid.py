@@ -150,3 +150,26 @@ def _windows_disc_root(device: str, label: str) -> Path | None:
         return None
     root = Path(f"{letter}:\\")
     return root if root.exists() else None
+
+
+def disc_year(mount) -> int | None:
+    """The year the disc was made, from the dates of its own files (VIDEO_TS / BDMV): a show or
+    film is never newer than its disc. None when the disc isn't mounted or the dates look wrong."""
+    import time as _time
+    from pathlib import Path as _P
+    if mount is None:
+        return None
+    root = _P(mount)
+    years = []
+    for folder in ("VIDEO_TS", "BDMV", "BDMV/PLAYLIST"):
+        try:
+            for p in (root / folder).iterdir():
+                if p.is_file():
+                    years.append(_time.localtime(p.stat().st_mtime).tm_year)
+        except OSError:
+            continue
+    this_year = _time.localtime().tm_year
+    years = [y for y in years if 1995 <= y <= this_year]     # DVDs began in 1995; no dates from the future
+    if not years:
+        return None
+    return max(set(years), key=years.count)                  # the date most files share

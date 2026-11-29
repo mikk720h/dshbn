@@ -172,6 +172,7 @@ class SeriesConfig:
 
 
 EPISODE_ORDERS = ("dvd", "aired")
+WINDOWS = ("new", "classic")
 EPISODE_TITLE_SOURCES = ("thediscdb", "imdb", "imdb-english", "imdb-both")
 
 
@@ -223,6 +224,9 @@ class BehaviorConfig:
     sound_when_done: bool = True         # a sound when a disc is ripped (time to swap) or a rip fails
     done_sound: str = ""                 # your own .wav for "disc done" (blank = Windows' sound)
     theme: str = "auto"                  # auto (follow Windows) | light | dark
+    # the desktop window: "new" (ripping and encoding side by side, This disc and Library tabs) or
+    # "classic" (the window up to v0.5.0). `discrip gui --classic` opens the classic one once.
+    window: str = "new"
     keep_awake: bool = True              # the PC doesn't go to sleep while ripping or encoding
     check_updates: bool = True           # look for new MakeMKV / HandBrake / MKVToolNix once a week
     # The film's TMDB id in its folder name, so Jellyfin/Plex can't mix it up with a namesake:
@@ -538,6 +542,7 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         sound_when_done=s.bool("sound_when_done", True),
         done_sound=s.str("done_sound"),
         theme=s.choice("theme", "auto", ("auto", "light", "dark")),
+        window=s.choice("window", "new", WINDOWS),
         keep_awake=s.bool("keep_awake", True),
         check_updates=s.bool("check_updates", True),
         find_short_films=s.bool("find_short_films", True),

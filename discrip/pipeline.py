@@ -7,6 +7,7 @@ terminal implementation, `watch` passes NonInteractiveUI, the GUI passes dialogs
 from __future__ import annotations
 
 import contextlib
+import json
 import re
 from collections import ChainMap
 from collections import Counter
@@ -15,7 +16,7 @@ from pathlib import Path
 
 from discrip import handbrake, identify, makemkv, playlist, proc, rawdir, series, subcheck, tracks
 from discrip.config import Config, describe_extra
-from discrip.jobqueue import DONE, FAILED, HELD, PENDING, EncodeQueue, Job, move_output
+from discrip.jobqueue import DONE, FAILED, HELD, PENDING, EncodeQueue, Job, move_output, move_output_later
 from discrip.logsetup import log
 from discrip.progress import fmt_duration
 from discrip.naming import (clean_label, edition_label, format_name, id_tag, long_path, movie_name, plan_movie_outputs,
@@ -93,6 +94,7 @@ class RipOptions:
     extra_languages: list[str] = field(default_factory=list)   # this disc only, on top of [languages]
     subtitle_pick: list[int] = field(default_factory=list)     # picked in the disc check (this rip only)
     episodes: int = 0               # "this disc has N episodes": cut the play-all title into N (0 = find out)
+    show_choice: "ShowChoice | None" = None   # Wrong show picked in the window while this disc rips
 
 
 @dataclass
@@ -1093,6 +1095,11 @@ def _known_episode_plans(cfg, sc, parts: dict | None = None) -> list | None:
 
 def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_client=None) -> RipResult:
     session, provisional = _series_session(cfg, ui, sc, store, session)
+    from discrip import discid
+    made = discid.disc_year(sc.mount)
+    if made and (session.made is None or made < session.made):
+        session.made = made                 # nothing of the show is newer than its discs
+    series.pin_show(session, cfg.tmdb.api_key)    # name and year, before the poster is shown
     key = _disc_key(sc)
     result = RipResult(sc.label, "series")
     if session.has_disc(key):
@@ -1137,6 +1144,12 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
         if not session.original_language:
             session.original_language, session.original_title = series.tmdb_original(
                 cfg.tmdb.api_key, "tv", session.show, session.year, session.tmdb_id)
+    if source == "heuristic" and not opts.titles:
+        # a title of no episode's length (nor two together) is an extra, not an episode
+        runtimes = series.season_runtimes(session, cfg.tmdb.api_key)
+        changed = series.drop_non_episodes(plans, runtimes, cfg.series.rip_extras)   # numbers the episodes too
+        if _known_films(cfg, session.show, plans, runtimes, session.tmdb_id):    # a film of the show that fits: that film
+            series.renumber(plans, series.first_number(plans, first))
     series.apply_known_titles(plans, session)
     if opts.titles:  # --title: rip exactly these, in this order
         by_id = {p.title.id: p for p in plans}
@@ -1154,7 +1167,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
             p.include, p.note = False, "already ripped (resuming)"
         log.info("Resuming '%s': %s already ripped, ripping the rest", sc.label,
                  ", ".join(p.code for p in resumed))
-    note_film_names(cfg, session.show, plans)        # so the review says which film names were found
+    note_film_names(cfg, session.show, plans, session.tmdb_id)   # so the review says which film names were found
     accepted = ui.review_episodes(plans, session.show, cfg.series.naming, session.next_episode, session)
     if accepted is False:
         result.skipped = "cancelled in review"
@@ -1182,8 +1195,11 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
     chooser = tracks.TrackChooser(cfg.languages, ui.ask_tracks, memory, subtitles=opts.subtitle_pick)
     choices = {p.title.id: chooser.choose(p.title) for p in todo}   # same layout on every episode: asks once
     pending_entry = {"disc_key": key, "label": sc.label, "plans": []}
-    staging = Path(cfg.paths.series_dir) / safe_name(session.show) / f"Season {session.season:02d}" / \
-        ".pending-review" / safe_name(sc.label or key)
+    def staging_for(s):
+        return Path(cfg.paths.series_dir) / safe_name(s.show) / f"Season {s.season:02d}" / ".pending-review" / \
+            safe_name(sc.label or key)
+    staging = staging_for(session)
+    disc_note = f"disc {sc.db.disc_index} of {sc.db.disc_count}" if sc.db and sc.db.disc_count else ""
     if tools.mkvmerge is None and any(isinstance(p.title, playlist.TitlePart) for p in todo):
         # say so now, not after a 40-minute rip
         raise playlist.SplitError("This disc has its episodes in one long title; cutting them apart needs mkvmerge "
@@ -1210,6 +1226,20 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
             memory[choice.signature] = {"audio": choice.audio, "subtitles": choice.subtitles}
         result.ripped.append(raw)
         rawdir.keep(raw)                      # finished: kept if the rip stops later
+        picked = opts.show_choice.take() if opts.show_choice else None
+        if picked:                            # Wrong show, picked while this title ripped
+            session, msgs = switch_show(cfg, queue, store, session, picked, plans, tools)
+            for m in msgs:
+                log.info("  %s", m)
+            by_id = {p.title.id: p for p in plans}
+            for e in pending_entry["plans"]:
+                if e["title_id"] in by_id and e.get("kind") != "film":
+                    e["episode_title"] = by_id[e["title_id"]].episode_title
+            staging = staging_for(session)
+            ui.disc_identified(session.show, session.year, "tv", disc_note)
+            if not film:
+                final = series.episode_path(cfg, session.show, plan, ext)
+                dst = staging / final.name if hold else final
         if film:
             job = Job(src=str(raw), dst=str(dst), preset_file=str(film["preset_file"]),
                       preset_name=film["preset_name"], disc_key=key, title_key=title_key(plan.title),
@@ -1279,7 +1309,59 @@ def _year_for(cfg, name: str, duration: int | None) -> int | None:
     return None
 
 
-def film_suggestions(cfg, show: str, plans) -> list[tuple[str, bool]]:
+def _known_films(cfg, show: str, plans, runtimes=(), tmdb_id: int | None = None) -> bool:
+    """Films of the show (TMDB) among the disc's titles, after the episode walk (drop_non_episodes).
+    Only feature-length titles count (extra material never). A title that is no episode and fits a
+    film is that film. A film as long as a double episode: when several titles fit as double
+    episodes, the last one on the disc is the film (the episodes come first); when only one does, it
+    stays two episodes with a note. Every such title is noted, so you can check it in the review.
+    True when episodes changed (renumber after)."""
+    from discrip import lookup
+    long = [p for p in plans if p.title.duration >= FEATURE_MIN and p.title_from != "user"
+            and (p.kind == "extra" or (p.kind == "episode" and p.include))]
+    if not long:
+        return False
+    films = lookup.show_films(cfg, show, tmdb_id=tmdb_id)
+    if not films:
+        return False
+    taken, changed = [], False
+
+    def name(f):
+        return f"{f.name}" + (f" ({f.year})" if f.year else "")
+
+    def make_film(p, f, why=""):
+        taken.append(f)
+        p.kind, p.include, p.episode, p.episode_last, p.episode_title, p.title_from = "film", True, None, None, "", ""
+        p.note = f"film: {name(f)}" + (f" is {f.minutes} min on TMDB" if f.minutes else "") + why
+        log.info("Title %d (%s) is a film of %s: %s", p.title.id, fmt_duration(p.title.duration), show, p.note[6:])
+
+    for p in [x for x in long if x.kind == "extra"]:             # no episode: a film if one fits
+        f = lookup.pick_film(films, p.title.duration, taken)
+        if f:
+            make_film(p, f, "" if f.linked else "; found by the show's name only, not as one of its films: check it")
+    doubles = [p for p in long if p.kind == "episode" and p.episode_last]
+    for f in [f for f in films if f not in taken and f.linked]:    # only a film of the show takes a double's place
+        fits = [p for p in doubles if p.kind == "episode" and lookup.pick_film([f], p.title.duration)]
+        if not fits:
+            continue
+        if len(fits) >= 2:                                     # two "double episodes" and one is a film
+            make_film(fits[-1], f, "; as long as a double episode: the last such title on the disc is "
+                                   "taken for the film, check it")
+            changed = True
+            fits = fits[:-1]
+        for p in fits:
+            text = f"or the film {name(f)}? Both are {p.title.duration / 60:.0f} min: check it"
+            p.note = f"{p.note}; {text}" if p.note else text
+    for p in plans:                                            # a film next to a double of its length
+        if p.kind == "film" and p.note.startswith("film:") and "check" not in p.note:
+            twins = [e for e in plans if e.kind == "episode" and e.episode_last
+                     and abs(e.title.duration - p.title.duration) <= series.PAIR_MATCH]
+            if twins:
+                p.note += f"; episodes {twins[0].code} are as long: check which is the film"
+    return changed
+
+
+def film_suggestions(cfg, show: str, plans, tmdb_id: int | None = None) -> list[tuple[str, bool]]:
     """For each film of a series box: ("Name (year)" or "", confirmed). The show's film on TMDB
     whose length fits, double-checked on IMDb: confirmed only when IMDb's length fits too (a
     film IMDb lists at another length is skipped). Each film only once per disc."""
@@ -1288,7 +1370,7 @@ def film_suggestions(cfg, show: str, plans) -> list[tuple[str, bool]]:
         return [("", False)] * len(plans)
     if all(getattr(p, "looked_up", False) for p in plans):     # already looked up before the review
         return [("", False) if p.episode_title else (p.suggested, p.suggest_ok) for p in plans]
-    films = lookup.show_films(cfg, show)
+    films = lookup.show_films(cfg, show, tmdb_id=tmdb_id)
     taken, out = [], []
     for p in plans:
         found, ok = (None, None) if p.episode_title else lookup.match_show_film(cfg, films, p.title.duration, taken)
@@ -1301,13 +1383,13 @@ def film_suggestions(cfg, show: str, plans) -> list[tuple[str, bool]]:
     return out
 
 
-def note_film_names(cfg, show: str, plans) -> None:
+def note_film_names(cfg, show: str, plans, tmdb_id: int | None = None) -> None:
     """Before the episode review: look up the films' names now, so the review can say what was
     found (you confirm it after 'Rip these') or that nothing was found (you type the name)."""
     films = [p for p in plans if p.kind == "film" and p.include and not p.episode_title]
     if not films:
         return
-    for p, (guess, ok) in zip(films, film_suggestions(cfg, show, films)):
+    for p, (guess, ok) in zip(films, film_suggestions(cfg, show, films, tmdb_id)):
         p.suggested, p.suggest_ok, p.looked_up = guess, ok, True
         if guess:
             found = "TMDB + IMDb agree" if ok else "TMDB only, not double-checked on IMDb"
@@ -1326,7 +1408,7 @@ def _name_films(cfg, ui, sc, session, plans) -> dict:
         return out
     preset_file, preset_name = cfg.handbrake.movie_preset(sc.kind)
     ext = handbrake.output_ext_for(cfg.handbrake.output_ext, preset_file, preset_name)
-    suggested = film_suggestions(cfg, session.show, plans)
+    suggested = film_suggestions(cfg, session.show, plans, session.tmdb_id)
     for n, (p, (guess, confirmed)) in enumerate(zip(plans, suggested), 1):
         text = p.episode_title or ui.ask_text(
             f"Film {n} of {len(plans)} on '{sc.label}' ({fmt_duration(p.title.duration)}, {p.note}): its name, "
@@ -1468,5 +1550,357 @@ def rename_session(cfg: Config, queue: EncodeQueue | None, store: series.Session
     return messages
 
 
+# --------------------------------------------------------------------------- wrong show
+
+class ShowChoice:
+    """The show you picked under **Wrong show** while the disc rips: the rip takes it before the next
+    title is queued (switch_show). Safe to set from another thread."""
+
+    def __init__(self):
+        import threading
+        self._lock = threading.Lock()
+        self._choice = None
+
+    def set(self, choice: dict) -> None:
+        with self._lock:
+            self._choice = dict(choice)
+
+    def take(self) -> dict | None:
+        with self._lock:
+            choice, self._choice = self._choice, None
+            return choice
+
+
+def other_shows(cfg: Config, session: series.Session, query: str = "", fetch=None) -> list[dict]:
+    """The Wrong show list: DiscRip's guess now (marked "now", so you can go back to it), then up to
+    five other shows of that name (most voted for first), then shows newer than the discs (marked
+    "newer": a show is never newer than its disc). `query`: a name, or an IMDb number / link."""
+    query = (query or session.show).strip()
+    if series.IMDB_ID_RE.search(query):
+        found = series.tmdb_by_imdb(cfg.tmdb.api_key, "tv", query, fetch)
+    else:
+        found = series.tmdb_candidates(cfg.tmdb.api_key, "tv", query, fetch, limit=15)
+    now, others, newer = [], [], []
+    for c in found:
+        if session.tmdb_id and c["id"] == session.tmdb_id:
+            now.append({**c, "mark": "now"})
+        elif session.made and c["year"] and c["year"] > session.made + 1:
+            newer.append({**c, "mark": "newer"})
+        else:
+            others.append(c)
+    return now + others[:5] + newer[:3]
+
+
+_JOB_CODE_RE = re.compile(r"\bS(\d{2})E(\d{2,3})(?:-E(\d{2,3}))?\b")
+
+
+SHOW_CHANGES_DIR = "show-changes"
+_JOB_FIELDS = ("dst", "label", "title_tag", "original_language", "move_to", "move_levels")
+
+
+def _season_jobs(cfg: Config, queue: EncodeQueue | None, show: str, season: int):
+    """[(job, first, last, cleanup levels)] for every episode of `show` season `season` in the queue
+    whose file is (or goes) in that show's folder."""
+    root = series.show_dir(cfg, show)
+    series_root = Path(cfg.paths.series_dir)
+    out = []
+    for job in list(queue.jobs if queue else []):
+        if job.kind != "episode" or not job.label.startswith(show):
+            continue
+        try:
+            Path(job.move_to or job.dst).relative_to(root)
+        except ValueError:
+            continue
+        m = _JOB_CODE_RE.search(job.label)
+        if not m or int(m.group(1)) != season:
+            continue
+        try:
+            levels = max(len(Path(job.dst).relative_to(series_root).parts) - 1, 1)
+        except ValueError:
+            levels = 1
+        out.append((job, int(m.group(2)), int(m.group(3)) if m.group(3) else None, levels))
+    return out
+
+
+def show_change_preview(cfg: Config, queue: EncodeQueue | None, session: series.Session) -> dict:
+    """What a show change touches: {"done": files already in your library, "encoding", "waiting",
+    "folder"}; for the question before anything is renamed."""
+    jobs = _season_jobs(cfg, queue, session.show, session.season)
+    return {"done": sum(j.status == DONE for j, *_ in jobs),
+            "encoding": sum(j.status == "running" for j, *_ in jobs),
+            "waiting": sum(j.status not in (DONE, "running") for j, *_ in jobs),
+            "folder": str(series.show_dir(cfg, session.show))}
+
+
+def _read_text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
+def _put_back_text(files: dict, folder: Path) -> None:
+    """Write each file back as it was ({name: text, or None = it wasn't there})."""
+    for name, text in files.items():
+        p = folder / name
+        try:
+            if text is None:
+                p.unlink(missing_ok=True)
+            else:
+                folder.mkdir(parents=True, exist_ok=True)
+                p.write_text(text, encoding="utf-8")
+        except OSError as exc:
+            log.error("Couldn't put back %s: %s", p, exc)
+
+
+def _move_back(moved) -> list[Path]:
+    """Undo file moves [(old, new)], newest first. Returns the files that couldn't be moved back."""
+    import os
+    from discrip.jobqueue import _remove_empty_dirs
+    stuck = []
+    for old, new in reversed(moved):
+        try:
+            old.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(new, old)
+            _remove_empty_dirs(new.parent, 2)
+        except OSError as exc:
+            log.error("Couldn't move %s back to %s: %s", new, old, exc)
+            stuck.append(new)
+    return stuck
+
+
+def _check_moves(cfg: Config, moves, also_new=()) -> None:
+    """Before anything is renamed: every file there, no new name taken, the library reachable.
+    moves: [(old, new)] files to move; also_new: names that files still being made will get.
+    Raises ValueError (nothing changed)."""
+    series_root = Path(cfg.paths.series_dir)
+    if moves and not series_root.is_dir():
+        raise ValueError(f"{series_root} can't be reached (is the drive connected?); nothing changed")
+    missing = [old for old, _ in moves if not old.is_file()]
+    if missing:
+        raise ValueError(f"{len(missing)} file(s) are not where they should be, e.g. {missing[0]}; nothing changed")
+    olds = {old for old, _ in moves}
+    news = [new for _, new in moves] + [Path(n) for n in also_new]
+    seen, taken = set(), []
+    for new in news:
+        if new in seen or (new.exists() and new not in olds):
+            taken.append(new)
+        seen.add(new)
+    if taken:
+        raise ValueError(f"{len(taken)} new name(s) are taken already, e.g. {taken[0]}: no file is renamed onto "
+                         "another; nothing changed")
+
+
+def _retitle(tools, path: Path, title: str) -> None:
+    from discrip import tracknames
+    if tools is not None and getattr(tools, "mkvmerge", None) is not None and title and path.is_file():
+        if not tracknames.set_file_title(tools.mkvmerge, path, title):
+            log.info("Couldn't set the title inside %s", path.name)
+
+
+def switch_show(cfg: Config, queue: EncodeQueue | None, store: series.SessionStore, session: series.Session,
+                choice: dict, plans: list | None = None, tools=None) -> tuple[series.Session, list[str]]:
+    """The disc is another show than DiscRip guessed: `choice` ({"name", "year", "id"}) becomes the
+    session's show, with that show's episode titles, and every episode of this season in the queue
+    (waiting, being encoded or done) gets the new name, and the new title inside the file; a file
+    being encoded is moved when it's done. plans: a running rip's plans, so the titles still to come
+    get the new names too. All or nothing: every move is checked first (the files are there, no new
+    name is taken, the library is reachable), and if one fails partway the moved files go back and
+    the session is as it was (ValueError). The change is kept in an undo file (undo_show_change).
+    Returns the session (another object when that show already had a session: this one joins it)."""
+    import copy
+    import os
+    import time
+    from discrip.jobqueue import _remove_empty_dirs
+    old_show, season = session.show, session.season
+    name = (choice.get("name") or old_show).strip()
+    msgs = []
+
+    # 1. the new show's data, worked out on a copy: nothing is written yet
+    new = copy.deepcopy(session)
+    new.show = name
+    new.year, new.tmdb_id = choice.get("year"), choice.get("id")
+    new.episode_titles, new.titles_source = {}, ""
+    new.original_language = new.original_title = ""
+    new.episode_runtimes = []
+    series.fill_titles(new, cfg)
+    if cfg.tmdb.api_key and new.tmdb_id:
+        new.original_language, new.original_title = series.tmdb_original(
+            cfg.tmdb.api_key, "tv", new.show, new.year, new.tmdb_id)
+    other = store.load(series.Session(name, season).file_name) if name != old_show else None
+    if other is not None:                           # that show has a session already: this one joins it
+        other.discs.update(session.discs)
+        other.pending_review += copy.deepcopy(session.pending_review)
+        other.next_episode = max(other.next_episode, session.next_episode)
+        made = [x for x in (other.made, session.made) if x]
+        other.made = min(made) if made else None
+        for f in ("year", "tmdb_id", "episode_titles", "titles_source", "original_language", "original_title",
+                  "episode_runtimes"):
+            setattr(other, f, getattr(new, f))
+        new = other
+
+    def titles_for(numbers):
+        names = [new.episode_titles.get(str(n), "") for n in numbers]
+        return " / ".join(names) if all(names) else (names[0] if names else "")
+
+    for entry in new.pending_review:                # discs waiting for review
+        for e in entry.get("plans", []):
+            if e.get("kind", "episode") == "episode" and e.get("episode"):
+                last = e.get("episode_last") or e["episode"]
+                e["episode_title"] = titles_for(range(e["episode"], last + 1))
+
+    # 2. every file's new name
+    changes = []
+    for job, first, last, levels in _season_jobs(cfg, queue, old_show, season):
+        plan = series.EpisodePlan(None, True, season, first, titles_for(range(first, (last or first) + 1)),
+                                  episode_last=last)
+        dst = Path(job.dst)
+        final = series.episode_path(cfg, new.show, plan, dst.suffix.lstrip(".") or "mkv")
+        held = job.status == HELD or bool(job.review) or ".pending-review" in dst.parts
+        new_dst = series.staging_dir(cfg, new.show, season) / final.name if held else final
+        label = f"{new.show} {plan.code}" + (f" {plan.episode_title}" if plan.episode_title else "")
+        changes.append({"job": job, "dst": new_dst, "label": label, "tag": _episode_title_tag(new, plan),
+                        "levels": levels, "move": job.status == DONE and dst.is_file() and new_dst != dst})
+
+    # 3. check every move before the first one
+    moves = [(Path(c["job"].dst), c["dst"]) for c in changes if c["move"]]
+    later = [c["dst"] for c in changes if not c["move"] and c["dst"] != Path(c["job"].dst)]
+    _check_moves(cfg, moves, later)
+
+    # 4. do it, or put everything back
+    was_active = (a := store.active()) is not None and a.file_name == session.file_name
+    names = {session.file_name, new.file_name, "active.json"}
+    sessions_before = {n: _read_text(store.dir / n) for n in names}
+    jobs_before = {c["job"].id: {f: getattr(c["job"], f) for f in _JOB_FIELDS} for c in changes}
+    moved = []
+    try:
+        for old, dst in moves:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(old, dst)
+            moved.append((old, dst))
+        store.save(new)
+        if new.file_name != session.file_name:
+            (store.dir / session.file_name).unlink(missing_ok=True)
+        if was_active or other is not None:
+            store.start(new.show, season)
+        for c in changes:
+            job = c["job"]
+            fields = {} if job.status == DONE else {"original_language": new.original_language, "title_tag": c["tag"]}
+            if job.status == "running":             # renamed now, moved when its encode is done
+                queue.update(job, label=c["label"], move_levels=c["levels"],
+                             move_to=str(c["dst"]) if c["dst"] != Path(job.dst) else "", **fields)
+                msgs.append(f"{c['label']}: moved to {c['dst']} when its encode is done")
+            else:
+                queue.update(job, dst=str(c["dst"]), label=c["label"], **fields)
+                msgs.append(f"{c['label']}: {c['dst']}")
+    except OSError as exc:
+        stuck = _move_back(moved)
+        for c in changes:
+            queue.update(c["job"], **jobs_before[c["job"].id])
+        _put_back_text(sessions_before, store.dir)
+        raise ValueError(f"Renaming stopped partway ({exc}); "
+                         + (f"{len(stuck)} file(s) couldn't be moved back, see the log" if stuck
+                            else "everything was put back, nothing changed")) from exc
+    for old, _ in moved:
+        c = next(c for c in changes if Path(jobs_before[c["job"].id]["dst"]) == old)
+        _remove_empty_dirs(old.parent, c["levels"])
+    for p in plans or []:                           # titles still to rip
+        if p.kind == "episode" and p.title_from not in ("thediscdb", "user"):
+            p.episode_title, p.title_from = "", ""
+    series.apply_known_titles(plans or [], new)
+    for c in changes:                               # the title inside a finished file
+        if c["job"].status == DONE:
+            _retitle(tools, c["dst"], c["tag"] or c["label"])
+    msgs.insert(0, f"The show is now {new.show}" + (f" ({new.year})" if new.year else "")
+                + f": {len(new.episode_titles)} episode titles")
+
+    # 5. the undo file
+    try:
+        folder = Path(cfg.state_dir) / SHOW_CHANGES_DIR
+        folder.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S") + f"-{time.time_ns() % 10**9:09d}"   # two in one second: both kept
+        (folder / f"{stamp}.json").write_text(json.dumps({
+            "when": time.strftime("%Y-%m-%d %H:%M:%S"), "from": old_show, "to": new.show, "season": season,
+            "sessions": sessions_before,
+            "jobs": [{"id": c["job"].id, "before": jobs_before[c["job"].id],
+                      "after": {f: getattr(c["job"], f) for f in _JOB_FIELDS}} for c in changes],
+            "undone": False}, indent=2, ensure_ascii=False), encoding="utf-8")
+    except OSError as exc:
+        log.warning("Couldn't keep the undo file for this show change: %s", exc)
+    return new, msgs
+
+
+def last_show_change(cfg: Config) -> tuple[Path, dict] | None:
+    """The newest show change that can still be undone: (its file, its data)."""
+    folder = Path(cfg.state_dir) / SHOW_CHANGES_DIR
+    for p in sorted(folder.glob("*.json"), reverse=True) if folder.is_dir() else []:
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not data.get("undone"):
+            return p, data
+    return None
+
+
+def undo_show_change(cfg: Config, queue: EncodeQueue | None, store: series.SessionStore,
+                     tools=None) -> list[str]:
+    """Undo the last show change: every file back to its old name (checked first, all or nothing,
+    as switch_show), its old title inside, and the season's session as it was before the change.
+    Raises ValueError when there is nothing to undo or it can't be done (nothing changed)."""
+    import os
+    found = last_show_change(cfg)
+    if found is None:
+        raise ValueError("There is no show change to undo")
+    path, data = found
+    msgs, changes = [], []
+    for j in data.get("jobs", []):
+        job = queue.get(j["id"]) if queue else None
+        if job is None:
+            msgs.append(f"{j['after'].get('label') or j['id']}: no longer in the queue, left as it is")
+            continue
+        changes.append((job, j["before"], j["after"]))
+    moves = [(Path(job.dst), Path(before["dst"])) for job, before, _ in changes
+             if job.status == DONE and Path(job.dst) != Path(before["dst"])]
+    later = [Path(before["dst"]) for job, before, _ in changes
+             if job.status != DONE and Path(job.dst) != Path(before["dst"])]
+    _check_moves(cfg, moves, later)
+    sessions_now = {n: _read_text(store.dir / n) for n in data.get("sessions", {})}
+    jobs_now = {job.id: {f: getattr(job, f) for f in _JOB_FIELDS} for job, *_ in changes}
+    moved = []
+    try:
+        for old, back in moves:
+            back.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(old, back)
+            moved.append((old, back))
+        for job, before, _ in changes:
+            if job.status == "running":
+                queue.update(job, label=before["label"], title_tag=before["title_tag"],
+                             original_language=before["original_language"],
+                             move_to=before["dst"] if Path(before["dst"]) != Path(job.dst) else "")
+            else:
+                queue.update(job, **before)
+            msgs.append(f"{before['label']}: {before['dst']}")
+        _put_back_text(data.get("sessions", {}), store.dir)
+        data["undone"] = True
+        path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    except OSError as exc:
+        stuck = _move_back(moved)
+        for job, *_ in changes:
+            queue.update(job, **jobs_now[job.id])
+        _put_back_text(sessions_now, store.dir)
+        raise ValueError(f"Undo stopped partway ({exc}); "
+                         + (f"{len(stuck)} file(s) couldn't be moved back, see the log" if stuck
+                            else "everything was put back, nothing changed")) from exc
+    from discrip.jobqueue import _remove_empty_dirs
+    for old, _ in moved:
+        _remove_empty_dirs(old.parent, 2)
+    for job, before, _ in changes:
+        if job.status == DONE:
+            _retitle(tools, Path(before["dst"]), before["title_tag"] or before["label"])
+    msgs.insert(0, f"The show is {data.get('from')} again (was {data.get('to')})")
+    return msgs
+
+
 __all__ = ["UI", "NonInteractiveUI", "RipOptions", "RipResult", "rip_disc", "apply_review", "rename_session",
-           "HELD"]
+           "HELD", "switch_show", "undo_show_change", "show_change_preview"]

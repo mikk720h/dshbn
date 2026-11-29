@@ -1,0 +1,668 @@
+"""Pieces of the new window (the classic one, `discrip gui --classic`, doesn't use them).
+
+Colours mean one thing each: green = done, blue = working (ripping or encoding), grey = waiting,
+red = failed or missing. Green is never used for something still in progress.
+
+The pure helpers (disc_steps, disc_rows, box_states) take plain data and are tested on their own.
+"""
+
+from __future__ import annotations
+
+import re
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor, QPainter
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QSizePolicy, QWidget
+
+from discrip.jobqueue import DONE, FAILED, PENDING, RUNNING
+
+DONE_C, WORK_C, WAIT_C, BAD_C = "#2e9d42", "#3b82f6", "#888888", "#d23f3f"
+STATE_COLORS = {"done": DONE_C, "now": WORK_C, "todo": WAIT_C, "failed": BAD_C}
+RUN_BAR_STYLE = ("QProgressBar { border: 1px solid #888; border-radius: 3px; text-align: center; }"
+                 f"QProgressBar::chunk {{ background-color: {WORK_C}; }}")
+
+
+def _no_poster_icon():
+    """A plain grey card where TMDB has no poster, so the row isn't just a gap."""
+    from PySide6.QtGui import QIcon, QPainter, QPixmap
+    pix = QPixmap(46, 66)
+    pix.fill(QColor(WAIT_C))
+    p = QPainter(pix)
+    p.setPen(QColor("white"))
+    p.drawText(pix.rect(), Qt.AlignCenter, "no\nposter")
+    p.end()
+    return QIcon(pix)
+
+
+def _fresh(path) -> bool:
+    from discrip.series import poster_fresh
+    return poster_fresh(path)
+
+
+def chip_style(state: str) -> str:
+    c = QColor(STATE_COLORS.get(state, WAIT_C))
+    return (f"QLabel {{ background-color: rgba({c.red()},{c.green()},{c.blue()},40); color: {c.name()};"
+            " border-radius: 4px; padding: 2px 8px; }")
+
+
+# --------------------------------------------------------------------------- the steps of a disc
+
+def disc_steps(disc: dict | None, jobs) -> list[tuple[str, str]]:
+    """[(text, state)] for Scan › Identify › Review › Rip › Encode n of m › Done. state: done | now |
+    todo | failed. `disc` is the window's record of the current disc (stage scan | rip | encode |
+    done | failed | stopped, plus "identified", "reviewing", "reviewed", "jobs")."""
+    if disc is None:
+        return []
+    stage = disc.get("stage", "scan")
+    ident = bool(disc.get("identified"))
+    mine = [j for j in jobs if j.id in (disc.get("jobs") or [])]
+    finished = sum(j.status in (DONE, FAILED) for j in mine)
+    failed = any(j.status == FAILED for j in mine)
+    past_scan = stage != "scan"
+    steps = [("Scan", "done" if past_scan or ident else "now"),
+             ("Identify", "done" if ident or past_scan else "todo")]
+    if disc.get("reviewing"):
+        steps.append(("Review", "now"))
+    elif disc.get("reviewed") or past_scan:
+        steps.append(("Review", "done"))
+    else:
+        steps.append(("Review", "todo"))
+    if stage in ("failed", "stopped"):
+        steps.append(("Rip failed" if stage == "failed" else "Rip stopped", "failed"))
+        return steps
+    steps.append(("Rip", "now" if stage == "rip" else ("done" if stage in ("encode", "done") else "todo")))
+    enc_text = f"Encode {finished} of {len(mine)}" if mine else "Encode"
+    if stage == "done" or (stage == "encode" and mine and finished == len(mine)):
+        steps.append((enc_text, "failed" if failed else "done"))
+        steps.append(("Done", "failed" if failed else "done"))
+    else:
+        steps.append((enc_text, "now" if stage == "encode" else "todo"))
+        steps.append(("Done", "todo"))
+    return steps
+
+
+# --------------------------------------------------------------------------- the titles of a disc
+
+_CODE_RE = re.compile(r"\bS(\d{2})E(\d{2,3})(?:-E(\d{2,3}))?\b")
+
+
+def job_episodes(label: str) -> tuple[int, list[int]] | None:
+    """'Firefly S01E01-E02 Serenity' -> (1, [1, 2])."""
+    m = _CODE_RE.search(label or "")
+    if not m:
+        return None
+    first = int(m.group(2))
+    return int(m.group(1)), list(range(first, max(first, int(m.group(3) or first)) + 1))
+
+
+def job_status(job, fraction: float | None = None) -> tuple[str, str]:
+    """(text, state) of one encode job."""
+    if job.status == DONE:
+        return "In library", "done"
+    if job.status == FAILED:
+        return "Encode failed", "failed"
+    if job.status == RUNNING:
+        return (f"Encoding {fraction * 100:.0f}%" if fraction is not None else "Encoding"), "now"
+    if job.status == "held":
+        return "Ripped · naming waits for review", "todo"
+    return "Ripped · waiting to encode", "todo"
+
+
+def disc_rows(plans, jobs, ripping: bool, rip_fraction: float = 0.0, enc_job_id: str = "",
+              enc_fraction: float | None = None, key=None) -> list[dict]:
+    """One row per title of the current disc: {"ep", "title", "minutes", "status", "state", "note"}.
+    plans: the episode review's plans (empty for a film disc: then the disc's encode jobs are the
+    rows); jobs: the encode jobs of this disc; key(title) -> the job's title_key."""
+    rows = []
+    by_key = {j.title_key: j for j in jobs if j.title_key}
+    first_waiting, said_next = True, False
+    for p in plans:
+        if not p.include:
+            if p.note.startswith("skipped") or p.kind == "extra":
+                rows.append({"ep": "—" if p.kind != "extra" else "extra", "title": p.episode_title or p.note.split(":")[0],
+                             "minutes": p.title.duration // 60, "status": p.note, "state": "skip", "note": ""})
+            continue
+        job = by_key.get(key(p.title)) if key else None
+        ep = p.code.split("E", 1)[1] if p.kind == "episode" and "E" in p.code else p.kind
+        ep = "-".join(part.lstrip("0") or "0" for part in ep.replace("-E", "-").split("-"))
+        note = "check length" if "check:" in (p.note or "") else ""
+        if job is not None:
+            text, state = job_status(job, enc_fraction if job.id == enc_job_id else None)
+        elif ripping and first_waiting:
+            text, state = f"Ripping {rip_fraction * 100:.0f}%", "now"
+            first_waiting = False
+        elif ripping and not said_next:
+            text, state = "Next to rip", "todo"
+            said_next = True
+        else:
+            text, state = "Waiting", "todo"
+        rows.append({"ep": ep, "title": p.episode_title, "minutes": p.title.duration // 60, "status": text,
+                     "state": state, "note": note})
+    if not plans:
+        for j in jobs:
+            text, state = job_status(j, enc_fraction if j.id == enc_job_id else None)
+            rows.append({"ep": "", "title": j.label, "minutes": (j.expected_duration or 0) // 60, "status": text,
+                         "state": state, "note": j.flag and "check"})
+        if ripping:
+            rows.append({"ep": "", "title": "next title", "minutes": 0,
+                         "status": f"Ripping {rip_fraction * 100:.0f}%", "state": "now", "note": ""})
+    return rows
+
+
+# --------------------------------------------------------------------------- box set
+
+def box_states(session, jobs) -> tuple[list[tuple[int, str]], str]:
+    """([(episode, state)], 'next: …') for the box-set squares of a series session. done = encoded
+    (in your library), now = ripped or being worked on, todo = not ripped yet."""
+    if session is None:
+        return [], ""
+    ripped = {n for d in session.discs.values() for n in d.get("episodes", [])}
+    show_jobs = [j for j in jobs if j.kind == "episode" and (j.label or "").startswith(session.show)]
+    state: dict[int, str] = {}
+    for j in show_jobs:
+        found = job_episodes(j.label)
+        if not found or found[0] != session.season:
+            continue
+        for n in found[1]:
+            if j.status == DONE:
+                state.setdefault(n, "done")
+            else:
+                state[n] = "failed" if j.status == FAILED else "now"
+    total = max([len(session.episode_titles), session.next_episode - 1, *ripped, *state, 0])
+    squares = [(n, state.get(n, "done" if n in ripped else "todo")) for n in range(1, total + 1)]
+    nxt = f"next: episode {session.next_episode}"
+    if session.box_discs:
+        have = {d.get("disc") for d in session.discs.values() if d.get("disc")}
+        left = [n for n in range(1, session.box_discs + 1) if n not in have]
+        nxt = f"next: disc {left[0]} of {session.box_discs}" if left else "box set ripped"
+    return squares, nxt
+
+
+# --------------------------------------------------------------------------- widgets
+
+class StepStrip(QWidget):
+    """Scan › Identify › Review › Rip › Encode › Done as small coloured chips."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._lay = QHBoxLayout(self)
+        self._lay.setContentsMargins(0, 0, 0, 0)
+        self._lay.setSpacing(4)
+        self._chips: list[QLabel] = []
+        self.steps: list[tuple[str, str]] = []
+
+    def set_steps(self, steps: list[tuple[str, str]]) -> None:
+        if steps == self.steps:
+            return
+        self.steps = list(steps)
+        while len(self._chips) < len(steps):
+            chip = QLabel()
+            self._lay.insertWidget(len(self._chips), chip)
+            self._chips.append(chip)
+        for chip, (text, state) in zip(self._chips, steps):
+            chip.setText(("✓ " if state == "done" else "") + text)
+            chip.setStyleSheet(chip_style(state))
+            chip.show()
+        for chip in self._chips[len(steps):]:
+            chip.hide()
+
+    def text(self) -> str:
+        return " › ".join(t for t, _ in self.steps)
+
+
+class BoxSquares(QWidget):
+    """One small square per episode of the season: green = in your library, blue = being worked on,
+    outline = not ripped yet, red = failed."""
+    clicked = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.squares: list[tuple[int, str]] = []
+        self.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
+        self.setFixedHeight(16)
+
+    def set_squares(self, squares) -> None:
+        self.squares = list(squares)
+        self.setMinimumWidth(len(self.squares) * 16)
+        self.setToolTip("  ".join(f"E{n:02d}: {'in library' if s == 'done' else 'working on it' if s == 'now' else 'failed' if s == 'failed' else 'not ripped yet'}"
+                                  for n, s in self.squares[:40]))
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        for i, (_, state) in enumerate(self.squares):
+            x = i * 16
+            color = QColor(STATE_COLORS.get(state, WAIT_C))
+            if state == "todo":
+                p.setPen(color)
+                p.setBrush(Qt.NoBrush)
+            else:
+                p.setPen(Qt.NoPen)
+                p.setBrush(color)
+            p.drawRoundedRect(x + 1, 1, 13, 13, 3, 3)
+        p.end()
+
+
+# --------------------------------------------------------------------------- Library tab
+
+class LibraryTab(QWidget):
+    """Every film and show in your Movies and TV folders, with what is missing; actions for the file
+    you pick. `actions`: {"translate": f(path), "subtitles": f(path), "play": f(path)}."""
+
+    FILTERS = ("All", "Shows", "Films", "Something missing")
+
+    def __init__(self, cfg, actions: dict, parent=None):
+        super().__init__(parent)
+        from PySide6.QtCore import QSize
+        from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QLineEdit, QListWidget, QPushButton,
+                                       QVBoxLayout)
+        self.cfg, self.actions = cfg, actions
+        self.items: list = []
+        self._scanned = False
+        lay = QVBoxLayout(self)
+        top = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search: Firefly")
+        self.search.textChanged.connect(self._fill)
+        self.filter = QComboBox()
+        self.filter.addItems(self.FILTERS)
+        self.filter.currentIndexChanged.connect(self._fill)
+        self.refresh_btn = QPushButton("Refresh")
+        self.refresh_btn.clicked.connect(self.scan)
+        self.status = QLabel("")
+        self.status.setStyleSheet("color: palette(placeholder-text);")
+        for w in (self.search, self.filter, self.refresh_btn, self.status):
+            top.addWidget(w)
+        top.addStretch()
+        lay.addLayout(top)
+        self.grid = QListWidget()
+        self.grid.setViewMode(QListWidget.IconMode)
+        self.grid.setIconSize(QSize(92, 132))
+        self.grid.setGridSize(QSize(150, 210))
+        self.grid.setResizeMode(QListWidget.Adjust)
+        self.grid.setMovement(QListWidget.Static)
+        self.grid.setWordWrap(True)
+        self.grid.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.grid.currentRowChanged.connect(self._picked)
+        lay.addWidget(self.grid, 3)
+        self.detail = QLabel("Pick a film or show.")
+        self.detail.setTextFormat(Qt.RichText)
+        self.detail.setWordWrap(True)
+        lay.addWidget(self.detail)
+        bottom = QHBoxLayout()
+        self.files = QListWidget()
+        self.files.setMaximumHeight(110)
+        self.files.itemDoubleClicked.connect(lambda _it: self._do("play"))
+        bottom.addWidget(self.files, 1)
+        btns = QVBoxLayout()
+        self.buttons = {}
+        for key, text in (("translate", "Translate subtitles…"), ("subtitles", "Check subtitles…"),
+                          ("play", "Play"), ("folder", "Open folder")):
+            b = QPushButton(text)
+            b.clicked.connect(lambda _=False, k=key: self._do(k))
+            b.setEnabled(False)
+            btns.addWidget(b)
+            self.buttons[key] = b
+        btns.addStretch()
+        bottom.addLayout(btns)
+        lay.addLayout(bottom, 1)
+
+    # -- scanning (in the background: the TV folder may be on a network drive)
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._scanned:
+            self.scan()
+
+    def scan(self):
+        import threading
+        from PySide6.QtCore import QTimer
+        from discrip import library
+        self._scanned = True
+        self.status.setText("Looking through your folders…")
+        self.refresh_btn.setEnabled(False)
+        roots = (self.cfg.paths.output_dir, self.cfg.paths.series_dir)
+        result = {}
+        t = threading.Thread(target=lambda: result.update(items=library.scan(*roots)), name="library", daemon=True)
+        t.start()
+
+        def poll():
+            if t.is_alive():
+                QTimer.singleShot(200, poll)
+                return
+            self.set_items(result.get("items") or [])
+        QTimer.singleShot(200, poll)
+
+    def set_items(self, items) -> None:
+        self.items = list(items)
+        years = self._show_years()
+        for i in self.items:
+            if i.kind == "tv" and not i.year and years.get(i.name.lower()):
+                i.year = years[i.name.lower()]
+        self.refresh_btn.setEnabled(True)
+        shows = sum(i.kind == "tv" for i in self.items)
+        self.status.setText(f"{len(self.items) - shows} films, {shows} shows")
+        self._fill()
+        self._fetch_posters()
+
+    def shown(self) -> list:
+        text = self.search.text().strip().lower()
+        which = self.filter.currentText()
+        out = []
+        for i in self.items:
+            if text and text not in i.title.lower():
+                continue
+            if (which == "Shows" and i.kind != "tv") or (which == "Films" and i.kind != "movie"):
+                continue
+            if which == "Something missing" and not i.missing():
+                continue
+            out.append(i)
+        return out
+
+    def _poster_file(self, item):
+        from discrip.naming import safe_name
+        from discrip.series import poster_fresh
+        folder = self.cfg.cache_dir / "posters"
+        year = item.year or ""
+        exact = folder / f"{safe_name(f'{item.kind} {item.name} {year}')}.jpg"
+        if poster_fresh(exact) or not folder.is_dir():
+            return exact
+        return next(iter(sorted(p for p in folder.glob(f"{safe_name(f'{item.kind} {item.name}')} *.jpg")
+                                if poster_fresh(p))), exact)
+
+    def _show_years(self) -> dict:
+        """{show name (lower case): year} from your season sessions: a TV folder without a year
+        ("Z:\\TV\\Firefly") gets that show's poster, not a namesake's."""
+        from discrip import series
+        try:
+            return {s.show.lower(): s.year for s in series.SessionStore(self.cfg.state_dir).all() if s.year}
+        except Exception:  # noqa: BLE001
+            return {}
+
+    def _fill(self, *_):
+        from PySide6.QtGui import QIcon, QPixmap
+        from PySide6.QtWidgets import QListWidgetItem
+        self.grid.clear()
+        for item in self.shown():
+            gaps = item.gaps_text()
+            it = QListWidgetItem(f"{item.title}\n{item.summary()}" + (f"\n{gaps}" if gaps else ""))
+            poster = self._poster_file(item)
+            pix = QPixmap(str(poster)) if poster.exists() and _fresh(poster) else QPixmap()
+            if pix.isNull():
+                pix = QPixmap(92, 132)
+                pix.fill(QColor(128, 128, 128, 50))
+            it.setIcon(QIcon(pix))
+            it.setData(Qt.UserRole, item)
+            it.setToolTip(f"{item.title}\n{item.folder}" + (f"\n{gaps}" if gaps else ""))
+            self.grid.addItem(it)
+
+    def _fetch_posters(self):
+        """Posters missing from the cache, from TMDB, in the background (at most 40 at a time)."""
+        import threading
+        from PySide6.QtCore import QTimer
+        key = self.cfg.tmdb.api_key
+        from discrip.series import poster_fresh
+        todo = [i for i in self.items if not poster_fresh(self._poster_file(i))][:40]
+        if not key or not todo:
+            return
+        from discrip import series
+
+        def work():
+            for i in todo:
+                data = series.tmdb_poster(key, i.kind, i.name, i.year)
+                if data:
+                    path = self._poster_file(i)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(data)
+        t = threading.Thread(target=work, name="library-posters", daemon=True)
+        t.start()
+
+        def poll():
+            if t.is_alive():
+                QTimer.singleShot(500, poll)
+            else:
+                self._fill()
+        QTimer.singleShot(500, poll)
+
+    # -- the picked film or show
+    def current(self):
+        it = self.grid.currentItem()
+        return it.data(Qt.UserRole) if it is not None else None
+
+    def _picked(self, *_):
+        from PySide6.QtWidgets import QListWidgetItem
+        item = self.current()
+        self.files.clear()
+        for b in self.buttons.values():
+            b.setEnabled(item is not None)
+        if item is None:
+            self.detail.setText("Pick a film or show.")
+            return
+        gaps = item.gaps_text()
+        self.detail.setText(f"<b>{item.title}</b> · {item.summary()}"
+                            + (f" · <span style='color:{BAD_C}'>{gaps}</span>" if gaps else "")
+                            + f"<br><span style='color:gray'>{item.folder}</span>")
+        for f in item.files:
+            row = QListWidgetItem(f.name)
+            row.setData(Qt.UserRole, f)
+            self.files.addItem(row)
+        if self.files.count():
+            self.files.setCurrentRow(0)
+
+    def picked_file(self):
+        it = self.files.currentItem()
+        return it.data(Qt.UserRole) if it is not None else None
+
+    def _do(self, key: str):
+        item, path = self.current(), self.picked_file()
+        if item is None:
+            return
+        if key == "folder":
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(item.folder)))
+            return
+        if path is not None and key in self.actions:
+            self.actions[key](path)
+
+
+# --------------------------------------------------------------------------- the poster's colour
+
+def poster_colour(image) -> QColor | None:
+    """The poster's main colour (a QImage or QPixmap): its colourful pixels averaged, weighted by how
+    colourful they are; None for a grey poster or none."""
+    from PySide6.QtGui import QImage, QPixmap
+    if isinstance(image, QPixmap):
+        image = image.toImage()
+    if image is None or image.isNull():
+        return None
+    small = image.scaled(24, 36).convertToFormat(QImage.Format_RGB32)
+    r = g = b = weight = 0.0
+    for y in range(small.height()):
+        for x in range(small.width()):
+            c = QColor(small.pixel(x, y))
+            s, v = c.saturationF(), c.valueF()
+            w = s * s * (0.2 + v)                       # bright, colourful pixels count most
+            r, g, b, weight = r + c.redF() * w, g + c.greenF() * w, b + c.blueF() * w, weight + w
+    if weight < 0.5:
+        return None
+    return QColor.fromRgbF(min(r / weight, 1), min(g / weight, 1), min(b / weight, 1))
+
+
+def mix(a: QColor, b: QColor, t: float) -> QColor:
+    """`t` of b mixed into a (0 = a, 1 = b)."""
+    return QColor.fromRgbF(a.redF() + (b.redF() - a.redF()) * t, a.greenF() + (b.greenF() - a.greenF()) * t,
+                           a.blueF() + (b.blueF() - a.blueF()) * t)
+
+
+def tinted(palette, colour: QColor | None, amount: float = 0.12):
+    """A copy of `palette` whose background has `amount` of the poster's colour in it (the
+    palette itself when there's no colour). Text and the state colours are left alone."""
+    from PySide6.QtGui import QPalette
+    p = QPalette(palette)
+    if colour is None:
+        return p
+    for role, t in ((QPalette.Window, amount), (QPalette.Button, amount * 0.8), (QPalette.AlternateBase, amount),
+                    (QPalette.Base, amount * 0.35)):
+        p.setColor(role, mix(palette.color(role), colour, t))
+    return p
+
+
+# --------------------------------------------------------------------------- Wrong show
+
+class WrongShowDialog(QDialog):
+    """Which show is it really? Up to five others with that name, each with poster and year; or
+    search for another name. `find(name) -> [{"id", "name", "year", "original", "poster_path",
+    "overview"}]` and `image(poster_path) -> bytes` run in the background (they ask TMDB)."""
+
+    def __init__(self, guessed: str, find, image, parent=None):
+        from PySide6.QtCore import QSize
+        from PySide6.QtWidgets import QDialogButtonBox, QLineEdit, QListWidget, QPushButton, QVBoxLayout
+        super().__init__(parent)
+        self.setWindowTitle("Wrong show")
+        self.find, self.image = find, image
+        self.found: list[dict] = []
+        self.posters: dict = {}
+        lay = QVBoxLayout(self)
+        intro = QLabel(f"DiscRip guessed <b>{guessed}</b>. Pick the show this disc really is: its name, "
+                       "episode titles and files are changed to it, and the rip goes on.")
+        intro.setWordWrap(True)
+        lay.addWidget(intro)
+        row = QHBoxLayout()
+        self.search = QLineEdit(guessed.split(" (")[0])
+        self.search.setPlaceholderText("A name, or an IMDb number: tt0303461")
+        self.search.setToolTip("Type another name, or paste the show's IMDb number (tt0303461) or IMDb link")
+        self.search.returnPressed.connect(self.look)
+        go = QPushButton("Search")
+        go.setAutoDefault(False)
+        go.clicked.connect(self.look)
+        row.addWidget(self.search, 1)
+        row.addWidget(go)
+        lay.addLayout(row)
+        self.list = QListWidget()
+        self.list.setIconSize(QSize(46, 66))
+        self.list.setWordWrap(True)
+        self.list.setMinimumSize(460, 380)
+        self.list.itemDoubleClicked.connect(lambda _it: self.accept())
+        lay.addWidget(self.list, 1)
+        self.status = QLabel("Looking…")
+        self.status.setStyleSheet("color: palette(placeholder-text);")
+        lay.addWidget(self.status)
+        self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        self.buttons.button(QDialogButtonBox.Ok).setText("Use this show")
+        for b in self.buttons.buttons():            # Enter only searches; picking takes a click
+            b.setAutoDefault(False)
+            b.setDefault(False)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        lay.addWidget(self.buttons)
+        self.list.currentRowChanged.connect(self._can_pick)
+        self._can_pick()
+        self._run(lambda: self.find(guessed.split(" (")[0]), self.show_found)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter):       # never picks a show by itself
+            if self.search.hasFocus():
+                self.look()
+            return
+        super().keyPressEvent(event)
+
+    def _can_pick(self, *_):
+        from PySide6.QtWidgets import QDialogButtonBox
+        self.buttons.button(QDialogButtonBox.Ok).setEnabled(self.list.currentRow() >= 0)
+
+    def _run(self, work, done):
+        """work() in the background, then done(result) here."""
+        import threading
+        from PySide6.QtCore import QTimer
+        box = {}
+        t = threading.Thread(target=lambda: box.update(r=work()), name="wrong-show", daemon=True)
+        t.start()
+
+        def poll():
+            if t.is_alive():
+                QTimer.singleShot(150, poll)
+            elif self.isVisible() or not self.result():
+                done(box.get("r"))
+        QTimer.singleShot(150, poll)
+
+    def look(self):
+        text = self.search.text().strip()
+        if text:
+            self.status.setText("Looking…")
+            self._run(lambda: self.find(text), self.show_found)
+
+    def show_found(self, found):
+        from PySide6.QtWidgets import QListWidgetItem
+        self.found = list(found or [])
+        self.list.clear()
+        marks = {"now": "  ← DiscRip's guess now", "newer": "  · newer than your disc"}
+        for c in self.found:
+            original = f"\n{c['original']}" if c.get("original") and c["original"] != c["name"] else ""
+            about = (c.get("overview") or "").split(". ")[0][:110]
+            it = QListWidgetItem(f"{c['name']} ({c['year'] or '?'}){marks.get(c.get('mark'), '')}{original}"
+                                 + (f"\n{about}" if about else ""))
+            if c.get("mark") == "newer":
+                it.setForeground(QColor(WAIT_C))
+            self.list.addItem(it)
+        others = sum(1 for c in self.found if not c.get("mark"))
+        newer = sum(1 for c in self.found if c.get("mark") == "newer")
+        if found is None:
+            self.status.setText("TMDB didn't answer: try again")
+        elif not self.found:
+            self.status.setText("TMDB found nothing for that: try another name or the IMDb number")
+        elif not others:
+            self.status.setText("No other show of that name is as old as your disc"
+                                + (f" ({newer} newer one(s), greyed)" if newer else "")
+                                + ". Search another name, or paste the IMDb number (tt…).")
+        else:
+            self.status.setText(f"{others} other show(s) of that name. Click the right one, then Use this show.")
+        self.list.setCurrentRow(-1)
+        self._can_pick()
+        self._load_posters()
+
+    def _load_posters(self):
+        """Each poster shows as soon as it is here (all at once in the background, not one after
+        another); a show without one gets a plain card. Posters of an earlier search are dropped."""
+        import threading
+        from PySide6.QtCore import QTimer
+        self._search_no = getattr(self, "_search_no", 0) + 1
+        no, rows = self._search_no, list(enumerate(self.found))
+        for i, c in rows:
+            if not c.get("poster_path") and i < self.list.count():
+                self.list.item(i).setIcon(_no_poster_icon())
+        box: dict = {}
+        lock = threading.Lock()
+
+        def one(i, path):
+            data = self.image(path)
+            with lock:
+                box[i] = data
+
+        threads = [threading.Thread(target=one, args=(i, c["poster_path"]), name="wrong-show-poster", daemon=True)
+                   for i, c in rows if c.get("poster_path")]
+        for t in threads:
+            t.start()
+
+        def poll():
+            if no != self._search_no:
+                return
+            with lock:
+                ready = dict(box)
+                box.clear()
+            self._show_posters(ready)
+            if any(t.is_alive() for t in threads) or box:
+                QTimer.singleShot(150, poll)
+        QTimer.singleShot(150, poll)
+
+    def _show_posters(self, images):
+        """images: {row: bytes}."""
+        from PySide6.QtGui import QIcon, QPixmap
+        for i, data in (images or {}).items():
+            pix = QPixmap()
+            if i < self.list.count():
+                self.list.item(i).setIcon(QIcon(pix) if data and pix.loadFromData(data) else _no_poster_icon())
+
+    def choice(self) -> dict | None:
+        row = self.list.currentRow()
+        return self.found[row] if 0 <= row < len(self.found) else None

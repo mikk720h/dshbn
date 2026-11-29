@@ -120,6 +120,7 @@ engine = "google"                  # google (no key needed) | deepl (better; fre
 deepl_key = ""
 
 [behavior]
+window = "new"                     # "classic" = the window as it was up to v0.5.0 (or start with --classic)
 delete_raw_after_encode = true
 eject_when_done = true
 naming = "{title} ({year})"        # " ()" is dropped automatically when the year is unknown

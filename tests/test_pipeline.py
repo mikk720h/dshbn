@@ -785,6 +785,57 @@ class SeriesPipelineTests(Base):
         self.assertIn("Ep C", "Ep C")  # title 2 is playlist 00003
         self.assertEqual(res.jobs[0].expected_duration, 49 * 60)
 
+    def test_title_of_no_episode_length_is_an_extra(self):
+        """30 minutes among 50-minute episodes, and no episode of the season is 30 minutes: an extra."""
+        self.store.start("Matador", 1)
+        disc = {**SERIES_DISC, "titles": [*SERIES_DISC["titles"][:2], ep("Featurette", 30, "00007.mpls", "70"),
+                                          *SERIES_DISC["titles"][2:]]}
+        self.use_disc(disc)
+        with mock.patch.object(series, "season_runtimes", return_value=[50, 52, 49, 51, 50, 50]):
+            res = self.rip(ScriptedUI(review=True))
+        names = [Path(j.dst).name for j in res.jobs]
+        self.assertEqual(names, [f"Matador - S01E0{n}.mkv" for n in range(1, 5)])     # no gap, no featurette
+        self.assertTrue(all(j.expected_duration != 30 * 60 for j in res.jobs))
+
+    def test_short_title_kept_when_the_show_has_such_an_episode(self):
+        self.store.start("Matador", 1)
+        disc = {**SERIES_DISC, "titles": [*SERIES_DISC["titles"][:2], ep("Short one", 30, "00007.mpls", "70"),
+                                          *SERIES_DISC["titles"][2:]]}
+        self.use_disc(disc)
+        with mock.patch.object(series, "season_runtimes", return_value=[50, 52, 49, 51, 33]):   # last by playlist; 3 min off
+            res = self.rip(ScriptedUI(review=True))
+        self.assertEqual(len(res.jobs), 5)
+
+    def test_wrong_show_picked_while_ripping(self):
+        """Wrong poster, clicked during the first title: that title and the rest get the right show."""
+        self.store.start("Matadoor", 1)
+        choice = pipeline.ShowChoice()
+        real = pipeline._rip_and_verify
+        calls = []
+
+        def rip_and_click(*a, **kw):
+            calls.append(1)
+            if len(calls) == 2:                  # while the second title rips
+                choice.set({"id": 7, "name": "Matador", "year": 1978})
+            return real(*a, **kw)
+
+        def fill(session, cfg, fetch=None):
+            if session.show == "Matador":
+                session.episode_titles = {"1": "Den gode gamle tid", "2": "Komme fremmed", "3": "Pengene",
+                                          "4": "Fødselsdag"}
+            return True
+        ui = ScriptedUI(review=True)
+        with mock.patch.object(pipeline, "_rip_and_verify", rip_and_click), \
+                mock.patch.object(series, "fill_titles", fill):
+            res = self.rip(ui, show_choice=choice)
+        names = sorted(Path(j.dst).name for j in res.jobs)
+        self.assertEqual(len(names), 4)
+        self.assertTrue(all(n.startswith("Matador - S01E0") for n in names), names)
+        self.assertIn("Matador - S01E01 - Den gode gamle tid.mkv", names)   # ripped before the click: renamed
+        self.assertTrue(all("Matadoor" not in j.label for j in res.jobs))
+        self.assertEqual(self.store.active().show, "Matador")
+        self.assertEqual(self.store.active().year, 1978)
+
     def test_series_guess_without_session_asks_show_and_season(self):
         ui = ScriptedUI(confirm=True, text={"Show name": "Matador", "Season number": "2",
                                             "First episode on this disc": "1"})

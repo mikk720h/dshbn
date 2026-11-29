@@ -49,6 +49,8 @@ class Job:
     part: int = 0                 # a film split over two discs: this is part 1 or 2 of `whole`
     parts: int = 0
     whole: str = ""               # the joined file the parts become (filmlength.join_when_complete)
+    move_to: str = ""             # renamed while encoding: the file goes here once it's done
+    move_levels: int = 1
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     status: str = PENDING
     error: str = ""
@@ -228,6 +230,16 @@ def move_output(queue: EncodeQueue, job: Job, new_dst: Path, label: str | None =
         _remove_empty_dirs(old.parent, cleanup_levels)
     queue.update(job, dst=str(new_dst), **({"label": label} if label is not None else {}))
     return f"{label or job.label}: {new_dst}"
+
+
+def move_output_later(queue: EncodeQueue, job: Job, new_dst: Path, label: str | None = None,
+                      cleanup_levels: int = 1) -> str:
+    """move_output, or, for a job being encoded right now, the new name at once and the move as soon
+    as the encode is done."""
+    if job.status != RUNNING:
+        return move_output(queue, job, new_dst, label, cleanup_levels)
+    queue.update(job, move_to=str(new_dst), move_levels=cleanup_levels, **({"label": label} if label else {}))
+    return f"{label or job.label}: moved to {new_dst} when its encode is done"
 
 
 def rename_job(queue: EncodeQueue, job: Job, new_name: str) -> str:
@@ -445,6 +457,12 @@ class EncodeWorker(threading.Thread):
                 self.queue.update(job, status=DONE, dst=str(out), progress=1.0,
                                   finished=time.strftime("%Y-%m-%d %H:%M:%S"))
                 log.info("Done: %s", out)
+                if job.move_to:                      # renamed while it was encoding
+                    try:
+                        log.info("%s", move_output(self.queue, job, Path(job.move_to), None, job.move_levels))
+                    except OSError as exc:
+                        log.warning("Could not move %s to %s: %s", out, job.move_to, exc)
+                    self.queue.update(job, move_to="")
                 remove_raw_folder(self.queue, self.cfg, job)
                 if job.part:                         # a film on two discs: one file once both are encoded
                     try:

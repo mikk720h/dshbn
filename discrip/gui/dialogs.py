@@ -6,7 +6,7 @@ import json
 import tomllib
 from pathlib import Path
 
-from PySide6.QtCore import QTime, Qt
+from PySide6.QtCore import QTime, QTimer, Qt
 from PySide6.QtGui import QColor, QImage, QPixmap
 from PySide6.QtWidgets import (QApplication, QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
                                QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
@@ -289,6 +289,10 @@ class EpisodeReviewDialog(QDialog):
             return
         if column == self.COL_RIP:
             p = item.data(0, Qt.UserRole)
+            if item.checkState(column) == Qt.Checked and p.kind == "extra" and p.note.startswith("possible episode"):
+                p.kind, p.note, p.include = "episode", "added by you", True    # numbered in its place
+                QTimer.singleShot(0, self._renumber)       # not while the tree is sending this signal
+                return
             if item.checkState(column) == Qt.Checked and p.kind == "extra" and p.note.startswith("skipped"):
                 p.kind, p.note = "episode", "added by you"
         self._read_back()
@@ -888,6 +892,8 @@ class SettingsDialog(QDialog):
             ("Sound when a disc is done", check("behavior", "sound_when_done", True)),
             ("Your own done sound (.wav)", line("behavior", "done_sound", browse="file", filt="Sounds (*.wav)")),
             ("Window look", combo("behavior", "theme", "auto", ["auto", "light", "dark"])),
+            ("Window layout (classic = as up to v0.5.0; takes effect when DiscRip starts again)",
+             combo("behavior", "window", "new", ["new", "classic"])),
             ("Encode while still ripping", check("behavior", "encode_while_ripping", False)),
             ("Check drive every (s)", spin("behavior", "poll_interval_seconds", 5, 1, 600)),
             ("Keep the PC awake while ripping/encoding", check("behavior", "keep_awake", True)),

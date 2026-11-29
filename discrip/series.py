@@ -277,6 +277,8 @@ class Session:
     discs: dict = field(default_factory=dict)            # disc key -> {"label", "episodes": [...], "when"}
     episode_titles: dict = field(default_factory=dict)   # "3" -> "Episode title" (TMDB)
     tmdb_id: int | None = None
+    made: int | None = None                              # the year its discs were made (none of the show is newer)
+    episode_runtimes: list = field(default_factory=list)  # minutes of each episode of the season (TMDB)
     pending_review: list = field(default_factory=list)   # discs ripped in watch mode, naming not final
     track_choices: dict = field(default_factory=dict)    # track layout -> {"audio": [...], "subtitles": [...]}
     original_language: str = ""                          # the show's original language (TMDB, ISO 639-2)
@@ -461,6 +463,94 @@ def check_lengths(plans: list[EpisodePlan]) -> list[EpisodePlan]:
             odd.append(p)
             log.info("Title %d: %s", p.title.id, text)
     return odd
+
+
+NOT_EPISODE = 0.35          # no episode lengths known: a title this much shorter than the others isn't one
+RUNTIME_MATCH = 4 * 60      # a title within 4 minutes of a real episode's length is an episode
+PAIR_MATCH = 5 * 60         # ...or within 5 minutes of two episodes in a row together
+
+
+def drop_non_episodes(plans: list[EpisodePlan], runtimes: list[int], rip_extras: bool = False) -> list[EpisodePlan]:
+    """Check the disc's episodes against the season's episode list, in order (`runtimes`: TMDB's
+    length in minutes of episode 1, 2, 3, ... in the order they are numbered; 0 = unknown). The
+    title in episode n's place is episode n when its length is within 4 minutes of it; else episodes
+    n and n+1 together when it is within 5 minutes of those two (a double episode, "1-2"), and the
+    next title is checked against episode n+2. A title that is neither, and not of the disc's usual
+    length either, is no episode: an extra noted "possible episode" (tick it in the review if it is
+    one). Only two episodes together are ever tried. Without the season's lengths only a title far
+    shorter than the others (35%) goes. Numbers you typed stay and the walk goes on after them.
+    The episodes get their numbers here. Returns the titles that became extras or double episodes."""
+    eps = [p for p in plans if p.include and p.kind == "episode"]
+    if not eps:
+        return []
+    each = usual_length(plans)
+    known = [int(m or 0) * 60 for m in runtimes]
+
+    def rt(k):
+        return known[k - 1] if 1 <= k <= len(known) else 0
+
+    def to_extra(p, why):
+        p.kind, p.include = "extra", rip_extras
+        p.episode = p.episode_last = None
+        p.episode_title, p.title_from = "", ""
+        p.note = f"possible episode: {why}; tick it as an episode if it is one"
+        log.info("Title %d: not counted as an episode (%s)", p.title.id, p.note)
+
+    def clean(note):          # the length check's guesses, now settled by the episode list
+        return "; ".join(x for x in (note or "").split("; ") if not x.startswith(("check:", "two episodes")))
+
+    changed = []
+    if not any(known):
+        for p in eps:
+            if each and p.title_from != "user" and (p.title.duration - each) / each < -NOT_EPISODE:
+                to_extra(p, f"{p.title.duration / 60:.0f} min, {(each - p.title.duration) / each:.0%} shorter "
+                            f"than the other episodes (~{each / 60:.0f} min)")
+                changed.append(p)
+        return changed
+    n = first_number(plans, 1)
+    for p in eps:
+        if p.title_from == "user" and p.episode is not None:       # typed by you: kept, the walk goes on
+            n = (p.episode_last or p.episode) + 1
+            continue
+        d = p.title.duration
+        if n > len(known):            # the season has no more episodes: a documentary, not episode 15
+            to_extra(p, f"{d / 60:.0f} min; the season has {len(known)} episodes on TMDB and this would be "
+                        f"episode {n}")
+            changed.append(p)
+            continue
+        one = rt(n)
+        two = one + rt(n + 1) if one and rt(n + 1) else 0
+        if one and abs(d - one) <= RUNTIME_MATCH:
+            if p.episode_last:
+                changed.append(p)
+            p.episode, p.episode_last = n, None
+            p.note = clean(p.note)
+            n += 1
+            continue
+        if two and abs(d - two) <= PAIR_MATCH:
+            if p.episode_last != n + 1 or p.episode != n:
+                changed.append(p)
+            p.episode, p.episode_last = n, n + 1
+            text = f"episodes {n} and {n + 1} together ({two / 60:.0f} min on TMDB)"
+            p.note = "; ".join(x for x in (clean(p.note), text) if x)
+            log.info("Title %d (%s): %s", p.title.id, fmt_minutes(d), text)
+            n += 2
+            continue
+        usual = bool(each) and abs(d - each * max(1, len(p.numbers))) <= LENGTH_CHECK * each * max(1, len(p.numbers))
+        if not one or usual:          # no length to go by here, or an ordinary episode's length: it stays
+            span = (p.episode_last - p.episode) if p.episode is not None and p.episode_last else 0
+            p.episode, p.episode_last = n, (n + span if span else None)
+            n += span + 1
+            continue
+        why = f"{d / 60:.0f} min; episode {n} is {one / 60:.0f} min on TMDB" + \
+            (f", episodes {n} and {n + 1} together {two / 60:.0f} min" if two else "")
+        to_extra(p, why)
+        changed.append(p)
+    return changed
+
+
+def fmt_minutes(seconds: int) -> str:
+    return f"{seconds / 60:.0f} min"
 
 
 def films_disc(db: DbDisc | None) -> bool:
@@ -813,6 +903,29 @@ def tmdb_info(api_key: str, kind: str, query: str, year: int | None = None,
 
 
 TMDB_IMAGES = "https://image.tmdb.org/t/p/w154"
+POSTER_DAYS = 1             # a saved poster is used this long, then thrown away and fetched again
+
+
+def poster_fresh(path) -> bool:
+    """A saved poster that is still to be used (younger than POSTER_DAYS)."""
+    import time as _time
+    try:
+        return _time.time() - Path(path).stat().st_mtime < POSTER_DAYS * 86400
+    except OSError:
+        return False
+
+
+def prune_posters(cache_dir) -> int:
+    """Throw away saved posters older than POSTER_DAYS (a wrong one never sticks). Returns how many."""
+    gone = 0
+    for p in (Path(cache_dir) / "posters").glob("*.jpg"):
+        if not poster_fresh(p):
+            try:
+                p.unlink()
+                gone += 1
+            except OSError:
+                pass
+    return gone
 
 
 def tmdb_poster(api_key: str, kind: str, query: str, year: int | None = None,
@@ -842,12 +955,13 @@ def _poster_result(api_key: str, kind: str, query: str, year: int | None, fetch:
 
 
 def tmdb_search(api_key: str, kind: str, query: str, year: int | None = None, fetch: Callable | None = None,
-                need_poster: bool = False) -> dict | None:
+                need_poster: bool = False, latest: int | None = None) -> dict | None:
     """The TMDB search result that is surely the "movie" or "tv" show `query`: its name (or original
     name) is exactly that, and its year fits (give or take one) when `year` is given. Several of
     that name: the year asked, else the most popular. None when no result has that name (a search
     for "Firefly" also finds "Firefly Wedding" — ホタルの嫁入り — which is never taken for it), except
-    when the search gave just one answer. Raises on network errors."""
+    when the search gave just one answer. `latest`: the year the disc was made: nothing newer than
+    that (and a year of slack) is taken. Raises on network errors."""
     fetch = fetch or _urllib_fetch
     headers, key_param = _tmdb_auth(api_key)
     year_key, date_key = ("first_air_date_year", "first_air_date") if kind == "tv" else ("year", "release_date")
@@ -863,9 +977,13 @@ def tmdb_search(api_key: str, kind: str, query: str, year: int | None = None, fe
         y = (r.get(date_key) or "")[:4]
         return not year or not y.isdigit() or abs(int(y) - int(year)) <= 1
 
-    results = search(True)
+    def not_newer(r: dict) -> bool:
+        y = (r.get(date_key) or "")[:4]
+        return not latest or not y.isdigit() or int(y) <= int(latest) + 1
+
+    results = [r for r in search(True) if not_newer(r)]
     if year and not results:
-        results = search(False)
+        results = [r for r in search(False) if not_newer(r)]
     exact = [r for r in results if any(same_show(r.get(n) or "", query) for n in names)]
     fits = [r for r in exact if year_ok(r)]
     if year and fits:
@@ -878,6 +996,71 @@ def tmdb_search(api_key: str, kind: str, query: str, year: int | None = None, fe
     return None
 
 
+def tmdb_candidates(api_key: str, kind: str, query: str, fetch: Callable | None = None,
+                    limit: int = 5) -> list[dict]:
+    """Every "movie" or "tv" show TMDB finds for `query`, most voted for first, for picking the right
+    one by its poster: [{"id", "name", "year", "original", "poster_path", "overview"}]. [] when
+    there's no key or no answer. Never raises."""
+    if not api_key or not query.strip():
+        return []
+    fetch = fetch or _urllib_fetch
+    headers, key_param = _tmdb_auth(api_key)
+    names = ("name", "original_name", "first_air_date") if kind == "tv" else ("title", "original_title", "release_date")
+    try:
+        q = urllib.parse.urlencode({**key_param, "query": query.strip(), "language": "en-US"})
+        found = json.loads(fetch(f"{TMDB_API}/search/{kind}?{q}", None, headers, 10)).get("results") or []
+    except Exception as exc:  # noqa: BLE001 - the picker just shows nothing
+        log.info("TMDB search failed: %s", exc)
+        return []
+    found.sort(key=lambda r: (float(r.get("vote_count") or 0), float(r.get("popularity") or 0)), reverse=True)
+    out = []
+    for r in found[:limit]:
+        y = (r.get(names[2]) or "")[:4]
+        out.append({"id": int(r["id"]), "name": r.get(names[0]) or r.get(names[1]) or "",
+                    "year": int(y) if y.isdigit() else None, "original": r.get(names[1]) or "",
+                    "poster_path": r.get("poster_path") or "", "overview": r.get("overview") or ""})
+    return out
+
+
+IMDB_ID_RE = re.compile(r"\b(tt\d{6,10})\b")
+
+
+def tmdb_by_imdb(api_key: str, kind: str, imdb_id: str, fetch: Callable | None = None) -> list[dict]:
+    """The show (or film) with that IMDb number ("tt0303461", or an IMDb link), as tmdb_candidates
+    gives it; [] when TMDB doesn't know it. Never raises."""
+    m = IMDB_ID_RE.search(imdb_id or "")
+    if not api_key or not m:
+        return []
+    fetch = fetch or _urllib_fetch
+    headers, key_param = _tmdb_auth(api_key)
+    names = ("name", "original_name", "first_air_date") if kind == "tv" else ("title", "original_title", "release_date")
+    try:
+        q = urllib.parse.urlencode({**key_param, "external_source": "imdb_id", "language": "en-US"})
+        data = json.loads(fetch(f"{TMDB_API}/find/{m.group(1)}?{q}", None, headers, 10))
+    except Exception as exc:  # noqa: BLE001
+        log.info("TMDB lookup of %s failed: %s", m.group(1), exc)
+        return []
+    out = []
+    for r in data.get("tv_results" if kind == "tv" else "movie_results") or []:
+        y = (r.get(names[2]) or "")[:4]
+        out.append({"id": int(r["id"]), "name": r.get(names[0]) or r.get(names[1]) or "",
+                    "year": int(y) if y.isdigit() else None, "original": r.get(names[1]) or "",
+                    "poster_path": r.get("poster_path") or "", "overview": r.get("overview") or "",
+                    "imdb": m.group(1)})
+    return out
+
+
+def tmdb_image(poster_path: str, fetch: Callable | None = None) -> bytes:
+    """A small poster by its TMDB path; b"" when there is none. Never raises."""
+    if not poster_path:
+        return b""
+    try:
+        return (fetch or _urllib_fetch)(TMDB_IMAGES + poster_path, None, {"User-Agent": USER_AGENT}, 15)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("TMDB poster download failed: %s", exc)
+        return b""
+
+
 def _tmdb_auth(api_key: str) -> tuple[dict, dict]:
     """(headers, address parameters) for either kind of TMDB credential."""
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
@@ -888,6 +1071,72 @@ def _tmdb_auth(api_key: str) -> tuple[dict, dict]:
     return headers, {"api_key": api_key}  # the short "API Key": sent in the address
 
 
+def pin_show(session: Session, api_key: str, fetch: Callable | None = None) -> bool:
+    """Settle which TMDB show the session is, once, by name and year: a show newer than the discs
+    (session.made) is never it — Firefly (2002), not Firefly Wedding (2025). Its year is kept too, so
+    the poster is that show's. True when it is known."""
+    if session.tmdb_id is not None:
+        if session.year is None and api_key:          # known show, year never kept: look it up once
+            try:
+                headers, key_param = _tmdb_auth(api_key)
+                q = urllib.parse.urlencode(key_param)
+                info = json.loads((fetch or _urllib_fetch)(f"{TMDB_API}/tv/{session.tmdb_id}" + (f"?{q}" if q else ""),
+                                                           None, headers, 10))
+                y = (info.get("first_air_date") or "")[:4]
+                if y.isdigit():
+                    session.year = int(y)
+            except Exception as exc:  # noqa: BLE001 - optional
+                log.info("TMDB lookup failed: %s", exc)
+        return True
+    if not api_key:
+        return False
+    try:
+        found = tmdb_search(api_key, "tv", session.show, session.year, fetch, latest=session.made)
+    except Exception as exc:  # noqa: BLE001 - optional
+        log.info("TMDB lookup failed: %s", exc)
+        return False
+    if found is None:
+        return False
+    session.tmdb_id = int(found["id"])
+    y = (found.get("first_air_date") or "")[:4]
+    if session.year is None and y.isdigit():
+        session.year = int(y)
+    log.info("TMDB: %s is %s (%s, TMDB %d)%s", session.show, found.get("name") or session.show, y or "year unknown",
+             session.tmdb_id, f"; the discs are from {session.made}" if session.made else "")
+    return True
+
+
+def season_runtimes(session: Session, api_key: str, fetch: Callable | None = None) -> list[int]:
+    """The length in minutes of each episode of the session's season on TMDB, in the order the
+    episodes are numbered (DVD order when the names are in DVD order; 0 = unknown), cached in the
+    session; [] when unknown. Never raises."""
+    if session.episode_runtimes or not api_key:
+        return session.episode_runtimes
+    if not pin_show(session, api_key, fetch):
+        return []
+    if session.titles_source == "tmdb-dvd":
+        episodes = tmdb_dvd_episodes(api_key, session, fetch)
+        session.episode_runtimes = [int(e.get("runtime") or 0) for e in episodes]
+        if any(session.episode_runtimes):
+            log.info("TMDB: %s season %d in DVD order: %s min", session.show, session.season,
+                     ", ".join(str(m) for m in session.episode_runtimes))
+            return session.episode_runtimes
+    fetch = fetch or _urllib_fetch
+    headers, key_param = _tmdb_auth(api_key)
+    try:
+        q = urllib.parse.urlencode(key_param)
+        url = f"{TMDB_API}/tv/{session.tmdb_id}/season/{session.season}" + (f"?{q}" if q else "")
+        episodes = json.loads(fetch(url, None, headers, 10)).get("episodes") or []
+    except Exception as exc:  # noqa: BLE001 - optional
+        log.info("TMDB episode lengths: %s", exc)
+        return []
+    session.episode_runtimes = [int(e.get("runtime") or 0) for e in episodes]
+    if any(session.episode_runtimes):
+        log.info("TMDB: %s season %d: %s min", session.show, session.season,
+                 ", ".join(str(m) for m in session.episode_runtimes))
+    return session.episode_runtimes
+
+
 def tmdb_fill_titles(session: Session, api_key: str, fetch: Callable | None = None) -> bool:
     """Look the show up once per session and cache this season's episode titles in it."""
     if not api_key or session.episode_titles:
@@ -896,7 +1145,7 @@ def tmdb_fill_titles(session: Session, api_key: str, fetch: Callable | None = No
     headers, key_param = _tmdb_auth(api_key)
     try:
         if session.tmdb_id is None:
-            found = tmdb_search(api_key, "tv", session.show, session.year, fetch)
+            found = tmdb_search(api_key, "tv", session.show, session.year, fetch, latest=session.made)
             if found is None:
                 log.info("TMDB: no show called %r", session.show)
                 return False
@@ -920,32 +1169,38 @@ def tmdb_dvd_titles(api_key: str, session: Session, fetch: Callable | None = Non
     """{"1": "Serenity", "2": "The Train Job", ...}: this season's episodes in TMDB's DVD order (its
     "DVD Order" episode group), numbered as on the discs. {} when TMDB has no DVD order for the show
     (or its DVD order has no group for this season). Never raises."""
+    episodes = tmdb_dvd_episodes(api_key, session, fetch)
+    return {str(n): e.get("name", "") for n, e in enumerate(episodes, 1)}
+
+
+def tmdb_dvd_episodes(api_key: str, session: Session, fetch: Callable | None = None) -> list[dict]:
+    """This season's episodes (TMDB episode objects: name, runtime, ...) in TMDB's DVD order; []
+    when there is none. Never raises."""
     if not api_key:
-        return {}
+        return []
     fetch = fetch or _urllib_fetch
     headers, key_param = _tmdb_auth(api_key)
     try:
         if session.tmdb_id is None:
-            found = tmdb_search(api_key, "tv", session.show, session.year, fetch)
+            found = tmdb_search(api_key, "tv", session.show, session.year, fetch, latest=session.made)
             if found is None:
-                return {}
+                return []
             session.tmdb_id = int(found["id"])
         q = urllib.parse.urlencode(key_param)
         groups = json.loads(fetch(f"{TMDB_API}/tv/{session.tmdb_id}/episode_groups" + (f"?{q}" if q else ""),
                                   None, headers, 10)).get("results") or []
         dvd = [g for g in groups if g.get("type") == TMDB_DVD_ORDER]
         if not dvd:
-            return {}
+            return []
         q = urllib.parse.urlencode({**key_param, "language": "en-US"})
         data = json.loads(fetch(f"{TMDB_API}/tv/episode_group/{dvd[0]['id']}?{q}", None, headers, 10))
     except Exception as exc:  # noqa: BLE001 - optional, never fatal
         log.info("TMDB DVD order lookup failed: %s", exc)
-        return {}
+        return []
     seasons = [g for g in data.get("groups") or [] if g.get("order") == session.season]
     if not seasons:
-        return {}
-    episodes = sorted(seasons[0].get("episodes") or [], key=lambda e: e.get("order", 0))
-    return {str(n): e.get("name", "") for n, e in enumerate(episodes, 1)}
+        return []
+    return sorted(seasons[0].get("episodes") or [], key=lambda e: e.get("order", 0))
 
 
 def fill_titles(session: Session, cfg, fetch: Callable | None = None) -> bool:

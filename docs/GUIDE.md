@@ -237,6 +237,79 @@ More in the window:
 * **File → Check for tool updates…** (also weekly by itself, `check_updates`) looks for new versions of
   MakeMKV, HandBrake and MKVToolNix.
 
+#### The new window, and the classic one
+
+Since v0.6.0 the window looks like this (the Disc box keeps every button it had):
+* **Progress**: *Ripping* on the left and *Encoding* on the right, each with the poster, the name, the
+  episode and its bar. Under them a row of steps for the disc in the drive: **Scan › Identify › Review › Rip ›
+  Encode 1 of 4 › Done**, and the time everything should be done.
+* **This disc** tab (first): one row per title on the disc: episode number, title, length and its own status
+  (*Ripping 42%*, *Next to rip*, *Waiting*, *Encoding 61%*, *In library*). A length that looks wrong is marked
+  *check length*; skipped titles are grey. For a series, squares show the whole box set (which episodes are
+  done, being worked on, or not ripped) and which disc comes next. The **Shut down** and **E-mail me** tick
+  boxes are here.
+* **Library** tab: every film and show in your Movies and TV folders with its poster; search, or filter to
+  *Shows*, *Films* or *Something missing* (a show with episode gaps, e.g. "E04 missing"). Pick a file to
+  translate or check its subtitles, play it, or open its folder.
+* Colours mean one thing each: **green** = done, **blue** = ripping or encoding, **grey** = waiting,
+  **red** = failed or missing. The window itself takes on a soft tint of the rip poster's colour.
+* **Wrong poster?** (under the rip poster, or click the poster): when the poster shows another show than
+  your disc, a list of five shows of that name opens, each with poster, year and original title (search
+  for another name if none is right). Pick one and DiscRip, in the background and without stopping the
+  rip: gives the season session that show's name, year and episode titles; renames every episode of the
+  season in the queue and in your TV folder (one being encoded is moved the moment it's done); and names
+  the titles still to rip after it. If that show already has a session, this disc joins it.
+  The list starts with DiscRip's current guess (picking it takes back a pick that is still waiting) and
+  shows newer than your disc in grey. Paste the show's IMDb number or IMDb link (`tt0303461`) in the search
+  box to find it directly. Enter only searches; nothing is used until you click a show and **Use this show**.
+  If episodes of the season are already in your library, DiscRip first asks ("This renames 4 file(s) in
+  Z:\TV\Firefly Wedding to Firefly (2002)…"). It is all or nothing: every move is checked first, and
+  nothing changes if a new name is taken (never renamed onto another file), a file is missing or the drive
+  can't be reached; if the drive drops partway, the files already moved go back. Each finished file also
+  gets the new title inside it. **File → Undo last show change…** puts the last change back.
+* Saved posters are kept for one day, then fetched again.
+
+How the show is guessed in the first place: the name (from TheDiscDB, the disc label or you) is looked up
+on TMDB by name **and year**. The year the disc was made comes from the dates of its own files; a show newer
+than its disc is never taken, so a 2003 Firefly DVD is *Firefly* (2002), never *Firefly Wedding* (2025).
+
+**Checking the episodes against the season.** When DiscRip guesses the episodes itself (no TheDiscDB
+match), it walks the disc's titles alongside the season's episode list from TMDB, in order (in DVD order
+when the episode names are), using each episode's length:
+* the title in episode *n*'s place is episode *n* when its length is within **4 minutes** of it;
+* otherwise it is episodes *n* and *n+1* together (a double, `1-2`) when it is within **5 minutes** of
+  those two together, and the next title is checked against episode *n+2*. Only two together are tried;
+* a title that is neither, and not of an ordinary episode's length, or that would come after the
+  season's last episode, is **not counted**: it becomes an extra noted *possible episode*. Tick it in the
+  review and it becomes an episode, numbered in its place.
+
+Firefly (Serenity is 88 minutes on TMDB, the others 43-44): disc 1's 86-minute Serenity is episode 1, not
+1-2; disc 2's 24-minute title is a possible episode and the next title is episode 7; the 44- and 45-minute
+documentaries after episode 14 are extras. Without TMDB lengths, only a title more than 35% shorter than
+the others is not counted. Titles that were extras already (short ones, play-all, duplicates) stay extras,
+and numbers you type in the review are never changed.
+
+**Films on a series disc.** DiscRip looks up the show's own films: the films Wikidata links to the show
+(based on it, part of its series, or of its franchise; TMDB gives the show's Wikidata entry), each with
+its length on TMDB. Firefly has Serenity; Neon Genesis Evangelion has The End of Evangelion, Death
+(True)², Death and Rebirth and the Rebuild films. The list is kept for 30 days per show. Films TMDB finds
+only by the show's name come after them, and a title named after one of those is noted "check it". When
+Wikidata doesn't answer, only the name search is used and the list is looked up again next time.
+A feature-length title (an hour or more) that is not counted as an episode is ripped as the film of that
+length. Extra material is never taken for a film. A
+film as long as a double episode (both 88 minutes): when two titles fit as double episodes, the last one on
+the disc is taken for the film (only a film from the show's own list does this) (the episodes come first); when only one does, it stays two episodes. Both
+are noted in the review ("or the film …? check it"), so you can swap them.
+
+**To get the old window back** (exactly as up to v0.5.0):
+* once: `discrip-gui --classic` or `discrip gui --classic`;
+* always: **File → Settings → Window layout → classic**, or in `config.toml`:
+  ```toml
+  [behavior]
+  window = "classic"     # "new" (default) or "classic"; takes effect when DiscRip starts again
+  ```
+* the complete v0.5.0 program is also the git tag `ui-classic-backup` and the v0.5.0 release zip.
+
 ### Working unattended
 * **Rip first, encode after** (`encode_while_ripping = false`, the default): the disc rips at full speed and
   comes out sooner. An encode already running is frozen while the disc rips and carries on afterwards.

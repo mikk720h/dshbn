@@ -2,6 +2,61 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## Unreleased
+
+### New
+- **A new window**: the Progress box shows **ripping on the left and encoding on the right**, each with its
+  own poster, and a row of steps (Scan › Identify › Review › Rip › Encode n of m › Done). The Disc box keeps
+  every button it had.
+- **This disc** tab: every title on the disc with its own status from *Ripping* to *In library*, *check
+  length* marks, and box-set squares for a series. The Shut down / E-mail me boxes moved here.
+- **Library** tab: your films and shows with posters, search, and *Something missing* (episode gaps). Pick a
+  file to translate or check its subtitles, play it or open its folder.
+- Colours: green only for done; blue for ripping and encoding; grey waiting; red failed or missing.
+- **Wrong poster?** under the rip poster (or click the poster): when the poster shows another show than
+  the disc, pick the right one from a list of five shows of that name, each with poster, year and
+  original title. The show's name, year and episode titles change, and so does every episode of the
+  season: waiting, being encoded (moved as soon as it is done) or already in your library. The rip goes on;
+  the titles still to come get the right names. Picking a show that already has a session joins it.
+  The list starts with DiscRip's guess (pick it to take back a pick that is still waiting) and greys out
+  shows newer than your disc. Paste an IMDb number or link (`tt0303461`) to find a show directly. Enter
+  only searches: a show is used only when you click it and **Use this show**.
+- Show changes are safe: DiscRip asks before renaming files already in your library ("This renames 4
+  file(s) in Z:\TV\Firefly Wedding to Firefly (2002)…"); checks every move first and changes nothing if a
+  new name is taken (it never renames onto another file), a file is missing or the library drive can't be
+  reached; puts every file back if the drive drops partway; and sets the new title inside each file.
+  **File → Undo last show change…** gives every file its old name and the season its old notes back.
+- The Wrong show list shows each poster as soon as it is here (a grey card where TMDB has none), and
+  says so plainly when every other show of that name is newer than your disc.
+- Saved posters are thrown away after a day, so a wrong one never sticks; a TV folder without a year
+  ("Z:\TV\Firefly") gets the poster of the show your season is for, not a namesake's.
+- The poster tint follows a light/dark switch; "Becomes X after this title" stays on screen while ripping.
+- **Episodes are checked against the season's real episode list**, in order (TMDB's lengths, in DVD
+  order when the names are): the title in episode n's place is episode n when it is within 4 minutes of
+  it, or episodes n and n+1 together (a double, `1-2`) when it is within 5 minutes of those two; the next
+  title is then checked against the next episode. A title that is neither (and not of an ordinary episode's
+  length), or that would come after the season's last episode, is not counted: it becomes an extra noted
+  **possible episode** (tick it in the review and it is numbered in its place). Firefly: Serenity (88 min
+  on TMDB) is episode 1, not 1-2; disc 2's 24-minute title is no longer episode 6; the documentaries after
+  episode 14 are extras.
+- **Films on a series disc come from the show's own list of films**: the films based on the show, of its
+  series or of its franchise, as Wikidata links them (TMDB gives the show's Wikidata entry), each with
+  its TMDB length: Firefly → Serenity; Neon Genesis Evangelion → The End of Evangelion, Death (True)²,
+  Death and Rebirth, the Rebuild films. The list is kept 30 days per show. Films found only by the show's
+  name come after them and are noted "check it". A feature-length title that is no episode and fits one
+  is ripped as that film; extra material is never taken for one. A film as long as a double episode:
+  when two titles fit as double episodes, the last one is the film (only a film of the show's own list
+  does this); when only one does, it stays two episodes. Either way the review notes it so you can check.
+- **The window takes the poster's colour**: a soft tint of the rip poster's main colour. Bars and steps keep
+  their own colours.
+- **The old window stays available**: `discrip-gui --classic`, `discrip gui --classic`, or
+  `[behavior] window = "classic"` (**Settings → Window layout**).
+
+### Fixed
+- **A show is never newer than its disc**: the disc's own file dates give the year it was made, and the
+  TMDB match is fixed by name *and* year before the poster is shown. Firefly (2002) can no longer become
+  Firefly Wedding (2025) just because the newer one has more votes.
+
 ## v0.5.0 — 2026-11-27
 
 ### New
