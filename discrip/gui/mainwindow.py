@@ -310,7 +310,9 @@ class MainWindow(QMainWindow):
             pg.addWidget(self.enc_poster, 3, 1, 3, 1)
             pg.setColumnStretch(0, 1)
         else:
+            self._prog_box = prog
             self._build_progress_new(pg)
+            self.set_poster_size(self.cfg.behavior.poster_size)
         root.addWidget(prog)
         self._disc = None                  # timeline of the current/last disc
         self._disc_plans = []              # the episode review's plans of that disc (new window: This disc)
@@ -443,9 +445,7 @@ class MainWindow(QMainWindow):
         for t in (self.rip_sub, self.enc_sub):
             t.setStyleSheet("color: palette(placeholder-text);")
             t.setWordWrap(True)
-        for lab in (self.rip_poster, self.enc_poster):
-            lab.setFixedWidth(92)
-            lab.setMinimumHeight(132)
+        self._poster_boxes = []
         sides = QHBoxLayout()
         for head, poster, title, sub, label, bar in (
                 ("Ripping", self.rip_poster, self.rip_title, self.rip_sub, self.rip_label, self.rip_bar),
@@ -458,31 +458,30 @@ class MainWindow(QMainWindow):
             v = QVBoxLayout(box)
             h = QLabel(f"<b>{head}</b>")
             h.setStyleSheet("color: palette(placeholder-text);")
-            v.addWidget(h)
+            top = QHBoxLayout()
+            top.addWidget(h)
+            top.addStretch()
+            v.addLayout(top)
             row = QHBoxLayout()
             if head == "Ripping":                   # you can see on the poster that it's the wrong show
-                col = QVBoxLayout()
-                col.addWidget(poster)
                 self.wrong_btn = QPushButton("Wrong poster?")
                 self.wrong_btn.setToolTip("Not this disc's show? Pick the right one from a list of five. Names, "
                                           "episode titles and files change to it; the rip goes on.")
                 self.wrong_btn.clicked.connect(self.wrong_show)
                 self.wrong_btn.setVisible(False)
-                col.addWidget(self.wrong_btn)
-                col.addStretch()
-                row.addLayout(col)
+                top.addWidget(self.wrong_btn)       # by the heading: the poster has the whole height
                 poster.mousePressEvent = lambda _e: self.wrong_btn.isVisible() and self.wrong_show()
-            else:
-                row.addWidget(poster)
+            row.addWidget(poster, 0, Qt.AlignTop)
             texts = QVBoxLayout()
             texts.addWidget(title)
             texts.addWidget(sub)
             label.setWordWrap(True)
             texts.addWidget(label)
             texts.addStretch()
+            texts.addWidget(bar)                        # the bar beside the poster, not across it
             row.addLayout(texts, 1)
             v.addLayout(row)
-            v.addWidget(bar)
+            self._poster_boxes.append(box)
             sides.addWidget(box, 1)
         pg.addLayout(sides, 0, 0)
         bottom = QHBoxLayout()
@@ -1440,12 +1439,39 @@ class MainWindow(QMainWindow):
             self._show_poster(result.get("data") or b"", target)
         QTimer.singleShot(200, poll)
 
+    def set_poster_size(self, width: int):
+        """The new window's two posters `width` px wide (Settings → Poster size), 1.5 times as tall;
+        the boxes around them grow or shrink with them, and the posters shown are redrawn."""
+        if self.classic or not hasattr(self, "_poster_boxes"):
+            return
+        from discrip.config import POSTER_MAX, POSTER_MIN
+        width = min(max(int(width), POSTER_MIN), POSTER_MAX)
+        for lab in (self.rip_poster, self.enc_poster):
+            lab.setFixedSize(width, width * 3 // 2)     # room for the whole poster: nothing is drawn over it
+            pix = getattr(self, "_poster_pix", {}).get(id(lab))
+            if pix is not None:
+                lab.setPixmap(pix.scaledToWidth(width, Qt.SmoothTransformation))
+        for box in self._poster_boxes:                  # wrapped text never squeezes the poster
+            box.setMinimumHeight(0)
+            from PySide6.QtWidgets import QLayout
+            for lay in [box.layout(), *box.layout().findChildren(QLayout)]:   # Qt keeps the old sizes otherwise
+                lay.invalidate()
+            box.setMinimumHeight(box.minimumSizeHint().height() + 12)
+        self._prog_box.setMinimumHeight(0)
+        for lay in [self._prog_box.layout(), *self._prog_box.layout().findChildren(QLayout)]:
+            lay.invalidate()
+        self._prog_box.setMinimumHeight(self._prog_box.minimumSizeHint().height())
+
     def _show_poster(self, data: bytes, target=None):
         target = target if target is not None else self.rip_poster
         pix = QPixmap()
+        if not hasattr(self, "_poster_pix"):
+            self._poster_pix = {}
         if data and pix.loadFromData(data):
+            self._poster_pix[id(target)] = pix          # kept full size, for a new poster size
             target.setPixmap(pix.scaledToWidth(target.width(), Qt.SmoothTransformation))
         else:
+            self._poster_pix.pop(id(target), None)
             target.clear()
             pix = None
         if target is self.rip_poster:
@@ -2097,6 +2123,7 @@ class MainWindow(QMainWindow):
         from discrip.gui import theme
         theme.apply(QApplication.instance(), cfg.behavior.theme)
         self._retint()
+        self.set_poster_size(cfg.behavior.poster_size)
         self.set_extra_languages([c for c in self.extra_languages if c.partition("/")[0] not in cfg.languages.audio])
         if self.worker:
             self.worker.cfg, self.worker.tools = cfg, self.tools   # used from the next job on

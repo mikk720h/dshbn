@@ -244,7 +244,7 @@ class PosterTests(unittest.TestCase):
         def fetch(url, data, headers, timeout):
             if "/search/movie" in url:
                 return json.dumps({"results": [{"poster_path": "/p.jpg"}]}).encode()
-            self.assertTrue(url.endswith("/w154/p.jpg"))
+            self.assertTrue(url.endswith("/w500/p.jpg"))
             return b"JPEG"
         self.assertEqual(series.tmdb_poster("KEY", "movie", "Alien", 1979, fetch), b"JPEG")
         self.assertEqual(series.tmdb_poster("", "movie", "Alien"), b"")

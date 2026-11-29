@@ -253,6 +253,8 @@ Since v0.6.0 the window looks like this (the Disc box keeps every button it had)
   translate or check its subtitles, play it, or open its folder.
 * Colours mean one thing each: **green** = done, **blue** = ripping or encoding, **grey** = waiting,
   **red** = failed or missing. The window itself takes on a soft tint of the rip poster's colour.
+* **Poster size**: File → Settings → Behaviour → *Poster size* slider, 80–400 px wide (150 by default;
+  `[behavior] poster_size = 150`). It changes as soon as you save.
 * **Wrong poster?** (under the rip poster, or click the poster): when the poster shows another show than
   your disc, a list of five shows of that name opens, each with poster, year and original title (search
   for another name if none is right). Pick one and DiscRip, in the background and without stopping the

@@ -131,6 +131,7 @@ poll_interval_seconds = 5          # how often 'discrip watch' checks the drive
 encode_while_ripping = false
 sound_when_done = true             # a sound when a disc is ripped (swap discs) or a rip fails
 done_sound = ""                    # your own .wav for "disc done" (blank = Windows' sound)
+poster_size = 150                  # the new window's posters: width in pixels, 80-400
 theme = "auto"                     # window look: "auto" (like Windows), "light" or "dark"
 keep_awake = true                  # the PC doesn't go to sleep while ripping or encoding
 check_updates = true               # look for new MakeMKV / HandBrake / MKVToolNix once a week

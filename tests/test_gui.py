@@ -212,6 +212,19 @@ poll_interval_seconds = 2
         self.assertIn('audio = ["dan", "eng", "swe"]', text)
         self.assertIn("min_length_seconds = 2700", text)
 
+    def test_poster_size_slider(self):
+        from discrip.config import load_config
+        from discrip.gui.dialogs import SettingsDialog
+        s = SettingsDialog(self.cfg.source)
+        slider = s.fields[("behavior", "poster_size")]
+        self.assertEqual(type(slider).__name__, "QSlider")
+        self.assertEqual((slider.minimum(), slider.maximum(), slider.value()), (80, 400, 150))
+        slider.setValue(240)
+        s._save()
+        self.assertIn("poster_size = 240", self.cfg.source.read_text())
+        cfg, _ = load_config(self.cfg.source)
+        self.assertEqual(cfg.behavior.poster_size, 240)
+
     def test_track_picker_and_duplicate_settings(self):
         from PySide6.QtWidgets import QDialogButtonBox
         from discrip import tracks

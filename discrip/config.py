@@ -227,6 +227,7 @@ class BehaviorConfig:
     # the desktop window: "new" (ripping and encoding side by side, This disc and Library tabs) or
     # "classic" (the window up to v0.5.0). `discrip gui --classic` opens the classic one once.
     window: str = "new"
+    poster_size: int = 150               # the new window's posters: width in pixels (80-400; height x1.5)
     keep_awake: bool = True              # the PC doesn't go to sleep while ripping or encoding
     check_updates: bool = True           # look for new MakeMKV / HandBrake / MKVToolNix once a week
     # The film's TMDB id in its folder name, so Jellyfin/Plex can't mix it up with a namesake:
@@ -234,6 +235,9 @@ class BehaviorConfig:
     folder_ids: str = "jellyfin"
     find_short_films: bool = True        # a bonus short film on a movie disc (Paperman on Wreck-It Ralph):
                                          # ripped as a film of its own, nothing asked (needs [tmdb] api_key)
+
+
+POSTER_MIN, POSTER_MAX = 80, 400       # [behavior] poster_size is kept within these
 
 
 @dataclass
@@ -543,6 +547,7 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         done_sound=s.str("done_sound"),
         theme=s.choice("theme", "auto", ("auto", "light", "dark")),
         window=s.choice("window", "new", WINDOWS),
+        poster_size=min(max(s.int("poster_size", 150), POSTER_MIN), POSTER_MAX),
         keep_awake=s.bool("keep_awake", True),
         check_updates=s.bool("check_updates", True),
         find_short_films=s.bool("find_short_films", True),

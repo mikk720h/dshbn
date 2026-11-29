@@ -902,7 +902,8 @@ def tmdb_info(api_key: str, kind: str, query: str, year: int | None = None,
     return LANG_1_TO_2.get(lang, lang), title, int(found_id) if found_id else None
 
 
-TMDB_IMAGES = "https://image.tmdb.org/t/p/w154"
+TMDB_IMAGES = "https://image.tmdb.org/t/p/w154"     # small: the Wrong show list
+TMDB_POSTERS = "https://image.tmdb.org/t/p/w500"    # the window's posters: sharp up to the largest poster size
 POSTER_DAYS = 1             # a saved poster is used this long, then thrown away and fetched again
 
 
@@ -939,7 +940,7 @@ def tmdb_poster(api_key: str, kind: str, query: str, year: int | None = None,
     try:
         found = _poster_result(api_key, kind, query, year, fetch)
         path = (found or {}).get("poster_path") or ""
-        return fetch(TMDB_IMAGES + path, None, {"User-Agent": USER_AGENT}, 15) if path else b""
+        return fetch(TMDB_POSTERS + path, None, {"User-Agent": USER_AGENT}, 15) if path else b""
     except Exception as exc:  # noqa: BLE001 - a missing poster is fine
         log.debug("TMDB poster lookup failed: %s", exc)
         return b""

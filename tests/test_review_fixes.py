@@ -103,7 +103,7 @@ class PosterTests(unittest.TestCase):
 
         def fetch(url, data, headers, timeout):
             calls.append(url)
-            if url.startswith(series.TMDB_IMAGES):
+            if url.startswith((series.TMDB_IMAGES, series.TMDB_POSTERS)):
                 return url.encode()
             q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
             year = q.get("year", q.get("first_air_date_year", [None]))[0]

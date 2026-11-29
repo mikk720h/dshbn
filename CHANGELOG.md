@@ -2,6 +2,16 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.6.2 — 2026-11-29
+
+### New
+- **Poster size slider**: File → Settings → Behaviour → *Poster size* (80–400 px wide, 150 by default;
+  `[behavior] poster_size`). The posters change size as soon as you save, and their boxes make room.
+
+### Changed
+- Bigger, sharper posters in the new window (150 px wide, fetched at 500 px). **Wrong poster?** sits by the
+  *Ripping* heading, and each bar beside its poster, so nothing is drawn over the poster.
+
 ## v0.6.1 — 2026-11-29
 
 ### Changed

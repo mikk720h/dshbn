@@ -312,6 +312,27 @@ eject_when_done = false
         self.assertIn("No other show of that name is as old as your disc (1 newer", dlg.status.text())
         self.assertIn("IMDb number", dlg.status.text())
 
+    def test_poster_size(self):
+        from PySide6.QtGui import QPixmap
+        win = self._open()
+        self.assertEqual(win.rip_poster.size().toTuple(), (150, 225))       # the default
+        img = QPixmap(300, 450)
+        img.fill()
+        from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+        raw = QByteArray()
+        buf = QBuffer(raw)
+        buf.open(QIODevice.WriteOnly)
+        img.save(buf, "PNG")
+        win._show_poster(bytes(raw.data()))
+        win.set_poster_size(260)                                            # Settings saved
+        self.assertEqual(win.rip_poster.size().toTuple(), (260, 390))
+        self.assertEqual(win.enc_poster.size().toTuple(), (260, 390))
+        self.assertEqual(win.rip_poster.pixmap().width(), 260)              # the poster shown is redrawn
+        self.assertGreaterEqual(win.rip_box.minimumHeight(), 390)           # its box makes room
+        win.set_poster_size(5000)
+        self.assertEqual(win.rip_poster.width(), 400)                       # kept within 80-400
+        win.set_poster_size(150)
+
     def test_asks_before_renaming_library_files(self):
         from PySide6.QtWidgets import QMessageBox
         from discrip import pipeline, series

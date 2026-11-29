@@ -798,6 +798,27 @@ class SettingsDialog(QDialog):
             self.fields[(sec, key)] = s
             return s
 
+        def slider(sec, key, default, lo, hi, unit=""):
+            """A slider with its value beside it ("150 px")."""
+            from PySide6.QtWidgets import QSlider
+            w = QWidget()
+            h = QHBoxLayout(w)
+            h.setContentsMargins(0, 0, 0, 0)
+            sl = QSlider(Qt.Horizontal)
+            sl.setRange(lo, hi)
+            sl.setSingleStep(10)
+            sl.setPageStep(50)
+            sl.setValue(min(max(int(g(sec, key, default)), lo), hi))
+            shown = QLabel()
+            shown.setMinimumWidth(56)
+            show = lambda v: shown.setText(f"{v} {unit}".strip())  # noqa: E731
+            sl.valueChanged.connect(show)
+            show(sl.value())
+            h.addWidget(sl, 1)
+            h.addWidget(shown)
+            self.fields[(sec, key)] = sl
+            return w
+
         def langs(sec, key, default):
             e = QLineEdit(", ".join(g(sec, key, default)))
             e.setPlaceholderText("dan, eng")
@@ -894,6 +915,7 @@ class SettingsDialog(QDialog):
             ("Window look", combo("behavior", "theme", "auto", ["auto", "light", "dark"])),
             ("Window layout (classic = as up to v0.5.0; takes effect when DiscRip starts again)",
              combo("behavior", "window", "new", ["new", "classic"])),
+            ("Poster size (new window)", slider("behavior", "poster_size", 150, 80, 400, "px")),
             ("Encode while still ripping", check("behavior", "encode_while_ripping", False)),
             ("Check drive every (s)", spin("behavior", "poll_interval_seconds", 5, 1, 600)),
             ("Keep the PC awake while ripping/encoding", check("behavior", "keep_awake", True)),
@@ -973,7 +995,7 @@ class SettingsDialog(QDialog):
                 val = [x.strip().lower() for x in w[1].text().replace(";", ",").split(",") if x.strip()]
             elif isinstance(w, QCheckBox):
                 val = w.isChecked()
-            elif isinstance(w, QSpinBox):
+            elif isinstance(w, QSpinBox) or type(w).__name__ == "QSlider":
                 val = w.value()
             elif isinstance(w, QComboBox):
                 val = w.currentText()
