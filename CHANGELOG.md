@@ -2,6 +2,12 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.6.1 — 2026-11-29
+
+### Changed
+- The README describes 0.6.0: the year check, episodes checked against TMDB's episode list, the show's
+  films, Wrong poster? with its safeguards and undo, and where to download the Windows zip.
+
 ## v0.6.0 — 2026-11-29
 
 ### New

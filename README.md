@@ -35,6 +35,16 @@ it rips, ejects and encodes in the background while you put in the next one.
 - **Posters** of the movie or show while it rips and encodes.
 
 ### TV series
+- **The right show, not a namesake**: the show's name and year are checked against the disc, and a show is
+  never newer than its disc (*Firefly*, 2002, is never mistaken for *Firefly Wedding*, 2025). If the poster
+  still shows the wrong one, click **Wrong poster?** and pick the right show.
+- **Episodes are checked against the season's real episode list** on TMDB (DVD order when there is one):
+  a title within 4 minutes of the episode at that place is that episode, two in a row within 5 minutes
+  become a double episode (`S01E01-E02`), and anything else is an extra, noted as a *possible episode*
+  when it might be one. Extras never become episodes, and a double episode is never taken for a film.
+- **The show's films** (Serenity on a Firefly box, The End of Evangelion on an Evangelion box) are found
+  through the films linked to the show on Wikidata and named as films, even when a double episode on the
+  same disc is just as long.
 - **Episode numbers carry on from disc to disc** in a season session; you check and edit the list before
   anything is ripped. Box sets show which discs are still to go.
 - **Play-all titles are cut into episodes**, and titles holding two episodes become `S01E01-E02`.
@@ -95,7 +105,9 @@ your package manager. Nothing needs admin rights on Windows.
 
 ### 2. Get DiscRip
 
-- **Ready-made:** download the build and run `discrip-gui` (desktop app) or `discrip` (command line).
+- **Ready-made:** download `DiscRip-X.Y.Z-windows.zip` from
+  [**Releases**](https://github.com/mikk720h/dshbn/releases/latest), unzip it and run `discrip-gui`
+  (desktop app) or `discrip` (command line). HandBrakeCLI isn't included: get it as in step 1.
   The builds aren't code-signed, so Windows may say *"Windows protected your PC"*: click
   **More info → Run anyway**.
 - **From source:** install Python 3.11 or newer (on Windows from python.org, not the Microsoft Store), then:
@@ -195,8 +207,15 @@ row of steps (Scan › Identify › Review › Rip › Encode › Done) for the 
 tab lists every title on the disc with its own status, plus the box-set squares for a series. The **Library**
 tab shows the films and shows in your folders and which episodes are missing. Colours: green is only for
 finished things, blue is working, grey is waiting, red is failed or missing; the window takes a soft tint of
-the poster. If the poster shows the wrong show, click **Wrong poster?** and pick the right one of five: the
-names, episode titles and files change to it while the rip goes on.
+the poster.
+
+**Wrong poster?** (or click the poster): if it shows the wrong show, pick the right one from five shows of
+that name, each with poster, year and original title, or paste its IMDb number (`tt0303461`). The names,
+episode titles, the files and the titles inside them change to it while the rip goes on. It is safe:
+DiscRip asks before renaming files already in your library, checks every move first and changes nothing if
+a new name is taken or the drive can't be reached, puts everything back if the drive drops partway, and
+**File → Undo last show change…** puts the old names back. Saved posters are fetched again after a day, so
+a wrong one never sticks.
 
 **The old window is still there.** Start it with `discrip-gui --classic` (or `discrip gui --classic`), or
 set **File → Settings → Window layout** to *classic* (`[behavior] window = "classic"`) to always get it.
@@ -209,6 +228,8 @@ set **File → Settings → Window layout** to *classic* (`[behavior] window = "
   kept, so nothing is lost. Look at the file, then retry with `discrip queue --retry`.
 - **Wrong name or no name:** run `discrip scan` to see where the name came from, then rip with
   `--name "Title (Year)"`, or use **Rename…** in the desktop app afterwards.
+- **The wrong show (another show of the same name):** click **Wrong poster?** and pick the right one; if
+  you picked wrong, **File → Undo last show change…**.
 - **A tool isn't found:** `discrip check` shows what's missing. Set its path in `config.toml` under `[paths]`.
 - **The log:** `discrip.log` in `%APPDATA%\discrip\` (Windows) or `~/.config/discrip/` (Linux).
 
