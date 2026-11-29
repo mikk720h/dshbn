@@ -237,9 +237,33 @@ More in the window:
 * **File → Check for tool updates…** (also weekly by itself, `check_updates`) looks for new versions of
   MakeMKV, HandBrake and MKVToolNix.
 
-#### The new window, and the classic one
+#### The Studio window (default from v0.7.0)
 
-Since v0.6.0 the window looks like this (the Disc box keeps every button it had):
+Three panes, with the buttons along the top (**Rip disc**, **Watch**, **Pause**, **Cancel**, **Rip later…**,
+**Watch later…**):
+* **Left:** your drives (the disc's name, and *reading* while it rips), the encode queue (the one encoding
+  now with its percentage, then what waits), the last encodes that finished (✓ or ✗ with the time), and at
+  the bottom the free space in your Movies and TV folders (looked up once a minute).
+* **Middle:** the disc card. Beside the show's name is the live disc: it turns while the drive reads it.
+  **The ring around it shows how much of the disc is done**: it fills blue clockwise from the top, with a
+  glowing spark at the head of the arc (20% done = a fifth of the ring). Ripping a title counts as the first
+  half of it and encoding it as the second, so the ring is only full, and then green, when every title is
+  in your library. The line under it says it in words ("35% of the disc done"). Next to it are Drive, Disc
+  is a, Episodes on disc and Languages. Under the card: the step strip, then *Ripping* and *Encoding* side
+  by side with their posters (as below), then the tabs. **Skip for now** and **Stop ripping** only show
+  when the rip bar turns red.
+* **Right:** the files this disc will make (green = in your library, blue = encoding, grey = waiting, red =
+  failed), your encode settings (preset, DVD and series presets, file type), the season's episodes as
+  squares, and the **Shut down** and **E-mail me** tick boxes.
+
+**File → Settings → About:** DiscRip's version, who made it, links to the project page, new versions and
+reporting a problem, what it is built on, where your settings and data are kept, **Open the data folder**
+and **Copy version info**.
+
+#### The v0.6 window, and the classic one
+
+Choose **File → Settings → Window layout → new** for the window of v0.6 (the Disc box keeps every button
+it had):
 * **Progress**: *Ripping* on the left and *Encoding* on the right, each with the poster, the name, the
   episode and its bar. Under them a row of steps for the disc in the drive: **Scan › Identify › Review › Rip ›
   Encode 1 of 4 › Done**, and the time everything should be done.
@@ -308,7 +332,7 @@ are noted in the review ("or the film …? check it"), so you can swap them.
 * always: **File → Settings → Window layout → classic**, or in `config.toml`:
   ```toml
   [behavior]
-  window = "classic"     # "new" (default) or "classic"; takes effect when DiscRip starts again
+  window = "classic"     # "studio" (default), "new" or "classic"; takes effect when DiscRip starts again
   ```
 * the complete v0.5.0 program is also the git tag `ui-classic-backup` and the v0.5.0 release zip.
 

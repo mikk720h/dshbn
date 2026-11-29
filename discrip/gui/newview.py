@@ -215,13 +215,19 @@ class SpinningDisc(QWidget):
         self.update()
 
     def paintEvent(self, _event):
-        from PySide6.QtCore import QPointF, QRectF
-        from PySide6.QtGui import QBrush, QConicalGradient, QPen, QRadialGradient
+        from PySide6.QtCore import QPointF
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         side = min(self.width(), self.height()) - 4
-        r = side / 2
-        c = QPointF(self.width() / 2, self.height() / 2)
+        self._draw_disc(p, QPointF(self.width() / 2, self.height() / 2), side / 2)
+        p.end()
+
+    def _draw_disc(self, p, c, r) -> None:
+        """The disc, centre c, radius r: silver with a rainbow sheen and a printed stripe, so you
+        see it turn; a dashed outline when the drive is empty."""
+        from PySide6.QtCore import QPointF, QRectF
+        from PySide6.QtGui import QBrush, QConicalGradient, QPen, QRadialGradient
+        p.save()
         if self.state == "empty":       # an empty drive: just the outline of where a disc goes
             pen = QPen(QColor(WAIT_C))
             pen.setStyle(Qt.DashLine)
@@ -229,7 +235,7 @@ class SpinningDisc(QWidget):
             p.setBrush(Qt.NoBrush)
             p.drawEllipse(c, r, r)
             p.drawEllipse(c, r * 0.16, r * 0.16)
-            p.end()
+            p.restore()
             return
         p.translate(c)
         p.rotate(self.angle)
@@ -258,6 +264,104 @@ class SpinningDisc(QWidget):
         p.drawEllipse(QPointF(0, 0), r * 0.32, r * 0.32)
         p.setBrush(self.palette().window())
         p.drawEllipse(QPointF(0, 0), r * 0.14, r * 0.14)
+        p.restore()
+
+
+def disc_progress(rows, rip_fraction: float = 0.0, enc_fraction: float | None = None) -> float | None:
+    """How much of the disc is done, 0..1, from its This disc rows: ripping is the first half of a
+    title, encoding the second; in your library = all of it. None when the disc has no titles yet."""
+    parts = []
+    for r in rows:
+        state, status = r["state"], r["status"]
+        if state == "skip":
+            continue
+        if state in ("done", "failed"):
+            parts.append(1.0)
+        elif status.startswith("Encoding"):
+            parts.append(0.5 + 0.5 * (enc_fraction or 0.0))
+        elif status.startswith("Ripping"):
+            parts.append(0.5 * min(max(rip_fraction, 0.0), 1.0))
+        elif status.startswith("Ripped"):
+            parts.append(0.5)
+        else:
+            parts.append(0.0)
+    return sum(parts) / len(parts) if parts else None
+
+
+class RingDisc(SpinningDisc):
+    """The studio window's disc beside the show's name: the same live disc, with a ring around it
+    that fills blue as the disc gets done, and a glowing spark at the head of the blue arc."""
+
+    def __init__(self, size: int = 132, parent=None):
+        super().__init__(size, parent)
+        self.progress: float | None = None        # 0..1, None = no ring (no disc yet)
+        self._pulse = 0.0
+
+    def set_progress(self, progress: float | None) -> None:
+        progress = None if progress is None else min(max(float(progress), 0.0), 1.0)
+        if progress == self.progress:
+            return
+        self.progress = progress
+        self.setToolTip(self._tip())
+        self.update()
+
+    def _tip(self) -> str:
+        base = {"empty": "No disc in the drive", "still": "A disc is in the drive",
+                "spinning": "The drive is reading the disc"}[self.state]
+        return base if self.progress is None else f"{base} · {self.progress * 100:.0f}% of the disc done"
+
+    def set_state(self, state: str) -> None:
+        super().set_state(state)
+        self.setToolTip(self._tip())
+
+    def _tick(self) -> None:
+        self._pulse = (self._pulse + 0.12) % 6.2832
+        super()._tick()
+
+    def paintEvent(self, event):
+        import math
+        from PySide6.QtCore import QPointF, QRectF
+        from PySide6.QtGui import QPen, QRadialGradient
+        ring = max(6, self.width() // 18)            # the ring's thickness
+        pad = ring / 2 + ring + 2                    # room for the spark's glow outside the ring
+        inset = pad + ring / 2 + 6                   # the disc sits inside the ring
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        box = QRectF(pad, pad, self.width() - 2 * pad, self.height() - 2 * pad)
+        track = QColor(self.palette().mid().color())
+        track.setAlpha(110)
+        p.setPen(QPen(track, ring, Qt.SolidLine, Qt.RoundCap))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(box)
+        if self.progress:
+            blue = QColor(WORK_C if self.progress < 1.0 else DONE_C)   # green only once all is done
+            glow = QColor(blue)
+            glow.setAlpha(70)
+            span = -int(self.progress * 360 * 16)                       # clockwise from the top
+            p.setPen(QPen(glow, ring + 6, Qt.SolidLine, Qt.RoundCap))
+            p.drawArc(box, 90 * 16, span)
+            p.setPen(QPen(blue, ring, Qt.SolidLine, Qt.RoundCap))
+            p.drawArc(box, 90 * 16, span)
+            if self.progress < 1.0:                                     # the spark at the head
+                a = math.radians(90 - self.progress * 360)
+                c = box.center()
+                rr = box.width() / 2
+                tip = QPointF(c.x() + rr * math.cos(a), c.y() - rr * math.sin(a))
+                size = ring * (1.1 + 0.35 * (0.5 + 0.5 * math.sin(self._pulse)))
+                size = min(size, ring * 1.45)
+                halo = QRadialGradient(tip, size * 2.2)
+                h = QColor(blue)
+                h.setAlpha(200)
+                halo.setColorAt(0.0, h)
+                h.setAlpha(0)
+                halo.setColorAt(1.0, h)
+                p.setPen(Qt.NoPen)
+                p.setBrush(halo)
+                p.drawEllipse(tip, size * 2.2, size * 2.2)
+                p.setBrush(QColor("#ffffff"))
+                p.drawEllipse(tip, size * 0.55, size * 0.55)
+        # the disc itself, inside the ring
+        self._draw_disc(p, QPointF(self.width() / 2, self.height() / 2), self.width() / 2 - inset)
         p.end()
 
 
@@ -299,12 +403,15 @@ class BoxSquares(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.squares: list[tuple[int, str]] = []
+        self.columns = 0                    # 0 = one row; more: wrap onto rows of that many
         self.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
         self.setFixedHeight(16)
 
     def set_squares(self, squares) -> None:
         self.squares = list(squares)
-        self.setMinimumWidth(len(self.squares) * 16)
+        per_row = self.columns or max(1, len(self.squares))
+        self.setMinimumWidth(min(len(self.squares), per_row) * 16)
+        self.setFixedHeight(max(1, -(-len(self.squares) // per_row)) * 16)
         self.setToolTip("  ".join(f"E{n:02d}: {'in library' if s == 'done' else 'working on it' if s == 'now' else 'failed' if s == 'failed' else 'not ripped yet'}"
                                   for n, s in self.squares[:40]))
         self.update()
@@ -312,8 +419,9 @@ class BoxSquares(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
+        per_row = self.columns or max(1, len(self.squares))
         for i, (_, state) in enumerate(self.squares):
-            x = i * 16
+            x, y = (i % per_row) * 16, (i // per_row) * 16
             color = QColor(STATE_COLORS.get(state, WAIT_C))
             if state == "todo":
                 p.setPen(color)
@@ -321,7 +429,7 @@ class BoxSquares(QWidget):
             else:
                 p.setPen(Qt.NoPen)
                 p.setBrush(color)
-            p.drawRoundedRect(x + 1, 1, 13, 13, 3, 3)
+            p.drawRoundedRect(x + 1, y + 1, 13, 13, 3, 3)
         p.end()
 
 

@@ -204,6 +204,14 @@ be named, run `discrip series review` afterwards to name its episodes.
   which film names were found.
 - **File → Settings** edits your config, light or dark look included.
 
+**The Studio window** (from v0.7.0): the buttons along the top, your drives, the encode queue, recent
+encodes and free space in the library on the left; the disc in the middle; on the right the files it will
+make, your encode settings, the season's episodes and the Shut down / E-mail me tick boxes. Beside the
+show's name the disc spins while the drive reads it, with a **ring around it that fills blue as the disc
+gets done** (ripping a title is the first half, encoding it the second) and a glowing spark at the head of
+the arc; it turns green when everything is in your library. **File → Settings → About** shows the version,
+who made it, links to the project page, and where your settings and data are.
+
 The **Progress** box shows ripping on the left and encoding on the right, each with its own poster, and a
 row of steps (Scan › Identify › Review › Rip › Encode › Done) for the disc in the drive. The **This disc**
 tab lists every title on the disc with its own status, plus the box-set squares for a series. The **Library**
@@ -219,8 +227,9 @@ a new name is taken or the drive can't be reached, puts everything back if the d
 **File → Undo last show change…** puts the old names back. Saved posters are fetched again after a day, so
 a wrong one never sticks.
 
-**The old window is still there.** Start it with `discrip-gui --classic` (or `discrip gui --classic`), or
-set **File → Settings → Window layout** to *classic* (`[behavior] window = "classic"`) to always get it.
+**The older windows are still there.** **File → Settings → Window layout**: *studio* (default), *new* (the
+v0.6 window) or *classic* (as up to v0.5.0; `[behavior] window = "classic"`). Start the classic one once with
+`discrip-gui --classic` (or `discrip gui --classic`).
 
 ---
 

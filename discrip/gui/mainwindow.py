@@ -35,6 +35,16 @@ REREAD_RED_SECONDS = 60           # the drive on one bad spot this long: rip bar
 ENC_STUCK_SECONDS = 5 * 60
 SUSPECT_BAR_STYLE = ("QProgressBar { border: 1px solid #888; border-radius: 3px; text-align: center; }"
                      "QProgressBar::chunk { background-color: #d23f3f; }")
+# the studio window: rounded cards, quiet headings, a blue Rip disc button
+STUDIO_STYLE = """
+QFrame#card { border: 1px solid palette(mid); border-radius: 10px; }
+QFrame#studioHeader { border-bottom: 1px solid palette(mid); }
+QLabel[role="head"] { color: palette(placeholder-text); font-weight: bold; letter-spacing: 1px; }
+QPushButton#primary { background-color: #3b82f6; color: white; border: none; border-radius: 6px;
+                      padding: 6px 18px; font-weight: bold; }
+QPushButton#primary:hover { background-color: #2f6fe0; }
+QPushButton#primary:disabled { background-color: #9bb8ea; }
+"""
 
 
 def poster_key(job):
@@ -122,6 +132,8 @@ class MainWindow(QMainWindow):
         # the classic window (up to v0.5.0) is kept as it was: `discrip gui --classic`, or
         # [behavior] window = "classic"
         self.classic = (getattr(cfg.behavior, "window", "new") == "classic") if classic is None else classic
+        # the studio window (from v0.7.0): three panes around the disc; "new" = the v0.6 window
+        self.studio = not self.classic and getattr(cfg.behavior, "window", "studio") == "studio"
         self.bridge = Bridge()
         self.stop = threading.Event()             # cancels the current rip / watch loop
         self.rip_thread: threading.Thread | None = None
@@ -136,7 +148,7 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle("DiscRip")
         self.setWindowIcon(disc_icon())
-        self.resize(1000, 680)
+        self.resize(1440, 920) if self.studio else self.resize(1000, 680)
         self._build_ui()
         self._build_tray()
         self._connect()
@@ -168,15 +180,22 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ layout
     def _build_ui(self):
         central = QWidget()
-        root = QVBoxLayout(central)
+        if self.studio:
+            root = self._build_studio_frame(central)    # the middle pane; header and side panes around it
+        else:
+            root = QVBoxLayout(central)
 
-        top = QGroupBox("Disc")
-        from discrip.gui.newview import SpinningDisc
-        outer = QHBoxLayout(top)
-        self.disc_spin = SpinningDisc()             # turns while the drive reads the disc
-        outer.addWidget(self.disc_spin, 0, Qt.AlignVCenter)
-        g = QGridLayout()
-        outer.addLayout(g, 1)
+        if self.studio:
+            g = self._build_studio_disc()
+            top = self._studio_disc_card
+        else:
+            top = QGroupBox("Disc")
+            from discrip.gui.newview import SpinningDisc
+            outer = QHBoxLayout(top)
+            self.disc_spin = SpinningDisc()             # turns while the drive reads the disc
+            outer.addWidget(self.disc_spin, 0, Qt.AlignVCenter)
+            g = QGridLayout()
+            outer.addLayout(g, 1)
         self.drive_combo = QComboBox()
         self.drive_combo.setMinimumWidth(320)
         self.drive_status = QLabel("Looking for drives…")
@@ -213,10 +232,11 @@ class MainWindow(QMainWindow):
         self.pause_btn.setCheckable(True)
         self.pause_btn.setEnabled(False)
         self.pause_btn.setToolTip("Pause ripping and encoding where they are; Resume carries on from the same spot")
-        g.addWidget(self.rip_btn, 1, 2)
-        g.addWidget(self.watch_btn, 1, 3)
-        g.addWidget(self.cancel_btn, 1, 4)
-        g.addWidget(self.pause_btn, 1, 5)
+        if not self.studio:                          # the studio window has them along the top
+            g.addWidget(self.rip_btn, 1, 2)
+            g.addWidget(self.watch_btn, 1, 3)
+            g.addWidget(self.cancel_btn, 1, 4)
+            g.addWidget(self.pause_btn, 1, 5)
         # One-time extra language (e.g. a German disc): only for the next "Rip disc".
         self.extra_languages: list[str] = []
         g.addWidget(QLabel("Languages:"), 2, 0)
@@ -241,10 +261,12 @@ class MainWindow(QMainWindow):
         g.addWidget(self.watch_later_label, 3, 0, 1, 2)
         self.rip_later_btn = QPushButton("Rip later…")
         self.rip_later_btn.setToolTip("Rip the disc in the drive at a time you choose, or after a wait")
-        g.addWidget(self.rip_later_btn, 3, 2)
+        if not self.studio:
+            g.addWidget(self.rip_later_btn, 3, 2)
         self.watch_later_btn = QPushButton("Watch later…")
         self.watch_later_btn.setToolTip("Start Watch at a time you choose, or after a wait")
-        g.addWidget(self.watch_later_btn, 3, 3)
+        if not self.studio:
+            g.addWidget(self.watch_later_btn, 3, 3)
         self._show_languages()
         g.setColumnStretch(2, 0)
         # "Finish setting up" checklist: only visible while something required is missing.
@@ -270,7 +292,7 @@ class MainWindow(QMainWindow):
         self.help_label.setWordWrap(True)
         root.addWidget(self.help_label)
 
-        prog = QGroupBox("Progress")
+        prog = QGroupBox("" if self.studio else "Progress")
         pg = QGridLayout(prog)
         self.timeline_label = QLabel("Put a disc in and press <b>Rip disc</b>.")
         self.timeline_label.setTextFormat(Qt.RichText)
@@ -405,6 +427,8 @@ class MainWindow(QMainWindow):
         if not self.classic:
             self._build_new_tabs()
         root.addWidget(self.tabs, 1)
+        if self.studio:
+            self._fill_studio_panes()
         self.setCentralWidget(central)
 
         menu = self.menuBar().addMenu("&File")
@@ -508,17 +532,279 @@ class MainWindow(QMainWindow):
             v.addLayout(row)
             self._poster_boxes.append(box)
             sides.addWidget(box, 1)
-        pg.addLayout(sides, 0, 0)
         bottom = QHBoxLayout()
         self.steps = StepStrip()
         bottom.addWidget(self.steps)
         bottom.addStretch()
         bottom.addWidget(self.total_label)
-        pg.addLayout(bottom, 1, 0)
+        if self.studio:                                 # the disc's steps first, then the two sides
+            pg.addLayout(bottom, 0, 0)
+            pg.addLayout(sides, 1, 0)
+        else:
+            pg.addLayout(sides, 0, 0)
+            pg.addLayout(bottom, 1, 0)
         pg.setColumnStretch(0, 1)
         from discrip.gui.newview import RUN_BAR_STYLE
         for bar in (self.rip_bar, self.enc_bar):      # working = blue (green only once it is done)
             bar.setStyleSheet(RUN_BAR_STYLE)
+
+    # ------------------------------------------------------------------ studio window
+    def _build_studio_frame(self, central):
+        """A bar of buttons along the top; under it the drives and queue (left), the disc (middle)
+        and its files, encode settings and season (right). Returns the middle pane's layout."""
+        from PySide6.QtWidgets import QFrame
+        outer = QVBoxLayout(central)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        bar = QFrame()
+        bar.setObjectName("studioHeader")
+        self._studio_header = QHBoxLayout(bar)
+        self._studio_header.setContentsMargins(14, 8, 14, 8)
+        outer.addWidget(bar)
+        body = QHBoxLayout()
+        body.setContentsMargins(10, 10, 10, 10)
+        body.setSpacing(12)
+        panes = []
+        for width in (250, 0, 300):
+            w = QWidget()
+            lay = QVBoxLayout(w)
+            lay.setContentsMargins(0, 0, 0, 0)
+            if width:
+                w.setFixedWidth(width)
+            body.addWidget(w, 0 if width else 1)
+            panes.append(lay)
+        self._studio_left, root, self._studio_right = panes
+        outer.addLayout(body, 1)
+        central.setStyleSheet(STUDIO_STYLE)
+        return root
+
+    def _build_studio_disc(self):
+        """The disc card: the live disc with its progress ring, the show's name, then the controls.
+        Returns the grid the controls go in."""
+        from PySide6.QtWidgets import QFrame
+        from discrip.gui.newview import WORK_C, RingDisc
+        card = QFrame()
+        card.setObjectName("card")
+        self._studio_disc_card = card
+        outer = QHBoxLayout(card)
+        outer.setContentsMargins(14, 12, 14, 12)
+        outer.setSpacing(18)
+        col = QVBoxLayout()
+        self.disc_spin = RingDisc(132)          # turns while the drive reads; the ring = how much is done
+        self.disc_pct = QLabel("")
+        self.disc_pct.setAlignment(Qt.AlignHCenter)
+        self.disc_pct.setStyleSheet(f"color: {WORK_C};")
+        col.addWidget(self.disc_spin, 0, Qt.AlignHCenter)
+        col.addWidget(self.disc_pct)
+        col.addStretch()
+        outer.addLayout(col)
+        right = QVBoxLayout()
+        right.setSpacing(6)
+        self.disc_name = QLabel("Put a disc in")
+        f = self.disc_name.font()
+        f.setPointSizeF(f.pointSizeF() * 1.9)
+        f.setBold(True)
+        self.disc_name.setFont(f)
+        self.disc_name.setWordWrap(True)
+        self.disc_note = QLabel("")
+        self.disc_note.setStyleSheet("color: palette(placeholder-text);")
+        self.disc_note.setWordWrap(True)
+        right.addWidget(self.disc_name)
+        right.addWidget(self.disc_note)
+        g = QGridLayout()
+        right.addLayout(g)
+        right.addStretch()
+        outer.addLayout(right, 1)
+        return g
+
+    def _fill_studio_panes(self):
+        """Put the buttons in the top bar and fill the two side panes (once every widget exists)."""
+        from PySide6.QtWidgets import QFrame
+
+        def head(text):
+            lab = QLabel(text.upper())
+            lab.setProperty("role", "head")
+            return lab
+
+        def rich():
+            lab = QLabel("")
+            lab.setTextFormat(Qt.RichText)
+            lab.setWordWrap(True)
+            lab.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+            return lab
+        h = self._studio_header
+        name = QLabel("DiscRip")
+        f = name.font()
+        f.setPointSizeF(f.pointSizeF() * 1.35)
+        f.setBold(True)
+        name.setFont(f)
+        h.addWidget(name)
+        h.addStretch()
+        self.rip_btn.setObjectName("primary")
+        for b in (self.rip_btn, self.watch_btn, self.pause_btn, self.cancel_btn):
+            h.addWidget(b)
+        line = QFrame()
+        line.setFrameShape(QFrame.VLine)
+        h.addWidget(line)
+        h.addWidget(self.rip_later_btn)
+        h.addWidget(self.watch_later_btn)
+
+        left = self._studio_left
+        left.setSpacing(6)
+        self.studio_drives, self.studio_queue, self.studio_recent = rich(), rich(), rich()
+        for title, lab in (("Drives", self.studio_drives), ("Encode queue", self.studio_queue),
+                           ("Recent", self.studio_recent)):
+            left.addWidget(head(title))
+            left.addWidget(lab)
+            left.addSpacing(10)
+        left.addStretch()
+        space = QFrame()
+        space.setObjectName("card")
+        sl = QVBoxLayout(space)
+        self.studio_space = rich()
+        self.studio_space_bar = QProgressBar()
+        self.studio_space_bar.setRange(0, 1000)
+        self.studio_space_bar.setTextVisible(False)
+        self.studio_space_bar.setFixedHeight(8)
+        sl.addWidget(self.studio_space)
+        sl.addWidget(self.studio_space_bar)
+        left.addWidget(space)
+
+        right = self._studio_right
+        right.setSpacing(6)
+        self.studio_files, self.studio_preset = rich(), rich()
+        self.studio_files.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        for title, lab in (("Files it will make", self.studio_files), ("Encode settings", self.studio_preset)):
+            right.addWidget(head(title))
+            right.addWidget(lab)
+            right.addSpacing(10)
+        right.addWidget(head("Season"))
+        self.box_squares.columns = 14                   # wraps onto more rows in the narrow pane
+        for w in (self.box_label, self.box_squares, self.box_next):
+            right.addWidget(w)
+        right.addStretch()
+        self.shutdown_box.setText("Shut down the PC when done")
+        self.mail_box.setText("E-mail me when done")
+        right.addWidget(self.shutdown_box)
+        right.addWidget(self.mail_box)
+        self._space_at = None                           # when the free space was last looked up
+        self._space = None
+        self._show_studio_drives()
+        self._refresh_studio()
+
+    def _show_studio_drives(self):
+        from html import escape
+        from discrip.gui.newview import WAIT_C, WORK_C
+        lines = []
+        reading = getattr(self.disc_spin, "state", "") == "spinning"
+        for d in self.drives:
+            name = escape(f"{d.drive_name or 'Drive'} ({d.device or d.source})")
+            if d.has_disc:
+                here = reading and d.source == self.source
+                dot = f"<span style='color:{WORK_C if here else WAIT_C}'>●</span>"
+                state = f"{dot} {escape(d.disc_name or '(no label)')}" + (" · reading" if here else "")
+            else:
+                state = f"<span style='color:{WAIT_C}'>no disc</span>"
+            lines.append(f"<b>{name}</b><br>{state}")
+        self.studio_drives.setText("<br><br>".join(lines) or f"<span style='color:{WAIT_C}'>Looking for drives…</span>")
+
+    def _studio_names(self):
+        """The show's name over the disc card: the same as over the Ripping side."""
+        if self.studio:
+            self.disc_name.setText(self.rip_title.text())
+            self.disc_note.setText(self.rip_sub.text())
+
+    def _refresh_studio(self, jobs=None):
+        """The side panes: queue, recent encodes, the disc's files, encode settings, free space."""
+        from html import escape
+        from discrip.gui.newview import BAD_C, DONE_C, WAIT_C, WORK_C
+        jobs = list(jobs if jobs is not None else self.queue.jobs)
+        label = lambda j: escape(j.label or Path(j.dst).stem)  # noqa: E731
+        self._studio_names()
+        self._show_studio_drives()
+        enc_id, enc_f = getattr(self, "_enc_fraction", ("", None))
+        lines = []
+        for j in (j for j in jobs if j.status == RUNNING):
+            pct = f" {enc_f * 100:.0f}%" if enc_id == j.id and enc_f is not None else ""
+            lines.append(f"<span style='color:{WORK_C}'>●</span> {label(j)}<span style='color:{WORK_C}'>{pct}</span>")
+        waiting = [j for j in jobs if j.status in (PENDING, "held")]
+        for j in waiting[:6]:
+            lines.append(f"<span style='color:{WAIT_C}'>○</span> {label(j)}")
+        if len(waiting) > 6:
+            lines.append(f"<span style='color:{WAIT_C}'>+{len(waiting) - 6} more</span>")
+        self.studio_queue.setText("<br>".join(lines) or f"<span style='color:{WAIT_C}'>Nothing to encode</span>")
+        done = sorted((j for j in jobs if j.status in (DONE, FAILED) and getattr(j, "finished", "")),
+                      key=lambda j: j.finished, reverse=True)[:5]
+        self.studio_recent.setText("<br>".join(
+            (f"<span style='color:{DONE_C}'>✓</span> " if j.status == DONE else f"<span style='color:{BAD_C}'>✗</span> ")
+            + f"{label(j)} <span style='color:{WAIT_C}'>{escape(j.finished[11:16])}</span>" for j in done)
+            or f"<span style='color:{WAIT_C}'>Nothing finished yet</span>")
+        mine = self._disc_jobs(jobs) if self._disc else []
+        if mine:
+            colour = {DONE: DONE_C, RUNNING: WORK_C, FAILED: BAD_C}
+            folders = []
+            for j in mine:
+                folder = str(Path(j.dst).parent)
+                if folder not in folders:
+                    folders.append(folder)
+            parts = []
+            for folder in folders:
+                parts.append(f"<b>{escape(folder)}</b>")
+                parts += [f"<span style='color:{colour.get(j.status, WAIT_C)}'>{escape(Path(j.dst).name)}</span>"
+                          for j in mine if str(Path(j.dst).parent) == folder]
+            self.studio_files.setText("<br>".join(parts))
+        else:
+            self.studio_files.setText(f"<span style='color:{WAIT_C}'>The file names show here once a disc "
+                                      "is ripping.</span>")
+        hb = self.cfg.handbrake
+        rows = [f"Preset: <b>{escape(hb.preset_name or 'your HandBrake preset')}</b>"]
+        if hb.dvd_preset_name:
+            rows.append(f"DVD: {escape(hb.dvd_preset_name)}")
+        if hb.series_preset_name:
+            rows.append(f"Series: {escape(hb.series_preset_name)}")
+        rows.append(f"Files: .{escape(hb.output_ext)}")
+        self.studio_preset.setText("<br>".join(rows))
+        self._show_space()
+
+    def _show_space(self):
+        """Free space in the library folders, looked up in the background once a minute (a network
+        drive can take a while to answer)."""
+        import shutil
+        now = time.monotonic()
+        if self._space_at is None or now - self._space_at > 60:
+            self._space_at = now
+            folders = [("Movies", self.cfg.paths.output_dir)]
+            if self.cfg.paths.series_dir and self.cfg.paths.series_dir != self.cfg.paths.output_dir:
+                folders.append(("TV", self.cfg.paths.series_dir))
+
+            def work():
+                found = []
+                for name, folder in folders:
+                    path = Path(folder)
+                    while not path.exists() and path.parent != path:
+                        path = path.parent
+                    try:
+                        found.append((name, str(folder), shutil.disk_usage(path)))
+                    except OSError:
+                        found.append((name, str(folder), None))
+                self._space = found
+            threading.Thread(target=work, name="free-space", daemon=True).start()
+        if not self._space:
+            self.studio_space.setText("Library")
+            return
+        from html import escape
+        lines = []
+        for name, folder, usage in self._space:            # the folder's own name; the whole path as a tip
+            where = escape(Path(folder).name or folder)
+            if usage is None:
+                lines.append(f"<b>{name}</b> ({where}): not reachable")
+            else:
+                lines.append(f"<b>{name}</b> ({where}): {usage.free / 1e9:,.0f} GB free of "
+                             f"{usage.total / 1e12:.1f} TB")
+        self.studio_space.setText("<br>".join(lines))
+        self.studio_space.setToolTip("\n".join(f"{name}: {folder}" for name, folder, _ in self._space))
+        first = self._space[0][2]
+        self.studio_space_bar.setValue(int(1000 * first.used / first.total) if first and first.total else 0)
 
     def wrong_show(self):
         """The poster shows another show than this disc's: pick the right one from a list of five."""
@@ -664,12 +950,13 @@ class MainWindow(QMainWindow):
         self.box_label = QLabel("")
         self.box_squares = BoxSquares()
         self.box_next = QLabel("")
-        for w in (self.box_label, self.box_squares, self.box_next):
-            row.addWidget(w)
-        row.addStretch()
-        row.addWidget(self.shutdown_box)
-        row.addWidget(self.mail_box)
-        dl.addLayout(row)
+        if not self.studio:                             # the studio window has them in its right pane
+            for w in (self.box_label, self.box_squares, self.box_next):
+                row.addWidget(w)
+            row.addStretch()
+            row.addWidget(self.shutdown_box)
+            row.addWidget(self.mail_box)
+            dl.addLayout(row)
         self.tabs.insertTab(0, dw, "This disc")
         self.library_tab = LibraryTab(self.cfg, {"translate": self.translate_subtitles,
                                                  "subtitles": lambda p: self.check_subtitles(path=p),
@@ -714,6 +1001,10 @@ class MainWindow(QMainWindow):
                     it.setForeground(c, QColor(newview.WAIT_C))
         for c in range(4):
             self.disc_tree.resizeColumnToContents(c)
+        if self.studio:                                 # the ring around the disc: how much is done
+            done = newview.disc_progress(rows, self._rip_fraction, enc_f) if self._disc else None
+            self.disc_spin.set_progress(done)
+            self.disc_pct.setText(f"{done * 100:.0f}% of the disc done" if done is not None else "")
         squares, nxt = newview.box_states(self._store().active(), jobs)
         self.box_label.setText("Box set" if squares else "")
         self.box_squares.set_squares(squares)
@@ -745,6 +1036,7 @@ class MainWindow(QMainWindow):
             self.enc_sub.setText("")
         self.steps.set_steps(newview.disc_steps(d, jobs))
         self._refresh_disc_tab(jobs)
+        self._studio_names()
 
     def _build_tray(self):
         self.tray = None
@@ -896,6 +1188,8 @@ class MainWindow(QMainWindow):
         else:
             self.drive_status.setText("No disc")
         self._update_disc_spin()
+        if self.studio:
+            self._show_studio_drives()
 
     # ------------------------------------------------------------------ ripping
     def _ensure_tools(self, *names) -> bool:
@@ -2058,6 +2352,8 @@ class MainWindow(QMainWindow):
         self._check_shutdown(jobs)
         self._show_total(jobs)
         self._show_timeline(jobs)
+        if self.studio:
+            self._refresh_studio(jobs)
         # last: while a disc rips, say why encoding stands still
         if self.queue.is_ripping and not self.cfg.behavior.encode_while_ripping:
             current = self.worker.current if self.worker else None

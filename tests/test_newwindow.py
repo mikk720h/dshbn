@@ -71,6 +71,8 @@ class ClassicSwitchTests(unittest.TestCase):
         cfg, _ = parse_config({**base, "behavior": {"window": "classic"}}, base_dir=Path("."))
         self.assertEqual(cfg.behavior.window, "classic")
         cfg, _ = parse_config(base, base_dir=Path("."))
+        self.assertEqual(cfg.behavior.window, "studio")                 # the default from v0.7.0
+        cfg, _ = parse_config({**base, "behavior": {"window": "new"}}, base_dir=Path("."))
         self.assertEqual(cfg.behavior.window, "new")
 
 
@@ -108,6 +110,47 @@ class NewViewHelperTests(unittest.TestCase):
         from discrip.gui import newview
         rows = newview.disc_rows([], [_job("m", "Alien (1979)", "pending", kind="movie")], ripping=False)
         self.assertEqual((rows[0]["title"], rows[0]["state"]), ("Alien (1979)", "todo"))
+
+    def test_disc_progress(self):
+        from discrip.gui import newview
+        rows = [{"state": "done", "status": "In library"},
+                {"state": "now", "status": "Encoding 40%"},
+                {"state": "now", "status": "Ripping 50%"},
+                {"state": "todo", "status": "Ripped · waiting to encode"},
+                {"state": "todo", "status": "Waiting"},
+                {"state": "skip", "status": "skipped: too short"}]             # left out of the sum
+        done = newview.disc_progress(rows, rip_fraction=0.5, enc_fraction=0.4)
+        self.assertAlmostEqual(done, (1 + 0.7 + 0.25 + 0.5 + 0) / 5)
+        self.assertIsNone(newview.disc_progress([]))
+        self.assertEqual(newview.disc_progress([{"state": "done", "status": "In library"}]), 1.0)
+
+    def test_ring_disc(self):
+        from discrip.gui import newview
+        self.app = QApplication.instance() or QApplication([])
+        ring = newview.RingDisc(132)
+        self.assertIsNone(ring.progress)
+        ring.grab()                                                     # no disc yet: no ring
+        for state, value in (("spinning", 0.2), ("still", 0.99), ("empty", 1.0)):
+            ring.set_state(state)
+            ring.set_progress(value)
+            self.assertEqual(ring.progress, value)
+            ring.grab()                                                 # paints: arc, spark, disc
+        self.assertIn("100% of the disc done", ring.toolTip())
+        ring.set_progress(1.7)
+        self.assertEqual(ring.progress, 1.0)                            # never more than all of it
+        before = ring._pulse
+        ring._tick()
+        self.assertNotEqual(ring._pulse, before)                       # the spark pulses as it turns
+
+    def test_box_squares_wrap(self):
+        from discrip.gui import newview
+        self.app = QApplication.instance() or QApplication([])
+        sq = newview.BoxSquares()
+        sq.columns = 14
+        sq.set_squares([(n, "todo") for n in range(1, 23)])             # 22 episodes: two rows
+        self.assertEqual(sq.height(), 32)
+        self.assertEqual(sq.minimumWidth(), 14 * 16)
+        sq.grab()
 
     def test_box_squares(self):
         from discrip.gui import newview
@@ -180,8 +223,10 @@ eject_when_done = false
         return [win.tabs.tabText(i) for i in range(win.tabs.count())]
 
     def test_new_window(self):
+        self.cfg.behavior.window = "new"                               # the v0.6 window
         win = self._open()
         self.assertFalse(win.classic)
+        self.assertFalse(win.studio)
         tabs = self._tabs(win)
         self.assertEqual(tabs[0], "This disc")
         self.assertEqual(tabs[-2:], ["Library", "Log"])
@@ -196,6 +241,41 @@ eject_when_done = false
         self.assertEqual(win.disc_tree.topLevelItem(0).text(1), "Serenity")
         self.assertIn("Rip", win.steps.text())
         self.assertNotIn("#2e9d42", win.rip_bar.styleSheet())
+
+    def test_studio_window(self):
+        from discrip.gui.newview import RingDisc
+        win = self._open()                                              # studio is the default
+        self.assertTrue(win.studio)
+        self.assertIsInstance(win.disc_spin, RingDisc)
+        self.assertIs(win.rip_btn.parentWidget(), win.watch_btn.parentWidget())   # all in the top bar
+        self.assertIs(win.rip_btn.parentWidget(), win.rip_later_btn.parentWidget())
+        self.assertEqual(win.rip_btn.objectName(), "primary")
+        self.assertEqual(self._tabs(win)[0], "This disc")
+        self.assertIsNot(win.shutdown_box.parentWidget(), win.tabs.widget(0))     # in the right pane
+        self.assertFalse(win.trouble_row.isVisible())                   # Skip/Stop only on a red bar
+        win._disc = {"label": "FIREFLY_D2", "name": "Firefly", "stage": "rip", "identified": True,
+                     "reviewed": True, "jobs": [], "since": "2026-11-27 09:00:00"}
+        win._disc_plans = [_plan("S01E05", "Safe", 44, tid=1), _plan("S01E06", "Our Mrs. Reynolds", 43, tid=2)]
+        win._rip_fraction = 0.5
+        win.rip_thread = SimpleNamespace(is_alive=lambda: False)        # the disc is being ripped
+        self.addCleanup(setattr, win, "rip_thread", None)
+        win._refresh_new([])
+        self.assertEqual(win.disc_name.text(), "Firefly")               # the name beside the disc
+        self.assertAlmostEqual(win.disc_spin.progress, 0.125)           # half of the first rip of two
+        self.assertEqual(win.disc_pct.text(), "12% of the disc done")
+        jobs = [_job("a", "Firefly S01E04 Shindig", "done"), _job("b", "Firefly S01E03 Bushwhacked", "pending")]
+        for j in jobs:
+            j.dst = str(self.dir / "tv" / "Firefly (2002)" / f"{j.label}.mkv")
+            j.finished = "2026-11-27 10:30:00" if j.status == "done" else ""
+        win._refresh_studio(jobs)
+        self.assertIn("Bushwhacked", win.studio_queue.text())
+        self.assertIn("Shindig", win.studio_recent.text())
+        self.assertIn("Firefly S01E03 Bushwhacked.mkv", win.studio_files.text())   # the disc's files
+        self.assertIn("Preset: <b>My Preset</b>", win.studio_preset.text())
+        win._disc = None
+        win._refresh_new([])
+        self.assertIsNone(win.disc_spin.progress)                       # no disc: no ring
+        win.grab()
 
     def test_library_tab(self):
         win = self._open()

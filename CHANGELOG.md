@@ -2,6 +2,22 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.7.0 — 2026-11-29
+
+### New
+- **The Studio window**, now the default: the buttons along the top; drives, encode queue, recent encodes and
+  free library space on the left; the disc in the middle; the files it will make, encode settings, the
+  season's episodes and the Shut down / E-mail me tick boxes on the right.
+- **A progress ring around the spinning disc**, beside the show's name: it fills blue as the disc gets done
+  (ripping a title is the first half, encoding it the second), with a glowing spark at the head of the arc,
+  and turns green when everything is in your library. "35% of the disc done" under it.
+- **File → Settings → About**: version, who made it, links to the project page, new versions and reporting a
+  problem, what DiscRip is built on, where your settings and data are, Open the data folder, Copy version info.
+
+### Changed
+- **Window layout** in Settings: *studio* (default), *new* (the v0.6 window) or *classic*
+  (`[behavior] window`). Skip for now / Stop ripping still only show when the rip bar turns red.
+
 ## v0.6.4 — 2026-11-29
 
 ### New

@@ -225,6 +225,23 @@ poll_interval_seconds = 2
         cfg, _ = load_config(self.cfg.source)
         self.assertEqual(cfg.behavior.poster_size, 240)
 
+    def test_about_tab_and_window_choice(self):
+        from discrip import __version__
+        from discrip.gui.dialogs import SettingsDialog
+        s = SettingsDialog(self.cfg.source)
+        tabs = [s.tabs.tabText(i) for i in range(s.tabs.count())]
+        self.assertEqual(tabs[-1], "About")
+        text = s.about_text.text()
+        self.assertIn(__version__, s.tabs.widget(s.tabs.count() - 1).findChildren(type(s.about_text))[0].text())
+        self.assertIn("github.com/mikk720h/dshbn", text)
+        self.assertIn(str(self.cfg.source), text)                        # where your settings are
+        window = s.fields[("behavior", "window")]
+        self.assertEqual([window.itemText(i) for i in range(window.count())], ["studio", "new", "classic"])
+        self.assertEqual(window.currentText(), "studio")
+        window.setCurrentText("new")
+        s._save()
+        self.assertIn('window = "new"', self.cfg.source.read_text())
+
     def test_track_picker_and_duplicate_settings(self):
         from PySide6.QtWidgets import QDialogButtonBox
         from discrip import tracks
