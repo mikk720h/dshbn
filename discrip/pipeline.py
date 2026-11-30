@@ -79,6 +79,10 @@ class UI:
     def disc_identified(self, name: str, year: int | None, kind: str, note: str = "") -> None:
         """What the disc is ("movie" / "tv"), e.g. to show its title and poster."""
 
+    def disc_details(self, details: dict) -> None:
+        """More about the disc for the window: "format" ("DVD · PAL 576"), "found" (how it was named),
+        "language" (the show's original language)."""
+
 
 NonInteractiveUI = UI
 
@@ -285,6 +289,26 @@ def show_session_for(cfg: Config, sc):
     return None
 
 
+def disc_format(sc) -> str:
+    """'DVD · PAL 576', 'Blu-ray · 1080p': the disc type and the main title's picture."""
+    kind = identify.kind_from_info(sc.info)
+    text = {"dvd": "DVD", "bluray": "Blu-ray"}.get(kind or "", "Disc")
+    if not sc.info.titles:
+        return text
+    main = max(sc.info.titles, key=lambda t: t.duration)
+    video = next((s for s in main.streams if s.type == "video"), None)
+    if video is None:
+        return text
+    height = str(video.attrs.get(19, "")).split("x")[-1].strip()
+    rate = str(video.attrs.get(21, ""))
+    if not height.isdigit():
+        return text
+    if kind == "dvd":
+        tv = "PAL" if rate.startswith("25") else "NTSC" if rate.startswith(("29", "30", "59")) else ""
+        return f"{text} · {tv} {height}".replace("  ", " ")
+    return f"{text} · {height}p"
+
+
 def _ask_other_language(cfg: Config, ui, sc, answered: list | None = None) -> list[str] | None:
     """When you click Rip: a film made in a language you don't keep (Akira: Japanese) asks "Are you
     sure you don't want Japanese too?", with its audio and subtitles ticked. When TMDB can't tell
@@ -437,10 +461,40 @@ def _rip_once(cfg: Config, tools: Toolset, sc, title, raw_dir: Path, extra: list
                              stats=sc.stats, on_eta=getattr(ui, "rip_eta", None))
 
 
+SPACE_MARGIN = 1024 ** 3            # 1 GB kept free beyond the title itself
+
+
+class NoSpaceError(OSError):
+    """Not enough free space for the title about to be ripped (Watch flags the disc and goes on)."""
+
+
+def check_space(raw_dir: Path, title, free=None) -> None:
+    """Before a title rips: is there room for it in the rip folder? Raises NoSpaceError (nothing
+    written) instead of failing halfway. `free`: bytes free (looked up when None)."""
+    import shutil
+    need = int(getattr(title, "size_bytes", 0) or 0)
+    if not need:
+        return                                         # MakeMKV didn't say: nothing to check
+    if free is None:
+        folder = Path(raw_dir)
+        while not folder.exists() and folder.parent != folder:
+            folder = folder.parent                     # the rip folder may not be made yet
+        try:
+            free = shutil.disk_usage(folder).free
+        except OSError:
+            return
+    if free < need + SPACE_MARGIN:
+        gb = 1024 ** 3
+        raise NoSpaceError(f"not enough space to rip title {title.id}: it needs {need / gb:.1f} GB and "
+                           f"{Path(raw_dir).anchor or raw_dir} has {free / gb:.1f} GB free (make room, or pick "
+                           f"another rip folder in Settings)")
+
+
 def _rip_with_retry(cfg: Config, tools: Toolset, sc, title, raw_dir: Path, extra: list[str], ui: UI) -> Path:
     """Rip a title, MakeMKV re-reading a bad spot only a few times ([makemkv] read_retries), so a
     scratch doesn't stall the rip for minutes. When that fails *with read errors*, try once more
     with MakeMKV re-reading every bad spot many more times (slower, but often gets through)."""
+    check_space(raw_dir, title)
     before = sc.stats.get("read_errors", 0)
     files_before = {p.name for p in Path(raw_dir).glob("*.mkv")} if Path(raw_dir).is_dir() else set()
     try:
@@ -717,6 +771,7 @@ def _rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipO
     retry_with = None
     with _rip_slot(queue, cfg), makemkv.language_rule(cfg, tools.makemkvcon) as extra:
         sc = identify.scan(cfg, tools.makemkvcon, source, extra, db_client, on_progress=ui.rip_progress)
+        ui.disc_details({"format": disc_format(sc), "titles": list(sc.info.titles), "langs": cfg.languages})
         if opts.skip_title is not None:
             opts.skip_title.take()                     # a Skip pressed while the disc was scanned: not for a title
             sc.stats["skip"] = opts.skip_title
@@ -870,6 +925,7 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
     n_films = (1 if pick.titles else 0) + len(films)       # a collection of shorts has no main film
     note = f"film 1 of {n_films}" if films else ""
     ui.disc_identified(title_name or display, year, "movie", note)
+    ui.disc_details({"found": "TheDiscDB" if db else "TMDB / IMDb" if year else "the disc's name"})
     preset_file, preset_name = cfg.handbrake.movie_preset(sc.kind)
     ext = handbrake.output_ext_for(cfg.handbrake.output_ext, preset_file, preset_name)
 
@@ -1262,6 +1318,9 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
         elif not _rip_again(ui, sc, had_eps, result):
             return result
 
+    ui.disc_details({"found": "TheDiscDB" if sc.db else "TMDB" if session.tmdb_id else "the disc's name",
+                     "language": tracks.lang_name(session.original_language) if session.original_language else "",
+                     "language_code": session.original_language or ""})
     ui.disc_identified(session.show, session.year, "tv",
                        f"disc {sc.db.disc_index} of {sc.db.disc_count}" if sc.db and sc.db.disc_count else "")
     known = None if again_plans else _known_episode_plans(cfg, sc, parts)
@@ -1292,6 +1351,26 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
                 if count else None
             if split is not None:
                 plans, parts = split
+    if source == "heuristic" and not sc.db and not opts.titles and cfg.thediscdb.enabled:
+        # the disc isn't on TheDiscDB, but the show may be (another region, another box): number the
+        # episodes by their lengths in its episode list
+        try:
+            client = db_client or identify.thediscdb_client(cfg)
+            lengths = client.show_episode_lengths(session.show, session.year)
+        except Exception as exc:  # noqa: BLE001 - optional, never stops a rip
+            log.info("TheDiscDB episode lengths: %s", exc)
+            lengths = {}
+        start = series.first_by_lengths(plans, lengths, session.season) if lengths else None
+        if start is not None:
+            if start != series.first_number(plans, first):
+                log.info("'%s': its episodes are as long as %s S%02dE%02d on, on TheDiscDB (not E%02d): "
+                         "numbered from there", sc.label, session.show, session.season, start,
+                         series.first_number(plans, first))
+            series.renumber(plans, start)
+            first = start
+            for p in plans:
+                if p.include and p.kind == "episode":
+                    p.note = "; ".join(x for x in (p.note, "numbers: episode lengths on TheDiscDB") if x)
     series.fill_titles(session, cfg)                 # IMDb's or TMDB's episode titles
     if cfg.tmdb.api_key:
         if not session.original_language:

@@ -58,6 +58,7 @@ preset_name = "My Preset"
 [thediscdb]
 enabled = false
 [behavior]
+check_playback = false
 eject_when_done = false
 poll_interval_seconds = 2
 """)
@@ -281,6 +282,43 @@ poll_interval_seconds = 2
         self.win.session_label.linkActivated.emit("ask-languages")
         self.assertIsNone(store.active().language_answer)                 # the next disc asks again
         self.assertNotIn("Other languages", self.win.session_label.text())
+
+    def test_notes_are_saved_and_note_the_disc(self):
+        win = self.win
+        win._disc = {"name": "Firefly", "stage": "rip"}
+        win.notes_btn.click()
+        notes = win._notes
+        notes.edit.setPlainText("E04 looks like Shindig")
+        notes.stamp()
+        self.assertRegex(notes.edit.toPlainText(), r"E04 looks like Shindig\n\d{4}-\d\d-\d\d \d\d:\d\d · Firefly: $")
+        notes.close()                                                     # saved on close (and as you type)
+        self.assertIn("· Firefly: ", (self.cfg.state_dir / "notes.txt").read_text(encoding="utf-8"))
+        win.notes_btn.click()
+        self.assertIs(win._notes, notes)                                  # one notepad, brought back
+
+    def test_watch_cut_off_is_offered_again(self):
+        win = self.win
+        win._watch_mark(True)                                             # Watch on ... then a power cut
+        with mock.patch.object(win.watch_btn, "setChecked") as start:
+            win._offer_watch_again(wait=1)
+            box = win._watch_again_box
+            self.assertIn("was watching for discs", box.text())
+            self.assertFalse((self.cfg.state_dir / "watching.json").exists())   # asked once only
+            box.buttons()[0].click()                                      # Carry on watching
+            start.assert_called_with(True)
+        win._offer_watch_again()                                          # no mark: nothing asked
+        self.assertIs(win._watch_again_box, box)
+
+    def test_watch_waiting_for_the_next_disc_is_not_stuck(self):
+        from discrip.gui import mainwindow
+        win = self.win
+        win.rip_thread = SimpleNamespace(is_alive=lambda: False)          # Watch is on, between discs
+        win._rip_moved = (1.0, time.monotonic() - mainwindow.RIP_STUCK_SECONDS - 60)
+        win._disc = {"name": "Firefly", "stage": "encode"}                # the last disc rips no more
+        self.assertNotIn("Ripping looks stuck", win._stuck_why())
+        win._disc["stage"] = "rip"                                        # reading a disc: it counts
+        self.assertIn("Ripping looks stuck", win._stuck_why())
+        win.rip_thread = None
 
     def test_about_window_and_window_choice(self):
         from discrip import __version__

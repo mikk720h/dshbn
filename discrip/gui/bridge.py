@@ -29,6 +29,7 @@ class Bridge(QObject):
     watch_finished = Signal()
     disc_ripped = Signal(object)                      # RipResult (Rip disc and Watch)
     identified = Signal(str, object, str, str)        # name, year, "movie"/"tv", note ("disc 2 of 6")
+    details = Signal(object)                          # {"format", "found", "language"} of the disc
     notify = Signal(str, str)                         # title, text
 
 
@@ -82,6 +83,9 @@ class GuiUI(UI):
 
     def disc_identified(self, name, year, kind, note=""):
         self.bridge.identified.emit(name, year, kind, note)
+
+    def disc_details(self, details):
+        self.bridge.details.emit(dict(details))
 
     def rip_started(self, label, index, total):
         self.bridge.rip_label.emit(f"Ripping {label}" + (f"  ({index}/{total})" if total > 1 else ""))

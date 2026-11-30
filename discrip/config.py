@@ -230,6 +230,7 @@ class BehaviorConfig:
     window: str = "studio"
     poster_size: int = 150               # the new window's posters: width in pixels (80-400; height x1.5)
     keep_awake: bool = True              # the PC doesn't go to sleep while ripping or encoding
+    check_playback: bool = True          # play a moment at the start, middle and end of each encode (VLC)
     check_updates: bool = True           # look for new MakeMKV / HandBrake / MKVToolNix once a week
     # The film's TMDB id in its folder name, so Jellyfin/Plex can't mix it up with a namesake:
     # "jellyfin" -> "Alien (1979) [tmdbid-348]", "plex" -> "Alien (1979) {tmdb-348}", "none"
@@ -550,6 +551,7 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         window=s.choice("window", "studio", WINDOWS),
         poster_size=min(max(s.int("poster_size", 150), POSTER_MIN), POSTER_MAX),
         keep_awake=s.bool("keep_awake", True),
+        check_playback=s.bool("check_playback", True),
         check_updates=s.bool("check_updates", True),
         find_short_films=s.bool("find_short_films", True),
         folder_ids=s.choice("folder_ids", "jellyfin", ("jellyfin", "plex", "none")),

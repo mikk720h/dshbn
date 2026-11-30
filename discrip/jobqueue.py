@@ -294,8 +294,21 @@ def run_job(job: Job, cfg: Config, tools: Toolset, on_progress: EncodeProgressFn
     target = unique_path(dst)
     if target != dst:
         log.warning("%s already exists; writing %s instead", dst.name, target.name)
-    cb = (lambda f, s, eta: on_progress(job, f, s, eta)) if on_progress else None
+    clock = {"at": None, "f": 0.0, "f0": None, "busy": 0.0}
+
+    def cb(f, s, eta):
+        now = time.monotonic()                       # time counted only while the encode moves on: not
+        if clock["f0"] is None:                      # while it is frozen for a rip or paused
+            clock["f0"] = f
+        elif f > clock["f"] and now - clock["at"] < 30:
+            clock["busy"] += now - clock["at"]
+        clock["at"], clock["f"] = now, f
+        if on_progress:
+            on_progress(job, f, s, eta)
     out = handbrake.encode(tools.handbrake, Path(job.preset_file), job.preset_name, src, target, extra, cb)
+    covered = clock["f"] - (clock["f0"] or 0.0)
+    if covered > 0.5 and job.expected_duration and clock["busy"] > 0:
+        record_speed(cfg.state_dir, job.preset_name, clock["busy"] / (covered * job.expected_duration))
 
     # Verify before the raw file may be deleted.
     if out.stat().st_size == 0:
@@ -308,6 +321,15 @@ def run_job(job: Job, cfg: Config, tools: Toolset, on_progress: EncodeProgressFn
         bad = out.with_name(out.stem + ".CHECK-ME" + out.suffix)
         os.replace(out, bad)
         raise
+    if cfg.behavior.check_playback:                    # plays at the start, middle and end?
+        from discrip import playcheck
+        probed = verify.probe(out, tools.mkvmerge, tools.ffprobe)    # the file's own length, not the disc's
+        bad = playcheck.check_plays(out, (probed.duration if probed else None) or job.expected_duration)
+        if bad:
+            broken = out.with_name(out.stem + ".CHECK-ME" + out.suffix)
+            os.replace(out, broken)
+            raise verify.VerifyError(f"{out.name} shows no picture at {', '.join(bad)} (kept as {broken.name}; "
+                                     f"the raw rip is kept: Retry encodes it again)")
     tracknames.name_audio_tracks(tools.mkvmerge, out, job.original_language)   # "English AAC 5.1 (dub)"
     if job.title_tag:
         tracknames.set_file_title(tools.mkvmerge, out, job.title_tag)
@@ -319,6 +341,37 @@ def run_job(job: Job, cfg: Config, tools: Toolset, on_progress: EncodeProgressFn
         else:
             _delete_raw(src)
     return out
+
+
+SPEED_FILE = "encode_speed.json"
+SPEED_KEEP = 8
+
+
+def record_speed(state_dir: Path, preset: str, rate: float) -> None:
+    """Remember how fast an encode with `preset` ran: seconds of encoding per second of video (the last
+    few encodes per preset), so the time left is right before the next encode has even started."""
+    import json
+    path = Path(state_dir) / SPEED_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    data[preset] = (list(data.get(preset) or []) + [round(rate, 4)])[-SPEED_KEEP:]
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    except OSError as exc:
+        log.debug("encode speed not saved: %s", exc)
+
+
+def learned_rate(state_dir: Path, preset: str) -> float | None:
+    """The usual speed of `preset` on this PC (the middle of the last few encodes); None before the first."""
+    import json
+    try:
+        rates = sorted(json.loads((Path(state_dir) / SPEED_FILE).read_text(encoding="utf-8")).get(preset) or [])
+    except (OSError, ValueError, AttributeError):
+        return None
+    return rates[len(rates) // 2] if rates else None
 
 
 _bw_by_disc: dict[str, bool | None] = {}     # one check per disc: every episode of a show looks alike

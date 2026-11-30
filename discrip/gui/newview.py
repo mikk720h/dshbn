@@ -9,6 +9,7 @@ The pure helpers (disc_steps, disc_rows, box_states) take plain data and are tes
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
@@ -108,19 +109,99 @@ def job_status(job, fraction: float | None = None) -> tuple[str, str]:
     return "Ripped · waiting to encode", "todo"
 
 
+def fmt_length(seconds: int) -> str:
+    """43:58, or 1:52:10 for a film."""
+    if not seconds:
+        return ""
+    h, rest = divmod(int(seconds), 3600)
+    return f"{h}:{rest // 60:02d}:{rest % 60:02d}" if h else f"{rest // 60}:{rest % 60:02d}"
+
+
+def fmt_size(n: int) -> str:
+    return f"{n / 1024 ** 3:.2f} GB" if n >= 1024 ** 3 else f"{n / 1024 ** 2:.0f} MB" if n else ""
+
+
+TWO_LETTERS = {"dan": "DA", "eng": "EN", "swe": "SV", "nor": "NO", "ger": "DE", "deu": "DE", "fre": "FR",
+               "fra": "FR", "spa": "ES", "ita": "IT", "jpn": "JA", "fin": "FI", "dut": "NL", "nld": "NL",
+               "por": "PT", "pol": "PL", "rus": "RU", "chi": "ZH", "zho": "ZH", "kor": "KO"}
+CODECS = {"AC3": "Dolby Digital", "E-AC3": "Dolby Digital Plus", "EAC3": "Dolby Digital Plus",
+          "TRUEHD": "Dolby TrueHD", "DTS": "DTS", "DTSHD": "DTS-HD", "DTS-HD": "DTS-HD", "DTS-HDMA": "DTS-HD MA",
+          "LPCM": "PCM", "PCM": "PCM", "AAC": "AAC", "MP2": "MPEG audio", "FLAC": "FLAC", "DD": "Dolby Digital",
+          "DD+": "Dolby Digital Plus", "DDPLUS": "Dolby Digital Plus"}
+
+
+def channels(stream) -> str:
+    """'5.1', '2.0' ... of an audio stream ('' when MakeMKV doesn't say)."""
+    from discrip.robot import AP_AUDIO_CHANNELS, AP_CHANNEL_LAYOUT
+    layout = stream.attrs.get(AP_CHANNEL_LAYOUT, "").strip().lower()
+    m = re.match(r"(\d+\.\d+)", layout)
+    if m:
+        return m.group(1)
+    n = stream.attrs.get(AP_AUDIO_CHANNELS, "")
+    n = int(n) if str(n).isdigit() else {"mono": 1, "stereo": 2}.get(layout, 0)
+    return {1: "1.0", 2: "2.0", 3: "2.1", 6: "5.1", 7: "6.1", 8: "7.1"}.get(n, "")
+
+
+def lang2(code: str) -> str:
+    return TWO_LETTERS.get(code, (code or "??")[:2].upper())
+
+
+def audio_short(streams) -> str:
+    """'EN 5.1 · DA 2.0': a title's audio tracks in a few letters."""
+    return " · ".join(" ".join(x for x in (lang2(s.lang), channels(s)) if x) for s in streams)
+
+
+def track_text(stream) -> str:
+    """'English · Dolby Digital 5.1', 'English · Commentary 2.0', 'English · forced only'."""
+    from discrip.tracks import lang_name
+    name = lang_name(stream.lang) if stream.lang else "Untagged"
+    if stream.type == "subtitle":
+        return f"{name} · forced only" if stream.forced else name
+    if stream.commentary:
+        return " ".join(x for x in (f"{name} · Commentary", channels(stream)) if x)
+    raw = (stream.codec or "").upper().replace(" ", "").removeprefix("A_")
+    codec = CODECS.get(raw, stream.codec or "")
+    return " · ".join(x for x in (name, " ".join(x for x in (codec, channels(stream)) if x)) if x)
+
+
+def _left_out(note: str) -> str:
+    """Why a title is left out, for the Becomes column: 'Same as t03', 'Play all (every episode in one)'."""
+    note = (note or "").removeprefix("skipped:").strip()
+    m = re.match(r"duplicate of (\d+)", note)
+    if m:
+        return f"Same as t{int(m.group(1)):02d}"
+    nice = {"play all": "Play all (every episode in one)", "extra (short)": "Short extra"}
+    return nice.get(note, note[:1].upper() + note[1:])
+
+
+def _title_cells(t) -> dict:
+    return {"tid": f"t{t.id:02d}", "length": fmt_length(t.duration), "size": fmt_size(t.size_bytes),
+            "chapters": str(t.chapters or ""), "audio_streams": [s for s in t.streams if s.type == "audio"]}
+
+
+_NO_TITLE = {"tid": "", "length": "", "size": "", "chapters": "", "audio_streams": []}
+
+
 def disc_rows(plans, jobs, ripping: bool, rip_fraction: float = 0.0, enc_job_id: str = "",
-              enc_fraction: float | None = None, key=None) -> list[dict]:
-    """One row per title of the current disc: {"ep", "title", "minutes", "status", "state", "note"}.
+              enc_fraction: float | None = None, key=None, show_all: bool = False, titles=()) -> list[dict]:
+    """One row per title of the current disc: {"ep", "title", "minutes", "status", "state", "note",
+    "pick", "becomes", "tid", "length", "size", "chapters", "audio_streams"}.
     plans: the episode review's plans (empty for a film disc: then the disc's encode jobs are the
-    rows); jobs: the encode jobs of this disc; key(title) -> the job's title_key."""
+    rows); jobs: the encode jobs of this disc; key(title) -> the job's title_key. show_all: every
+    title left out too (and, from `titles`, the clips too short to be in the plans)."""
     rows = []
     by_key = {j.title_key: j for j in jobs if j.title_key}
     first_waiting, said_next = True, False
     for p in plans:
         if not p.include:
-            if p.note.startswith("skipped") or p.kind == "extra":
-                rows.append({"ep": "—" if p.kind != "extra" else "extra", "title": p.episode_title or p.note.split(":")[0],
-                             "minutes": p.title.duration // 60, "status": p.note, "state": "skip", "note": ""})
+            if show_all or p.note.startswith("skipped") or p.kind == "extra":
+                skipped = p.note.startswith("skipped") or not p.episode_title
+                rows.append({"ep": "—" if p.kind != "extra" else "extra",
+                             "title": p.episode_title or p.note.split(":")[0],
+                             "minutes": p.title.duration // 60, "status": "left out", "state": "skip", "note": "",
+                             "pick": False, "why": p.note,
+                             "becomes": _left_out(p.note) if skipped else f"Extra · {p.episode_title}",
+                             **_title_cells(p.title)})
             continue
         job = by_key.get(key(p.title)) if key else None
         ep = p.code.split("E", 1)[1] if p.kind == "episode" and "E" in p.code else p.kind
@@ -136,17 +217,128 @@ def disc_rows(plans, jobs, ripping: bool, rip_fraction: float = 0.0, enc_job_id:
             said_next = True
         else:
             text, state = "Waiting", "todo"
+        if p.kind == "extra":
+            becomes = f"Extra · {p.episode_title or 'extra'}"
+        elif p.kind == "film":
+            becomes = p.episode_title or p.suggested or "Film"
+        else:
+            becomes = " ".join(x for x in (p.code, p.episode_title) if x)
         rows.append({"ep": ep, "title": p.episode_title, "minutes": p.title.duration // 60, "status": text,
-                     "state": state, "note": note})
+                     "state": state, "note": note, "pick": True, "becomes": becomes, **_title_cells(p.title)})
+    if plans and show_all:
+        planned = {p.title.id for p in plans}
+        for t in sorted(titles, key=lambda t: t.id):
+            if t.id not in planned:
+                rows.append({"ep": "—", "title": "", "minutes": t.duration // 60, "status": "left out",
+                             "state": "skip", "note": "", "pick": False, "becomes": "Short clip",
+                             **_title_cells(t)})
     if not plans:
         for j in jobs:
             text, state = job_status(j, enc_fraction if j.id == enc_job_id else None)
             rows.append({"ep": "", "title": j.label, "minutes": (j.expected_duration or 0) // 60, "status": text,
-                         "state": state, "note": j.flag and "check"})
+                         "state": state, "note": j.flag and "check", "pick": True, "becomes": j.label,
+                         **_NO_TITLE, "length": fmt_length(j.expected_duration or 0)})
         if ripping:
-            rows.append({"ep": "", "title": "next title", "minutes": 0,
-                         "status": f"Ripping {rip_fraction * 100:.0f}%", "state": "now", "note": ""})
+            rows.append({"ep": "", "title": "next title", "minutes": 0, "pick": True, "becomes": "next title",
+                         "status": f"Ripping {rip_fraction * 100:.0f}%", "state": "now", "note": "", **_NO_TITLE})
     return rows
+
+
+def make_pill_delegate(parent=None):
+    """A table delegate that paints a cell's text as a rounded pill: green done, blue working, red
+    trouble, grey waiting; 'left out' as plain grey text. The row's state is in Qt.UserRole."""
+    from PySide6.QtCore import QRectF
+    from PySide6.QtWidgets import QStyledItemDelegate
+
+    class _Pill(QStyledItemDelegate):
+        def paint(self, p, option, index):
+            text = index.data() or ""
+            state = index.data(Qt.UserRole) or ""
+            if not text:
+                return super().paint(p, option, index)
+            colour = QColor({"done": DONE_C, "now": WORK_C, "failed": BAD_C}.get(state, WAIT_C))
+            p.save()
+            p.setRenderHint(QPainter.Antialiasing)
+            fm = option.fontMetrics
+            w = fm.horizontalAdvance(text) + 18
+            h = fm.height() + 6
+            r = option.rect
+            box = QRectF(r.left() + 4, r.center().y() - h / 2, w, h)
+            if state == "skip":
+                p.setPen(colour)
+                p.drawText(box, Qt.AlignCenter, text)
+            else:
+                fill = QColor(colour)
+                fill.setAlpha(50)
+                p.setPen(Qt.NoPen)
+                p.setBrush(fill)
+                p.drawRoundedRect(box, h / 2, h / 2)
+                dark = option.palette.base().color().lightness() < 128
+                p.setPen(colour.lighter(135) if dark else colour.darker(125))
+                p.drawText(box, Qt.AlignCenter, text)
+            p.restore()
+
+        def sizeHint(self, option, index):
+            s = super().sizeHint(option, index)
+            s.setWidth(s.width() + 26)
+            s.setHeight(max(s.height(), option.fontMetrics.height() + 14))
+            return s
+
+    return _Pill(parent)
+
+
+class TrackCard(QWidget):
+    """'Audio kept' / 'Subtitles kept': every track of the disc's main title, ticked when it's kept."""
+
+    def __init__(self, title: str, parent=None):
+        from PySide6.QtWidgets import QFrame, QVBoxLayout
+        super().__init__(parent)
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        frame = QFrame()
+        frame.setObjectName("card")
+        outer.addWidget(frame)
+        self._lay = QVBoxLayout(frame)
+        self._lay.setContentsMargins(12, 10, 12, 10)
+        self._lay.setSpacing(6)
+        head = QLabel(title)
+        f = head.font()
+        f.setBold(True)
+        head.setFont(f)
+        self._lay.addWidget(head)
+        self._rows: list[QWidget] = []
+        self._key = object()
+        self.texts: list[str] = []
+
+    def show_tracks(self, tracks: list[tuple[str, bool, str]], key=None):
+        """tracks: (text, kept, tag): tag = 'original', 'forced' ... or ''."""
+        from PySide6.QtWidgets import QCheckBox
+        if key is not None and key == self._key:
+            return
+        self._key = key
+        for w in self._rows:
+            w.setParent(None)
+            w.deleteLater()
+        self._rows = []
+        self.texts = [t for t, _, _ in tracks]
+        for text, kept, tag in tracks or [("No tracks", False, "")]:
+            row = QWidget()
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(0, 0, 0, 0)
+            box = QCheckBox(text)
+            box.setChecked(kept)
+            box.setAttribute(Qt.WA_TransparentForMouseEvents)      # shows what is kept (Settings > Languages)
+            box.setFocusPolicy(Qt.NoFocus)
+            if not kept:
+                box.setStyleSheet(f"color: {WAIT_C};")
+            rl.addWidget(box, 1)
+            if tag:
+                t = QLabel(tag)
+                t.setStyleSheet("background-color: palette(alternate-base); border-radius: 6px; padding: 1px 7px;"
+                                f" color: {WAIT_C};")
+                rl.addWidget(t)
+            self._lay.addWidget(row)
+            self._rows.append(row)
 
 
 # --------------------------------------------------------------------------- box set
@@ -180,6 +372,152 @@ def box_states(session, jobs, library=None) -> tuple[list[tuple[int, str]], str]
         left = [n for n in range(1, session.box_discs + 1) if n not in have]
         nxt = f"next: disc {left[0]} of {session.box_discs}" if left else "box set ripped"
     return squares, nxt
+
+
+class RipSpeed:
+    """How fast the drive is reading: the growth of the file MakeMKV is writing in the rip folder,
+    over the last 10 seconds. `sample()` -> bytes per second, or None (nothing being written)."""
+
+    WINDOW = 10.0
+
+    def __init__(self, folder, clock=None):
+        import time
+        self.folder = Path(folder)
+        self.clock = clock or time.monotonic
+        self.points: list[tuple[float, int]] = []
+        self.file = None
+
+    def _newest(self):
+        try:
+            files = [f for f in self.folder.rglob("*.mkv") if f.is_file()]
+            return max(files, key=lambda f: f.stat().st_mtime) if files else None
+        except OSError:
+            return None
+
+    def reset(self):
+        self.points, self.file = [], None
+
+    def sample(self) -> float | None:
+        now = self.clock()
+        f = self._newest()
+        if f is None:
+            self.reset()
+            return None
+        if f != self.file:                      # a new title started: start counting again
+            self.file, self.points = f, []
+        try:
+            size = f.stat().st_size
+        except OSError:
+            return None
+        self.points = [(t, b) for t, b in self.points if now - t <= self.WINDOW] + [(now, size)]
+        (t0, b0), (t1, b1) = self.points[0], self.points[-1]
+        if t1 - t0 < 2 or b1 < b0:
+            return None
+        return (b1 - b0) / (t1 - t0)
+
+
+ONE_X = {"dvd": 1_385_000, "bluray": 4_500_000}    # bytes a second at the disc's 1x speed
+
+
+def times_speed(bps: float | None, disc_format: str) -> str:
+    """'6.1×': the drive's speed as a multiple of the disc's 1x ('' when either is unknown)."""
+    one = ONE_X["dvd"] if disc_format.startswith("DVD") else ONE_X["bluray"] if disc_format.startswith("Blu") else 0
+    return f"{bps / one:.1f}×" if bps and one and bps >= 50_000 else ""
+
+
+def drive_kind(drive_name: str) -> str:
+    """'BD-RE drive', 'DVD-RW drive' ... from MakeMKV's long drive name ('BD-RE HL-DT-ST BD-RE WH16NS60')."""
+    up = (drive_name or "").upper()
+    for kind in ("BD-RE", "BD-R", "BD-ROM", "DVD-RW", "DVD+RW", "DVD-RAM", "DVD-ROM", "DVD-R", "DVD+R", "CD-RW",
+                 "CD-ROM"):
+        if kind in up:
+            return f"{kind} drive"
+    return "Drive"
+
+
+class DriveCard(QWidget):
+    """A drive in the studio's Drives list: the disc in it (turning while it is read, a dashed circle
+    when the drive is empty), the drive's name, the disc's name and what's happening."""
+
+    def __init__(self, parent=None):
+        from PySide6.QtWidgets import QFrame, QVBoxLayout
+        super().__init__(parent)
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.frame = QFrame()
+        self.frame.setObjectName("card")
+        outer.addWidget(self.frame)
+        row = QHBoxLayout(self.frame)
+        row.setContentsMargins(10, 8, 10, 8)
+        row.setSpacing(10)
+        self.disc = SpinningDisc(40)
+        row.addWidget(self.disc, 0, Qt.AlignTop)
+        col = QVBoxLayout()
+        col.setSpacing(1)
+        self.name = QLabel("")
+        f = self.name.font()
+        f.setBold(True)
+        self.name.setFont(f)
+        self.sub = QLabel("")
+        self.sub.setWordWrap(True)
+        self.sub.setStyleSheet("color: palette(placeholder-text);")
+        self.state = QLabel("")
+        self.state.setWordWrap(True)
+        for w in (self.name, self.sub, self.state):
+            col.addWidget(w)
+        row.addLayout(col, 1)
+
+    def show_drive(self, title: str, sub: str, state: str, disc: str, colour: str = ""):
+        """disc: 'spinning' | 'still' | 'empty'."""
+        self.name.setText(title)
+        self.sub.setText(sub)
+        self.sub.setVisible(bool(sub))
+        self.state.setText(state)
+        self.state.setStyleSheet(f"color: {colour};" if colour else "color: palette(placeholder-text);")
+        self.disc.set_state(disc)
+
+
+class StatRow(QWidget):
+    """Small labelled numbers under a progress bar: Speed · Time left · Re-reads · Started."""
+
+    def __init__(self, names, parent=None):
+        from PySide6.QtWidgets import QGridLayout
+        super().__init__(parent)
+        g = QGridLayout(self)
+        g.setContentsMargins(0, 4, 0, 0)
+        g.setHorizontalSpacing(18)
+        g.setVerticalSpacing(0)
+        self.values = {}
+        for i, name in enumerate(names):
+            t = QLabel(name)
+            t.setStyleSheet("color: palette(placeholder-text);")
+            v = QLabel("–")
+            f = v.font()
+            f.setFamily("Consolas")
+            f.setStyleHint(f.StyleHint.Monospace)
+            v.setFont(f)
+            g.addWidget(t, 0, i)
+            g.addWidget(v, 1, i)
+            g.setColumnStretch(i, 1)
+            self.values[name] = v
+
+    def show_values(self, values: dict):
+        for name, v in self.values.items():
+            if name in values:
+                v.setText(values[name] or "–")
+
+    def clear(self):
+        for v in self.values.values():
+            v.setText("–")
+
+
+def fmt_speed(bps: float | None) -> str:
+    """'12 MB/s' ('' when unknown); 'stalled' when nothing came in."""
+    if bps is None:
+        return ""
+    if bps < 50_000:
+        return "stalled"
+    return f"{bps / 1e6:.0f} MB/s" if bps >= 10e6 else f"{bps / 1e6:.1f} MB/s"
 
 
 # --------------------------------------------------------------------------- widgets

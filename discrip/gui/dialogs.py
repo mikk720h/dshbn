@@ -750,6 +750,73 @@ def _browse(edit: QLineEdit, parent, folder: bool, caption: str, filt: str = "")
     return run
 
 
+class NotesDialog(QDialog):
+    """A little notepad for mistakes you spot while DiscRip works ("E04 is really Shindig"), to fix
+    later. Saved by itself to notes.txt in DiscRip's data folder as you type; stays open beside the
+    window. **Note the disc** puts the time and the disc that's in on a new line."""
+
+    def __init__(self, path: Path, disc_text=None, parent=None):
+        from PySide6.QtWidgets import QPlainTextEdit
+        super().__init__(parent)
+        self.setWindowTitle("Notes")
+        self.setModal(False)
+        self.resize(460, 360)
+        self.path = Path(path)
+        self._disc_text = disc_text or (lambda: "")
+        lay = QVBoxLayout(self)
+        hint = QLabel("Write down anything that looks wrong, so you can fix it later. It is saved as you type.")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: palette(placeholder-text);")
+        lay.addWidget(hint)
+        self.edit = QPlainTextEdit()
+        try:
+            self.edit.setPlainText(self.path.read_text(encoding="utf-8"))
+        except OSError:
+            pass
+        self.edit.moveCursor(self.edit.textCursor().MoveOperation.End)
+        lay.addWidget(self.edit, 1)
+        row = QHBoxLayout()
+        stamp = QPushButton("Note the disc")
+        stamp.setToolTip("A new line with the time and the disc that's in the drive")
+        stamp.clicked.connect(self.stamp)
+        row.addWidget(stamp)
+        self.saved = QLabel("")
+        self.saved.setStyleSheet("color: palette(placeholder-text);")
+        row.addWidget(self.saved, 1)
+        close = QPushButton("Close")
+        close.clicked.connect(self.close)
+        row.addWidget(close)
+        lay.addLayout(row)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(800)                      # saved a moment after you stop typing
+        self._timer.timeout.connect(self.save)
+        self.edit.textChanged.connect(self._timer.start)
+
+    def stamp(self):
+        """A new line: '2026-11-30 21:40 · Firefly, FIREFLYUS_D1: ' and the cursor after it."""
+        import time
+        disc = self._disc_text()
+        text = self.edit.toPlainText()
+        line = time.strftime("%Y-%m-%d %H:%M") + (f" · {disc}" if disc else "") + ": "
+        self.edit.moveCursor(self.edit.textCursor().MoveOperation.End)
+        self.edit.insertPlainText(("\n" if text and not text.endswith("\n") else "") + line)
+        self.edit.setFocus()
+
+    def save(self):
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(self.edit.toPlainText(), encoding="utf-8")
+            self.saved.setText(f"Saved in {self.path}")
+        except OSError as exc:
+            self.saved.setText(f"Not saved: {exc}")
+
+    def closeEvent(self, event):
+        self._timer.stop()
+        self.save()
+        super().closeEvent(event)
+
+
 class AboutDialog(QDialog):
     """File → About DiscRip: what DiscRip is, its version, who made it, where its files are, what it
     is built on."""
@@ -982,6 +1049,7 @@ class SettingsDialog(QDialog):
             ("Encode while still ripping", check("behavior", "encode_while_ripping", False)),
             ("Check drive every (s)", spin("behavior", "poll_interval_seconds", 5, 1, 600)),
             ("Keep the PC awake while ripping/encoding", check("behavior", "keep_awake", True)),
+            ("Check each encode plays (start, middle, end; needs VLC)", check("behavior", "check_playback", True)),
             ("Look for tool updates once a week", check("behavior", "check_updates", True)),
             ("Rip bonus short films as films of their own (e.g. Paperman on Wreck-It Ralph; needs TMDB)",
              check("behavior", "find_short_films", True)),

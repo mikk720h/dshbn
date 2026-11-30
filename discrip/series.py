@@ -471,6 +471,34 @@ RUNTIME_MATCH = 4 * 60      # a title within 4 minutes of a real episode's lengt
 PAIR_MATCH = 5 * 60         # ...or within 5 minutes of two episodes in a row together
 
 
+LENGTH_MATCH = 10           # seconds: the same episode on two releases is this close (or PAL-fast)
+PAL_SPEEDUP = 25 / 23.976   # a PAL disc plays film 4% fast: a 44:00 episode is 42:12 there
+
+
+def same_episode_length(a: int, b: int) -> bool:
+    """`a` (this disc) is the length of `b` (another release): the same, or PAL-fast either way."""
+    return any(abs(a - x) <= LENGTH_MATCH for x in (b, b / PAL_SPEEDUP, b * PAL_SPEEDUP))
+
+
+def first_by_lengths(plans: list[EpisodePlan], lengths: dict, season: int) -> int | None:
+    """The episode this disc starts at, found by its titles' lengths in another release's episode
+    list (TheDiscDB: {(season, episode): [seconds]}): the one place in the season where the disc's
+    episodes, in order, are each as long as the episodes there. None when no place fits, or more
+    than one does (two episodes alike), or the disc has fewer than two episodes to go by."""
+    eps = [p for p in plans if p.include and p.kind == "episode" and not p.episode_last]
+    if len(eps) < 2 or len(eps) != len([p for p in plans if p.include and p.kind == "episode"]):
+        return None
+    numbers = sorted(e for s, e in lengths if s == season)
+    if not numbers:
+        return None
+    fits = []
+    for start in range(1, max(numbers) + 2 - len(eps)):
+        if all(any(same_episode_length(p.title.duration, x) for x in lengths.get((season, start + i), []))
+               for i, p in enumerate(eps)):
+            fits.append(start)
+    return fits[0] if len(fits) == 1 else None
+
+
 def left_out_episodes(plans: list[EpisodePlan], runtimes: list[int]) -> list[EpisodePlan]:
     """The safety check against the show's real episode lengths (TMDB, `runtimes` in minutes): titles
     left out as a duplicate or an extra that are as long as one of the season's episodes (within 4

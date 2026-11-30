@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
 from pathlib import Path
 
 from PySide6.QtCore import QTimer, Qt, Signal
-from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPalette, QPixmap, QRadialGradient
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPalette, QPixmap, QRadialGradient
 from PySide6.QtWidgets import (QSizePolicy, QFileDialog, QSpinBox, QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QGridLayout, QGroupBox,
                                QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMainWindow, QMenu, QMessageBox,
                                QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QSystemTrayIcon,
@@ -39,11 +40,13 @@ SUSPECT_BAR_STYLE = ("QProgressBar { border: 1px solid #888; border-radius: 3px;
 STUDIO_STYLE = """
 QFrame#card { border: 1px solid palette(mid); border-radius: 10px; }
 QFrame#studioHeader { border-bottom: 1px solid palette(mid); }
+QLabel#logTail { border-top: 1px solid palette(mid); font-family: Consolas, monospace; font-size: 9pt; }
 QLabel[role="head"] { color: palette(placeholder-text); font-weight: bold; letter-spacing: 1px; }
 QPushButton#primary { background-color: #3b82f6; color: white; border: none; border-radius: 6px;
                       padding: 6px 18px; font-weight: bold; }
 QPushButton#primary:hover { background-color: #2f6fe0; }
 QPushButton#primary:disabled { background-color: #9bb8ea; }
+QFrame#tile, QLabel#tile { background-color: palette(alternate-base); border-radius: 8px; }
 QLabel#chip { border: 1px solid palette(mid); border-radius: 6px; padding: 3px 10px;
               color: palette(placeholder-text); }
 QToolButton#menu { padding: 4px 10px; }
@@ -173,6 +176,7 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, self.poll_drives)
         QTimer.singleShot(8000, self.check_updates)             # at most once a week, quietly
         QTimer.singleShot(3000, self._prune_posters)            # posters older than a day go
+        QTimer.singleShot(1500, self._offer_watch_again)        # Watch was cut off (a crash, a power cut)
         if cfg.imdb.enabled:                                    # IMDb data files, in the background
             QTimer.singleShot(20000, lambda: __import__("discrip.imdb").imdb.ensure_index(self.cfg.cache_dir))
         self.refresh_queue()
@@ -403,7 +407,12 @@ class MainWindow(QMainWindow):
                                      "60-second warning (you can cancel it). In Watch mode, press Last disc: Watch "
                                      "then ends after that disc.")
         self._work_seen = False
+        self.notes_btn = QPushButton("Notes…")
+        self.notes_btn.setToolTip("A little notepad for mistakes you spot, to fix later (saved as you type)")
+        self.notes_btn.clicked.connect(self.show_notes)
+        self._notes = None
         if self.classic:                    # the new window has them on the This disc tab
+            qb.addWidget(self.notes_btn)
             qb.addWidget(self.shutdown_box)
         self.mail_box = QCheckBox("E-mail me when the encodes are done")
         self.mail_box.setToolTip("One e-mail when every encode in the queue has finished (address and app "
@@ -476,6 +485,9 @@ class MainWindow(QMainWindow):
         act.triggered.connect(self.continue_show)
         menu.addAction(act)
         self.continue_act = act
+        act = QAction("&Notes…", self)
+        act.triggered.connect(self.show_notes)
+        menu.addAction(act)
         menu.addSeparator()
         act = QAction("A&bout DiscRip…", self)
         act.triggered.connect(self.show_about)
@@ -535,6 +547,18 @@ class MainWindow(QMainWindow):
         self._studio_header.insertSpacing(at, 12)
         bar.hide()                                       # the menus are in the top bar now
 
+    def show_notes(self):
+        """The notepad for mistakes to fix later; one window, brought to the front when open already."""
+        from discrip.gui.dialogs import NotesDialog
+        if self._notes is None:
+            def disc():
+                d = getattr(self, "_disc", None) or {}
+                return d.get("name") or d.get("label") or ""
+            self._notes = NotesDialog(self.cfg.state_dir / "notes.txt", disc, self)
+        self._notes.show()
+        self._notes.raise_()
+        self._notes.activateWindow()
+
     def show_about(self):
         from discrip.gui.dialogs import AboutDialog
         AboutDialog(self.cfg.source, self).exec()
@@ -591,6 +615,13 @@ class MainWindow(QMainWindow):
             texts.addWidget(label)
             texts.addStretch()
             texts.addWidget(bar)                        # the bar beside the poster, not across it
+            from discrip.gui.newview import StatRow
+            if head == "Ripping":                       # Speed · Time left · Re-reads · Started
+                self.rip_stats = StatRow(["Speed", "Time left", "Re-reads", "Started"])
+                texts.addWidget(self.rip_stats)
+            else:                                       # Speed · Time left · Size
+                self.enc_stats = StatRow(["Speed", "Time left", "Size"])
+                texts.addWidget(self.enc_stats)
             if head == "Ripping":                       # shown while the rip bar is red (a bad disc)
                 self.trouble_row = QWidget()
                 tr = QHBoxLayout(self.trouble_row)
@@ -654,6 +685,14 @@ class MainWindow(QMainWindow):
             panes.append(lay)
         self._studio_left, root, self._studio_right = panes
         outer.addLayout(body, 1)
+        self.log_tail = QLabel("")                  # the log's last three lines; click: the Log tab
+        self.log_tail.setObjectName("logTail")
+        self.log_tail.setTextFormat(Qt.RichText)
+        self.log_tail.setContentsMargins(14, 4, 14, 6)
+        self.log_tail.setCursor(Qt.PointingHandCursor)
+        self.log_tail.setToolTip("The log's last lines: click to see all of it")
+        self.log_tail.mousePressEvent = lambda e: self.tabs.setCurrentWidget(self.log_view)
+        outer.addWidget(self.log_tail)
         central.setStyleSheet(STUDIO_STYLE)
         return root
 
@@ -688,12 +727,50 @@ class MainWindow(QMainWindow):
         self.disc_note = QLabel("")
         self.disc_note.setStyleSheet("color: palette(placeholder-text);")
         self.disc_note.setWordWrap(True)
-        right.addWidget(self.disc_name)
+        head = QHBoxLayout()
+        head.addWidget(self.disc_name, 1)
+        self.studio_wrong_btn = QPushButton("Wrong show?")
+        self.studio_wrong_btn.setToolTip("Not this disc's show? Pick the right one from a list of five")
+        self.studio_wrong_btn.clicked.connect(self.wrong_show)
+        self.studio_wrong_btn.setVisible(False)
+        head.addWidget(self.studio_wrong_btn, 0, Qt.AlignTop)
+        right.addLayout(head)
         right.addWidget(self.disc_note)
+        boxes = QHBoxLayout()                    # Found by · Episodes on disc · Original language · Format
+        boxes.setSpacing(8)
+        self.disc_boxes = {}
+        for key, title in (("found", "Found by"), ("episodes", "On the disc"), ("language", "Original language"),
+                           ("format", "Format")):
+            box = QFrame()
+            box.setObjectName("tile")
+            bl = QVBoxLayout(box)
+            bl.setContentsMargins(10, 6, 10, 6)
+            bl.setSpacing(2)
+            t = QLabel(title)
+            t.setStyleSheet("color: palette(placeholder-text);")
+            v = QLabel("")
+            v.setWordWrap(True)
+            f = v.font()
+            f.setBold(True)
+            v.setFont(f)
+            bl.addWidget(t)
+            bl.addWidget(v)
+            box.setVisible(False)
+            boxes.addWidget(box, 1)
+            self.disc_boxes[key] = (box, v)
+        right.addLayout(boxes)
         g = QGridLayout()
         right.addLayout(g)
+        self.disc_becomes = QLabel("")
+        self.disc_becomes.setObjectName("tile")
+        self.disc_becomes.setTextFormat(Qt.RichText)
+        self.disc_becomes.setWordWrap(True)
+        self.disc_becomes.setContentsMargins(10, 6, 10, 6)
+        self.disc_becomes.setVisible(False)
+        right.addWidget(self.disc_becomes)
         right.addStretch()
         outer.addLayout(right, 1)
+        self._disc_details = {}
         return g
 
     def _fill_studio_panes(self):
@@ -750,6 +827,11 @@ class MainWindow(QMainWindow):
                            ("Recent", self.studio_recent)):
             left.addWidget(head(title))
             left.addWidget(lab)
+            if lab is self.studio_drives:              # a card per drive, like the design
+                self._drive_cards_layout = QVBoxLayout()
+                self._drive_cards_layout.setSpacing(6)
+                left.addLayout(self._drive_cards_layout)
+                self._drive_cards: list = []
             left.addSpacing(10)
         left.addStretch()
         space, sl, _ = self._studio_card("Storage")   # like Explorer: icon, name, bar, free
@@ -822,6 +904,7 @@ class MainWindow(QMainWindow):
         self.season_card = card
         right.addWidget(card)
         right.addSpacing(6)
+        right.addWidget(self.notes_btn, 0, Qt.AlignLeft)
         self.shutdown_box.setText("Shut down the PC when done")
         self.mail_box.setText("E-mail me when encodes finish")
         right.addWidget(self.shutdown_box)
@@ -834,20 +917,38 @@ class MainWindow(QMainWindow):
         self._refresh_studio()
 
     def _show_studio_drives(self):
-        from html import escape
-        from discrip.gui.newview import WAIT_C, WORK_C
-        lines = []
+        """A card per drive: the disc in it, 'E: BD-RE drive', 'FIREFLYUS_D2 · DVD' and 'Reading at 6.1×'."""
+        from discrip.gui.newview import WAIT_C, WORK_C, DriveCard, drive_kind, fmt_speed, times_speed
         reading = getattr(self.disc_spin, "state", "") == "spinning"
-        for d in self.drives:
-            name = escape(f"{d.drive_name or 'Drive'} ({d.device or d.source})")
-            if d.has_disc:
-                here = reading and d.source == self.source
-                dot = f"<span style='color:{WORK_C if here else WAIT_C}'>●</span>"
-                state = f"{dot} {escape(d.disc_name or '(no label)')}" + (" · reading" if here else "")
+        drives = list(self.drives)
+        self.studio_drives.setText("" if drives else f"<span style='color:{WAIT_C}'>Looking for drives…</span>")
+        self.studio_drives.setVisible(not drives)
+        while len(self._drive_cards) < len(drives):
+            card = DriveCard()
+            self._drive_cards_layout.addWidget(card)
+            self._drive_cards.append(card)
+        fmt = getattr(self, "_disc_details", {}).get("format", "")
+        for card, d in zip(self._drive_cards, drives):
+            title = f"{d.device.rstrip(chr(92)) + ' ' if d.device else ''}{drive_kind(d.drive_name)}"
+            here = d.source == self.source and (self.rip_thread is not None or self.watching)
+            if not d.has_disc:
+                card.show_drive(title, "", "No disc", "empty")
+                card.setToolTip(d.drive_name)
+                continue
+            sub = " · ".join(x for x in (d.disc_name or "(no label)", fmt.split(" · ")[0] if here and fmt else "") if x)
+            if here and reading:
+                speed = getattr(self, "_rip_speed", None)
+                bps = speed.points and speed.sample() if speed is not None else None
+                times = times_speed(bps, fmt)
+                state = f"Reading at {times}" if times else ("Reading" + (f", {fmt_speed(bps)}" if bps else ""))
+                card.show_drive(title, sub, state, "spinning", WORK_C)
             else:
-                state = f"<span style='color:{WAIT_C}'>no disc</span>"
-            lines.append(f"<b>{name}</b><br>{state}")
-        self.studio_drives.setText("<br><br>".join(lines) or f"<span style='color:{WAIT_C}'>Looking for drives…</span>")
+                card.show_drive(title, sub, "Disc in" if not here else "Waiting", "still")
+            card.setToolTip(d.drive_name)
+        for card in self._drive_cards[len(drives):]:
+            card.hide()
+        for card in self._drive_cards[:len(drives)]:
+            card.show()
 
     def _show_studio_status(self, jobs):
         """The chips in the top bar: what DiscRip is doing, and how busy the processor is."""
@@ -855,6 +956,7 @@ class MainWindow(QMainWindow):
         here = next((d for d in self.drives if d.source == self.source), None)
         drive = (here.device or here.drive_name) if here is not None else ""
         drive = drive or self.source
+        reading = (getattr(self, "_disc", None) or {}).get("stage") == "rip" and not proc.user_paused()
         if proc.user_paused():
             text, colour = "Paused", WAIT_C
         elif self.watching:
@@ -865,6 +967,15 @@ class MainWindow(QMainWindow):
             text, colour = "Encoding", WORK_C
         else:
             text, colour = "Idle", WAIT_C
+        if reading and (self.watching or self.rip_thread is not None):   # how fast the drive reads
+            from discrip.gui.newview import RipSpeed, fmt_speed
+            if getattr(self, "_rip_speed", None) is None:
+                self._rip_speed = RipSpeed(self.cfg.paths.rip_dir)
+            speed = fmt_speed(self._rip_speed.sample())
+            if speed:
+                text += f" · {speed}"
+        elif getattr(self, "_rip_speed", None) is not None:
+            self._rip_speed.reset()
         self.studio_status.setText(f"<span style='color:{colour}'>●</span> {text}")
         cpu = self._cpu.sample()
         self.studio_cpu.setText(f"CPU {cpu:.0f}%" if cpu is not None else "")
@@ -922,6 +1033,7 @@ class MainWindow(QMainWindow):
         bar = self.studio_files_scroll.horizontalScrollBar().sizeHint().height()
         self.studio_files_scroll.setFixedHeight(min(150, self.studio_files.sizeHint().height() + bar + 2))
         self._show_preset()
+        self._show_disc_boxes()
         self._show_tonight(jobs)
         self._show_season(jobs)
         self._show_space()
@@ -1194,19 +1306,46 @@ class MainWindow(QMainWindow):
             self.refresh_queue()
         QTimer.singleShot(200, poll)
 
+    DISC_COLUMNS = ["Rip", "Title", "Becomes", "Length", "Size", "Chapters", "Audio", "Status"]
+
     def _build_new_tabs(self):
         """This disc (first) and Library (before Log)."""
-        from discrip.gui.newview import BoxSquares, LibraryTab
+        from discrip.gui.newview import BoxSquares, LibraryTab, TrackCard, make_pill_delegate
         dw = QWidget()
         dl = QVBoxLayout(dw)
+        head = QHBoxLayout()
+        self.disc_head = QLabel("<b>Titles on this disc</b>")
+        self.disc_head.setTextFormat(Qt.RichText)
+        self.disc_show_all = QPushButton("Show all")
+        self.disc_show_all.setCheckable(True)
+        self.disc_show_all.setToolTip("Also show the titles left out: short clips, duplicates, play-all")
+        self.disc_show_all.toggled.connect(lambda _: self._refresh_disc_tab())
+        head.addWidget(self.disc_head, 1)
+        head.addWidget(self.disc_show_all)
+        dl.addLayout(head)
         self.disc_tree = QTreeWidget()
-        self.disc_tree.setHeaderLabels(["Ep", "Title", "Length", "Status"])
+        self.disc_tree.setHeaderLabels(self.DISC_COLUMNS)
         self.disc_tree.setRootIsDecorated(False)
+        self.disc_tree.setAlternatingRowColors(False)
+        self.disc_tree.setUniformRowHeights(True)
+        self.disc_tree.setItemDelegateForColumn(len(self.DISC_COLUMNS) - 1, make_pill_delegate(self.disc_tree))
+        self.disc_tree.setStyleSheet("QTreeView::item { padding: 4px 2px; }")
+        self.disc_tree.setMinimumHeight(190)            # at least five titles before it scrolls
         self.disc_empty = QLabel("Put a disc in and press <b>Rip disc</b>: its titles show up here, each with "
                                  "its own status from ripping to <i>In library</i>.")
         self.disc_empty.setWordWrap(True)
         dl.addWidget(self.disc_empty)
         dl.addWidget(self.disc_tree, 1)
+        cards = QHBoxLayout()                           # Audio kept · Subtitles kept (of the main title)
+        self.audio_card = TrackCard("Audio kept")
+        self.subs_card = TrackCard("Subtitles kept")
+        cards.addWidget(self.audio_card, 1)
+        cards.addWidget(self.subs_card, 1)
+        self.track_cards = QWidget()
+        self.track_cards.setLayout(cards)
+        cards.setContentsMargins(0, 0, 0, 0)
+        self.track_cards.setVisible(False)
+        dl.addWidget(self.track_cards)
         row = QHBoxLayout()
         self.box_label = QLabel("")
         self.box_squares = BoxSquares()
@@ -1215,6 +1354,7 @@ class MainWindow(QMainWindow):
             for w in (self.box_label, self.box_squares, self.box_next):
                 row.addWidget(w)
             row.addStretch()
+            row.addWidget(self.notes_btn)
             row.addWidget(self.shutdown_box)
             row.addWidget(self.mail_box)
             dl.addLayout(row)
@@ -1234,6 +1374,16 @@ class MainWindow(QMainWindow):
         since = d.get("since")
         return [j for j in jobs if since and j.created >= since] if since else []
 
+    def _kept_streams(self, title):
+        """The audio and subtitle streams of `title` that the file keeps (this disc's languages)."""
+        from discrip import tracks
+        langs = getattr(self, "_disc_details", {}).get("langs") or self.cfg.languages
+        try:
+            return tracks.kept_streams(title, langs)
+        except Exception:                               # an odd title must never break the window
+            log.debug("kept tracks of title %s", getattr(title, "id", "?"), exc_info=True)
+            return {"audio": [], "subtitle": []}
+
     def _refresh_disc_tab(self, jobs=None):
         if self.classic or not hasattr(self, "disc_tree"):
             return
@@ -1242,26 +1392,46 @@ class MainWindow(QMainWindow):
         jobs = list(jobs if jobs is not None else self.queue.jobs)
         enc_id, enc_f = getattr(self, "_enc_fraction", ("", None))
         ripping = self.rip_thread is not None and (self._disc or {}).get("stage") == "rip"
+        titles = list(getattr(self, "_disc_details", {}).get("titles") or [])
+        show_all = self.disc_show_all.isChecked()
         rows = newview.disc_rows(self._disc_plans, self._disc_jobs(jobs), ripping, self._rip_fraction,
-                                 enc_id, enc_f, key=pl.title_key) if self._disc else []
+                                 enc_id, enc_f, key=pl.title_key, show_all=show_all,
+                                 titles=titles) if self._disc else []
+        all_rows = newview.disc_rows(self._disc_plans, [], False, show_all=True, titles=titles) \
+            if self._disc and self._disc_plans else rows
+        picked = sum(r["pick"] for r in all_rows)
+        total = max(len(titles), len(all_rows))
+        left = total - picked
+        why = " · short clips and duplicates left out" if left else ""
+        self.disc_head.setText(f"<b>Titles on this disc</b>&nbsp;&nbsp;<span style='color:{newview.WAIT_C}'>"
+                               f"{picked} of {total} picked{why}</span>" if rows else "<b>Titles on this disc</b>")
+        self.disc_show_all.setText("Picked only" if show_all else f"Show all {total}" if total else "Show all")
+        self.disc_show_all.setVisible(bool(rows) and (left > 0 or show_all))
         self.disc_empty.setVisible(not rows)
         self.disc_tree.setVisible(bool(rows))
         if self.disc_tree.topLevelItemCount() != len(rows):
             self.disc_tree.clear()
             for _ in rows:
                 self.disc_tree.addTopLevelItem(QTreeWidgetItem())
+        mono = QFont("Consolas")
+        text_c = self.palette().text().color()
         for i, r in enumerate(rows):
             it = self.disc_tree.topLevelItem(i)
-            title = r["title"] + (f"   [{r['note']}]" if r["note"] else "")
-            for c, v in enumerate((str(r["ep"]), title, f"{r['minutes']} min" if r["minutes"] else "", r["status"])):
+            it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)      # the tick shows what is ripped
+            it.setCheckState(0, Qt.Checked if r["pick"] else Qt.Unchecked)
+            becomes = r["becomes"] + (f"   [{r['note']}]" if r["note"] else "")
+            audio = newview.audio_short(self._kept_streams_of(r) if r["pick"] else r["audio_streams"])
+            for c, v in enumerate(("", r["tid"], becomes, r["length"], r["size"], r["chapters"], audio,
+                                   r["status"])):
                 it.setText(c, v)
-            color = {"done": newview.DONE_C, "now": newview.WORK_C, "failed": newview.BAD_C}.get(r["state"])
-            it.setForeground(3, QColor(color) if color else self.palette().text().color())
-            if r["state"] == "skip":
-                for c in range(4):
-                    it.setForeground(c, QColor(newview.WAIT_C))
-        for c in range(4):
+                it.setForeground(c, QColor(newview.WAIT_C) if r["state"] == "skip" else text_c)
+            for c in (1, 3, 4, 5, 6):
+                it.setFont(c, mono)
+            it.setData(7, Qt.UserRole, r["state"])
+            it.setToolTip(2, r.get("why", "") or r["title"])
+        for c in range(len(self.DISC_COLUMNS)):
             self.disc_tree.resizeColumnToContents(c)
+        self._show_track_cards(rows, titles)
         if self.studio:                                 # the ring around the disc: how much is done
             done = newview.disc_progress(rows, self._rip_fraction, enc_f) if self._disc else None
             self.disc_spin.set_progress(done)
@@ -1272,6 +1442,38 @@ class MainWindow(QMainWindow):
         self.box_squares.set_squares(squares)
         self.box_squares.setVisible(bool(squares))
         self.box_next.setText(nxt if squares else "")
+
+    def _kept_streams_of(self, row):
+        """The kept audio of a row's title (its streams when the title isn't known)."""
+        plan = next((p for p in self._disc_plans if f"t{p.title.id:02d}" == row["tid"]), None) if row["tid"] else None
+        if plan is None:
+            return row["audio_streams"]
+        return self._kept_streams(plan.title)["audio"]
+
+    def _show_track_cards(self, rows, titles):
+        """Audio kept / Subtitles kept: every track of the disc's main title, ticked when it is kept."""
+        from discrip.gui import newview
+        main = next((p.title for p in self._disc_plans if getattr(p, "include", False)
+                     and hasattr(getattr(p, "title", None), "streams")), None)
+        if main is None and titles:
+            main = max(titles, key=lambda t: t.duration)
+        if main is None or not self._disc:
+            self.track_cards.setVisible(False)
+            return
+        kept = self._kept_streams(main)
+        kept_ids = {id(s) for k in kept.values() for s in k}
+        orig = getattr(self, "_disc_details", {}).get("language_code", "")
+        from discrip.verify import norm_lang
+        for kind, card in (("audio", self.audio_card), ("subtitle", self.subs_card)):
+            items = []
+            for s in main.streams:
+                if s.type != kind:
+                    continue
+                tag = "original" if kind == "audio" and orig and norm_lang(s.lang) == norm_lang(orig) \
+                    and not s.commentary else ""
+                items.append((newview.track_text(s), id(s) in kept_ids, tag))
+            card.show_tracks(items, key=(main.id, len(main.streams), orig, tuple(x[1] for x in items)))
+        self.track_cards.setVisible(True)
 
     def _refresh_new(self, jobs=None):
         """The new window's extra parts: names over both sides, the step strip, This disc."""
@@ -1326,6 +1528,7 @@ class MainWindow(QMainWindow):
         b.rip_finished.connect(self.on_rip_finished)
         b.disc_ripped.connect(self._on_disc_ripped)
         b.identified.connect(self._on_identified)
+        b.details.connect(self._on_details)
         b.watch_finished.connect(self.on_watch_finished)
         self.last_disc_btn.toggled.connect(self.toggle_last_disc)
         b.notify.connect(self.notify)
@@ -1403,6 +1606,25 @@ class MainWindow(QMainWindow):
         elif level >= logging.WARNING:
             text = f"WARNING: {text}"
         self.log_view.appendPlainText(text)
+        if hasattr(self, "log_tail"):
+            self._show_log_tail(text, level)
+
+    LOG_TAIL = 3
+
+    def _show_log_tail(self, text: str, level: int):
+        """The studio window's bottom strip: the log's last three lines (trouble in red)."""
+        from html import escape
+        from discrip.gui.newview import BAD_C, WAIT_C
+        tail = getattr(self, "_log_tail", [])
+        line = escape(text.splitlines()[0] if text else "")
+        if len(line) > 220:
+            line = line[:220] + "…"
+        stamp = time.strftime("%H:%M:%S")
+        if level >= logging.WARNING:
+            line = f"<span style='color:{BAD_C}'>{line}</span>"
+        tail = (tail + [f"<span style='color:{WAIT_C}'>{stamp}</span>&nbsp;&nbsp;{line}"])[-self.LOG_TAIL:]
+        self._log_tail = tail
+        self.log_tail.setText("<br>".join(tail))
 
     def notify(self, title: str, text: str):
         if self.tray:
@@ -1586,6 +1808,11 @@ class MainWindow(QMainWindow):
         self._rip_known_eta = seconds
 
     def on_rip_progress(self, fraction: float, status: str):
+        if self.watching and (self._disc or {}).get("stage") not in ("scan", "rip"):
+            # Watch: the next disc is being read (the last one is encoding or done)
+            self._disc = {"label": "", "stage": "scan", "jobs": [], "since": time.strftime("%Y-%m-%d %H:%M:%S")}
+            self._rip_moved = None
+            self._show_timeline()
         if self._disc is not None and self._disc["stage"] == "scan" and not status.startswith("Scanning"):
             self._disc["stage"] = "rip"
             self._show_timeline()
@@ -1614,9 +1841,32 @@ class MainWindow(QMainWindow):
             status = f"{spinner(time.monotonic())} {status}"
         self._note_reread(rereading)
         self.rip_bar.setFormat(f"{fraction * 100:.1f}%{left}  {status}".rstrip())
+        if hasattr(self, "rip_stats"):
+            self._show_rip_stats(status, rereading)
         self._rip_fraction = fraction
         if not self.classic:
             self._refresh_disc_tab()
+
+    def _show_rip_stats(self, status: str, rereading: bool):
+        """Under the rip bar: how fast the drive reads (and how many times the disc's 1x), the time
+        left, how often the drive had to re-read a hard spot, and when the disc started."""
+        from discrip.gui.newview import RipSpeed, fmt_speed, times_speed
+        if "Scanning" in status[:12]:
+            self._rereads, self._was_rereading = 0, False
+        if rereading and not getattr(self, "_was_rereading", False):
+            self._rereads = getattr(self, "_rereads", 0) + 1
+        self._was_rereading = rereading
+        if getattr(self, "_rip_speed", None) is None:
+            self._rip_speed = RipSpeed(self.cfg.paths.rip_dir)
+        bps = self._rip_speed.sample() if (self._disc or {}).get("stage") == "rip" else None
+        speed = fmt_speed(bps)
+        times = times_speed(bps, getattr(self, "_disc_details", {}).get("format", ""))
+        left = getattr(self, "_rip_left", None)
+        since = (self._disc or {}).get("since", "")
+        self.rip_stats.show_values({"Speed": speed + (f" · {times}" if times else ""),
+                                    "Time left": fmt_duration(left) if left else "",
+                                    "Re-reads": str(getattr(self, "_rereads", 0)),
+                                    "Started": since[11:] if len(since) > 11 else since})
 
     def on_rip_finished(self, result, error):
         self._finish_rip(result, error)
@@ -1707,11 +1957,64 @@ class MainWindow(QMainWindow):
                     log.error("Watch stopped: %s", exc)
                 bridge.watch_finished.emit()
 
+            self._watch_mark(True)
             self.rip_thread = threading.Thread(target=run, name="watch", daemon=True)
             self.rip_thread.start()
             log.info("Watching %s — insert discs; Cancel stops.", source)
         elif self.watching:
             self.cancel()
+
+    def _watch_mark(self, on: bool):
+        """watching.json in the data folder while Watch is on: still there at the next start means Watch
+        was cut off (a crash, a power cut), not stopped by you, and is offered again."""
+        mark = self.cfg.state_dir / "watching.json"
+        try:
+            if on:
+                mark.parent.mkdir(parents=True, exist_ok=True)
+                mark.write_text(json.dumps({"since": time.strftime("%Y-%m-%d %H:%M"), "source": self.source}),
+                                encoding="utf-8")
+            else:
+                mark.unlink(missing_ok=True)
+        except OSError as exc:
+            log.debug("watch mark: %s", exc)
+
+    def _offer_watch_again(self, wait: int = 60):
+        """At start: Watch was on when DiscRip stopped without you stopping it. Carry on watching? Yes
+        by itself after `wait` seconds, for when nobody is at the PC (encodes resume anyway)."""
+        mark = self.cfg.state_dir / "watching.json"
+        try:
+            since = json.loads(mark.read_text(encoding="utf-8")).get("since", "")
+        except (OSError, ValueError):
+            return
+        mark.unlink(missing_ok=True)
+        if self.watching or self.busy():
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle("DiscRip")
+        box.setIcon(QMessageBox.Question)
+        text = (f"DiscRip was watching for discs{' since ' + since if since else ''} when it stopped (a crash or "
+                f"a power cut?). The encodes carry on by themselves.\n\nCarry on watching for discs?")
+        box.setText(text + f"\n\n(Yes in {wait} s.)")
+        yes = box.addButton("Carry on watching", QMessageBox.AcceptRole)
+        box.addButton("No", QMessageBox.RejectRole)
+        left = [wait]
+        timer = QTimer(box)
+
+        def tick():
+            left[0] -= 1
+            box.setText(text + f"\n\n(Yes in {left[0]} s.)")
+            if left[0] <= 0:
+                timer.stop()
+                box.done(0)
+                yes.click()
+        timer.timeout.connect(tick)
+        timer.start(1000)
+        self._watch_again_box = box
+        box.buttonClicked.connect(lambda b: (timer.stop(), log.info("Carrying on watching for discs.")
+                                             if b is yes else None,
+                                             self.watch_btn.setChecked(True) if b is yes else None))
+        box.setModal(False)
+        box.show()
 
     def toggle_last_disc(self, on: bool):
         """Last disc: Watch ends after the disc that is ripping now (or the next one you put in)."""
@@ -1729,6 +2032,7 @@ class MainWindow(QMainWindow):
 
     def on_watch_finished(self):
         self.watching = False
+        self._watch_mark(False)
         self.last_disc.clear()
         self.last_disc_btn.blockSignals(True)
         self.last_disc_btn.setChecked(False)
@@ -1860,6 +2164,19 @@ class MainWindow(QMainWindow):
         if job is not None and job.expected_duration and done > 0.02:
             self._enc_rate = (now - start[0]) / (done * job.expected_duration)
         self._enc_eta = eta
+        if hasattr(self, "enc_stats"):                 # Speed · Time left · Size under the encode bar
+            import re as _re
+            m = _re.search(r"([\d.]+) fps", status or "")
+            size = ""
+            if job is not None:
+                tmp = Path(job.dst).with_name(f"{Path(job.dst).stem}.incomplete{Path(job.dst).suffix}")
+                try:
+                    now_mb = tmp.stat().st_size / 1e6
+                    size = f"{now_mb:.0f} → ~{now_mb / fraction:.0f} MB" if fraction > 0.02 else f"{now_mb:.0f} MB"
+                except OSError:
+                    pass
+            self.enc_stats.show_values({"Speed": f"{float(m.group(1)):.0f} fps" if m else "",
+                                        "Time left": fmt_duration(eta) if eta else "", "Size": size})
         moved = self._enc_moved
         if moved is None or moved[0] != job_id or moved[1] != fraction:
             self._enc_moved = (job_id, fraction, now)
@@ -1972,6 +2289,50 @@ class MainWindow(QMainWindow):
                       "stage": "encode", "jobs": [j.id for j in result.jobs]}
         self._show_timeline()
 
+    def _on_details(self, details: dict):
+        """The disc's format, how it was found and its language: the boxes on the studio Disc card."""
+        if (details or {}).get("format"):           # sent right after the scan: a new disc
+            self._disc_details = {}
+        self._disc_details.update({k: v for k, v in (details or {}).items() if v})
+        self._show_disc_boxes()
+
+    def _show_disc_boxes(self):
+        """Studio Disc card: Found by · On the disc · Original language · Format, and what it becomes."""
+        if not self.studio:
+            return
+        from html import escape
+        d = self._disc or {}
+        info = dict(getattr(self, "_disc_details", {}))
+        plans = [p for p in self._disc_plans if getattr(p, "include", False)]
+        eps = [p for p in plans if getattr(p, "kind", "") == "episode" and getattr(p, "episode", None)]
+        extras = [p for p in plans if getattr(p, "kind", "") == "extra"]
+        if eps:
+            first = min(p.episode for p in eps)
+            last = max(getattr(p, "episode_last", None) or p.episode for p in eps)
+            info["episodes"] = (f"E{first} – E{last}" if last != first else f"E{first}") +                 (f" + {len(extras)} extra{'s' if len(extras) != 1 else ''}" if extras else "")
+        elif plans:
+            films = [p for p in plans if getattr(p, "kind", "") == "film"]
+            info["episodes"] = f"{len(plans)} title{'s' if len(plans) != 1 else ''}" +                 (f" ({len(films)} film{'s' if len(films) != 1 else ''})" if films else "")
+        for key, (box, value) in self.disc_boxes.items():
+            value.setText(info.get(key, ""))
+            box.setVisible(bool(info.get(key)))
+        name = d.get("name") or ""
+        kind = d.get("kind") or ""
+        self.studio_wrong_btn.setVisible(kind == "tv" and bool(name))
+        becomes = ""
+        if name and kind == "tv":
+            s = self._store().active()
+            year = f" ({s.year})" if s and s.year else ""
+            season = f" · Season {s.season}" if s else ""
+            span = f" · {info['episodes'].split(' +')[0].replace(' – ', '–')}" if eps else ""
+            becomes = (f"Becomes: <b>{escape(name + year + season + span)}</b> in "
+                       f"{escape(str(self.cfg.paths.series_dir))}")
+        elif name and kind == "movie":
+            year = f" ({d['year']})" if d.get("year") else ""
+            becomes = f"Becomes: <b>{escape(name + year)}</b> in {escape(str(self.cfg.paths.output_dir))}"
+        self.disc_becomes.setText(becomes)
+        self.disc_becomes.setVisible(bool(becomes))
+
     def _on_identified(self, name, year, kind, note=""):
         """The disc is known: show its name (and box-set place) in the timeline, and its poster."""
         if self._disc is None:
@@ -2057,7 +2418,8 @@ class MainWindow(QMainWindow):
         now, why = time.monotonic(), []
         if proc.user_paused():                     # paused by you: standing still is the point
             return ""
-        if self.rip_thread is not None and self._rip_moved and now - self._rip_moved[1] > RIP_STUCK_SECONDS:
+        reading = (getattr(self, "_disc", None) or {}).get("stage") in ("scan", "rip")   # not Watch waiting
+        if self.rip_thread is not None and reading and self._rip_moved                 and now - self._rip_moved[1] > RIP_STUCK_SECONDS:            # for the next disc
             why.append(f"Ripping looks stuck: no progress for {fmt_duration(now - self._rip_moved[1])}")
         if self._enc_moved and now - self._enc_moved[2] > ENC_STUCK_SECONDS:
             why.append(f"Encoding looks stuck: no progress for {fmt_duration(now - self._enc_moved[2])}")
@@ -2224,8 +2586,22 @@ class MainWindow(QMainWindow):
             return
         left = len(waiting) + len(running)
         text = f"Queue: {left} encode(s) left"
-        if self._enc_rate:
-            seconds = (self._enc_eta or 0) + sum((j.expected_duration or 0) for j in waiting) * self._enc_rate
+        from discrip.jobqueue import learned_rate
+        learned = {j.preset_name: learned_rate(self.cfg.state_dir, j.preset_name) for j in waiting + running}
+
+        def rate(j):                       # this encode's speed now, else what this preset usually does here
+            return self._enc_rate if self._enc_rate and j.preset_name == getattr(running[0] if running else None,
+                                                                              "preset_name", None)                 else learned.get(j.preset_name) or self._enc_rate
+        seconds = None
+        if running and self._enc_eta:
+            seconds = self._enc_eta
+        elif running and rate(running[0]):
+            seconds = (1 - (running[0].progress or 0)) * (running[0].expected_duration or 0) * rate(running[0])
+        if all(rate(j) for j in waiting) and (seconds is not None or not running):
+            seconds = (seconds or 0) + sum((j.expected_duration or 0) * rate(j) for j in waiting)
+        else:
+            seconds = None
+        if seconds:
             if seconds > 0:
                 self._all_left = seconds
                 end = datetime.now() + timedelta(seconds=seconds)
@@ -2619,6 +2995,10 @@ class MainWindow(QMainWindow):
                     it.setForeground(QColor(STATUS_COLORS.get(j.status, "#000")))
                     it.setData(Qt.UserRole, j.id)
                 self.queue_table.setItem(r, c, it)
+        if not self.classic:                              # "Encode queue · 4": what is still to encode
+            left = sum(j.status in (PENDING, RUNNING) for j in jobs)
+            self.tabs.setTabText(self.tabs.indexOf(self.queue_table.parentWidget()),
+                                 f"Encode queue · {left}" if left else "Encode queue")
         self._update_queue_buttons()
         if not any(j.status == RUNNING for j in jobs):
             self._enc_moved = None

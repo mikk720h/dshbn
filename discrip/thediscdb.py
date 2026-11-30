@@ -373,6 +373,58 @@ class TheDiscDB:
                         return parse_api_titles(d.get("titles") or [])
         return []
 
+    # -- a show's episode lengths, from any of its releases
+    SHOW_FILES = 24                 # at most this many disc files are fetched for one show
+    SHOW_MAX_AGE = 7 * 24 * 3600
+
+    def show_episode_lengths(self, show: str, year: int | None = None) -> dict:
+        """{(season, episode): [lengths in seconds]} from every release of `show` in TheDiscDB's data,
+        also when the disc in the drive isn't there itself (another region, another box). Cached for
+        a week; {} when the show isn't there or the data can't be reached."""
+        key = _norm(show)
+        if not key:
+            return {}
+        p = self.cache_dir / f"_show-{key}-{year or ''}.json"
+        try:
+            cached = json.loads(p.read_text(encoding="utf-8"))
+            if self.now() - cached.get("fetched", 0) < self.SHOW_MAX_AGE:
+                return {(int(s), int(e)): v for s, e, v in cached["episodes"]}
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        out: dict = {}
+        try:
+            paths = self._tree()
+        except (LookupError_, ValueError) as exc:
+            log.info("TheDiscDB: the show list can't be read (%s)", exc)
+            return {}
+        files = []
+        for path in paths:
+            m = re.match(r"^data/series/(.+) \((\d{4})\)/([^/]+)/disc(\d+)\.json$", path)
+            if m and _norm(m.group(1)) == key and (not year or abs(int(m.group(2)) - year) <= 1):
+                files.append(path)
+        for path in files[:self.SHOW_FILES]:
+            try:
+                data = json.loads(self._get(RAW_URL + urllib.parse.quote(path)))
+            except (LookupError_, ValueError):
+                continue
+            for t in parse_repo_disc(data):
+                if t.item_type.lower() == "episode" and t.season and t.episode and t.duration \
+                        and t.episode_count == 1:
+                    lengths = out.setdefault((t.season, t.episode), [])
+                    if t.duration not in lengths:
+                        lengths.append(t.duration)
+        if files:
+            log.info("TheDiscDB: episode lengths of %s from %d disc file(s): %d episodes", show,
+                     min(len(files), self.SHOW_FILES), len(out))
+        try:
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps({"fetched": int(self.now()),
+                                     "episodes": [[s, e, v] for (s, e), v in sorted(out.items())]}), encoding="utf-8")
+        except OSError:
+            pass
+        return out
+
+
     # -- data-repo fallback
     def _tree(self) -> list[str]:
         """Paths of every discNN.json in the data repo; cached, refreshed at most daily."""

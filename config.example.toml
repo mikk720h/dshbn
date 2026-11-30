@@ -134,6 +134,8 @@ done_sound = ""                    # your own .wav for "disc done" (blank = Wind
 poster_size = 150                  # the new window's posters: width in pixels, 80-400
 theme = "auto"                     # window look: "auto" (like Windows), "light" or "dark"
 keep_awake = true                  # the PC doesn't go to sleep while ripping or encoding
+check_playback = true              # VLC plays a moment at the start, middle and end of each encode before
+                                   # the raw rip is deleted; one that won't play is kept as .CHECK-ME
 check_updates = true               # look for new MakeMKV / HandBrake / MKVToolNix once a week
 # The film's TMDB id in its folder name, so Jellyfin/Plex never mix it up with a namesake:
 # "jellyfin" -> Movies/Alien (1979) [tmdbid-348]/Alien (1979).mkv, "plex" -> {tmdb-348}, "none"

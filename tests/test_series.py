@@ -283,3 +283,23 @@ class TMDBTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EpisodeLengthTests(unittest.TestCase):
+    LENGTHS = {(1, 1): [5186], (1, 2): [2554], (1, 3): [2627], (1, 4): [2631], (1, 5): [2559], (1, 6): [2629],
+               (1, 7): [2628], (1, 8): [2630], (1, 9): [2561], (1, 10): [2566]}
+
+    def plans(self, lengths):
+        return [EpisodePlan(make_title(i, d), True, 1, i + 1) for i, d in enumerate(lengths)]
+
+    def test_the_one_place_where_the_lengths_fit(self):
+        self.assertEqual(series.first_by_lengths(self.plans([2637, 2570]), self.LENGTHS, 1), 8)   # Out of Gas, Ariel
+        # a PAL disc plays 4% fast: the pilot and episode 2, shorter
+        pal = [round(5186 / series.PAL_SPEEDUP), round(2554 / series.PAL_SPEEDUP)]
+        self.assertEqual(series.first_by_lengths(self.plans(pal), self.LENGTHS, 1), 1)
+
+    def test_no_guess_when_it_could_be_several_places(self):
+        self.assertIsNone(series.first_by_lengths(self.plans([2630, 2629]), self.LENGTHS, 1))   # 3-4, 6-7, 7-8 ...
+        self.assertIsNone(series.first_by_lengths(self.plans([2630]), self.LENGTHS, 1))         # one isn't enough
+        self.assertIsNone(series.first_by_lengths(self.plans([1200, 1300]), self.LENGTHS, 1))   # fits nowhere
+        self.assertIsNone(series.first_by_lengths(self.plans([2637, 2570]), self.LENGTHS, 2))   # other season

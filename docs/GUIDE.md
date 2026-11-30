@@ -246,20 +246,39 @@ More in the window:
 
 Three panes, with the buttons along the top (**Rip disc**, **Watch**, **Pause**, **Cancel**, **Rip later…**,
 **Watch later…**):
-* **Left:** your drives (the disc's name, and *reading* while it rips), the encode queue (the one encoding
+* **Left:** your drives as cards (*E: BD-RE drive*, the disc's name and type, and in blue *Reading at
+  6.1×* while it rips; an empty drive shows a dashed circle and *No disc*), the encode queue (the one encoding
   now with its percentage, then what waits), the last encodes that finished (✓ or ✗ with the time), and at
   the bottom the free space in your Movies and TV folders (looked up once a minute).
 * **Middle:** the disc card. Beside the show's name is the live disc: it turns while the drive reads it.
   **The ring around it shows how much of the disc is done**: it fills blue clockwise from the top, with a
   glowing spark at the head of the arc (20% done = a fifth of the ring). Ripping a title counts as the first
   half of it and encoding it as the second, so the ring is only full, and then green, when every title is
-  in your library. The line under it says it in words ("35% of the disc done"). Next to it are Drive, Disc
-  is a, Episodes on disc and Languages. Under the card: the step strip, then *Ripping* and *Encoding* side
-  by side with their posters (as below), then the tabs. **Skip for now** and **Stop ripping** only show
-  when the rip bar turns red.
+  in your library. The line under it says it in words ("35% of the disc done"). Next to it: **Found by**
+  (TheDiscDB, TMDB or the disc's name), **On the disc** (*E5 – E8 + 1 extra*), **Original language**,
+  **Format** (*DVD · PAL 576*), a **Wrong show?** button for a series, and **Becomes:** the name and folder
+  the files get. Under the card: the step strip, then *Ripping* and *Encoding* side by side with their
+  posters (as below), each with a row of figures under its bar: for the rip **Speed** (*8.2 MB/s · 6.1×*,
+  1× being the disc's normal playing speed), **Time left**, **Re-reads** (episodes where the drive had to
+  re-read a bad spot) and **Started**; for the encode **Speed** (frames per second), **Time left** and
+  **Size** (*312 → ~820 MB*: written so far and the size it is heading for). The status chip at the top
+  also shows the rip speed. Then the tabs. **Skip for now** and **Stop ripping** only show when the rip bar
+  turns red.
+* **This disc** tab: a table of the disc's titles: **Rip** (ticked = ripped), **Title** (*t01*), **Becomes**
+  (*S01E05 Safe*), **Length**, **Size**, **Chapters**, **Audio** (the tracks kept, *EN 5.1 · DA 2.0*) and the
+  **Status** as a coloured pill (*Ripping 62%*, *Encoding 38%*, *In library*, *Waiting*). Above it: "5 of 11
+  picked · short clips and duplicates left out" and **Show all 11**, which also lists the titles left out
+  (grey, with why: *Same as t03*, *Play all*, *Short clip*). Under it, **Audio kept** and **Subtitles kept**:
+  every track of the main title, ticked when the file keeps it, with the film's *original* language marked.
+  What is kept comes from Settings → Languages. The **Encode queue** tab shows how many encodes are left.
+* **At the bottom:** the log's last three lines (warnings and errors in red). Click them for the Log tab.
 * **Right:** the files this disc will make (green = in your library, blue = encoding, grey = waiting, red =
   failed), your encode settings (preset, DVD and series presets, file type), the season's episodes as
-  squares, and the **Shut down** and **E-mail me** tick boxes.
+  squares, **Notes…** and the **Shut down** and **E-mail me** tick boxes.
+
+**Notes…** (also File → Notes…) opens a little notepad for mistakes you spot while DiscRip works, to fix
+later. It saves as you type (`notes.txt` in DiscRip's data folder) and **Note the disc** starts a line with
+the time and the disc in the drive ("2026-11-30 21:14 · Firefly: ").
 
 **File → About DiscRip…:** DiscRip's version, who made it, links to the project page, new versions and
 reporting a problem, what it is built on, where your settings and data are kept, **Open the data folder**
@@ -356,6 +375,17 @@ are noted in the review ("or the film …? check it"), so you can swap them.
   titles that finished ripping stay for their encode, everything else in the raw folder is deleted. A rip that
   was killed is cleaned up by the next one. Put the disc back in and DiscRip offers to rip only the missing
   titles.
+* **Free space:** before each title is ripped, DiscRip checks the rip folder's drive has room for it (plus
+  1 GB). If not, that disc stops with "not enough space to rip title 3: it needs 7.6 GB and W:\ has 2.1 GB
+  free", before MakeMKV starts, and Watch goes on to the next disc.
+* **Every encode is played:** when an encode is done, VLC looks at a frame near the start, in the middle and
+  near the end (`check_playback`, Settings → *Check each encode plays*; about 6 seconds a file). A file with
+  no picture at one of them is renamed `.CHECK-ME`, the encode is marked failed and the ripped file is kept,
+  so you can encode it again.
+* **Watch after a crash or power cut:** if DiscRip was watching for discs when it stopped without you
+  ending Watch, it asks when it starts again "Carry on watching?" and says yes by itself after a minute.
+* **The time left of encodes still waiting** is learned: DiscRip remembers how fast each preset encoded the
+  last few times and uses that for the queue's finish time.
 * **When it's done:** a sound (`sound_when_done`, your own `.wav` in `done_sound`), a notification, an e-mail
   (`[email]`, sent from your address to itself; for Gmail an app password, saved encrypted for your Windows
   user, never in the config file), or shutting the PC down.
@@ -487,7 +517,10 @@ More about series discs:
 * **Disc names with the region stuck on.** `FIREFLYUS_D1` is read as *Firefly* when TMDB or IMDb knows
   *Firefly* and not *Fireflyus* (any show or film: `…US`, `…UK`, `…DK`, `…NORDIC`, `…EU` and so on).
 * **Box sets:** when TheDiscDB knows the box, DiscRip knows which disc this is, where its episodes start, and
-  which discs are still to rip.
+  which discs are still to rip. When TheDiscDB doesn't know your disc (another region, another box) but
+  knows the show, DiscRip compares the lengths of the disc's episodes, in order, with the show's episodes on
+  TheDiscDB (a PAL disc plays 4% fast, which is allowed for) and starts the numbering where they fit, only
+  when exactly one place fits. The review then says "numbers: episode lengths on TheDiscDB".
 * **Play-all titles** (one long title holding every episode) are ripped once and cut into episodes. If you
   know how many episodes the disc has, set **Episodes on disc** (or `--episodes N`). A title holding two
   episodes becomes one file, `S01E01-E02`.

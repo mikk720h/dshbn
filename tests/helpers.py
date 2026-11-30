@@ -74,7 +74,7 @@ def make_config(base: Path, **sections) -> Config:
                       "grayscale_for_bw": False},                       # never starts VLC in tests
         "thediscdb": {"enabled": False},
         "imdb": {"enabled": False},          # never downloads in tests
-        "behavior": {"eject_when_done": False},
+        "behavior": {"eject_when_done": False, "check_playback": False},   # never starts VLC in tests
     }
     for name, values in sections.items():
         raw.setdefault(name, {}).update(values)

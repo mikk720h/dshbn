@@ -20,8 +20,9 @@ from tests.helpers import FIXTURES, stub_cmdline
 
 
 def _plan(code, title, minutes, include=True, kind="episode", note="", tid=0):
-    return SimpleNamespace(code=code, episode_title=title, include=include, kind=kind, note=note,
-                           title=SimpleNamespace(id=tid, duration=minutes * 60, source_file=f"0000{tid}.m2ts"))
+    return SimpleNamespace(code=code, episode_title=title, include=include, kind=kind, note=note, suggested="",
+                           title=SimpleNamespace(id=tid, duration=minutes * 60, source_file=f"0000{tid}.m2ts",
+                                                 size_bytes=0, chapters=0, streams=[]))
 
 
 def _job(jid, label, status, key="", kind="episode"):
@@ -255,6 +256,7 @@ preset_name = "My Preset"
 [thediscdb]
 enabled = false
 [behavior]
+check_playback = false
 eject_when_done = false
 """)
         from discrip.config import load_config
@@ -292,7 +294,8 @@ eject_when_done = false
         win._disc_plans = [_plan("S01E01-E02", "Serenity", 86, tid=1), _plan("S01E03", "The Train Job", 43, tid=2)]
         win._refresh_new([])
         self.assertEqual(win.disc_tree.topLevelItemCount(), 2)
-        self.assertEqual(win.disc_tree.topLevelItem(0).text(1), "Serenity")
+        self.assertEqual(win.disc_tree.topLevelItem(0).text(2), "S01E01-E02 Serenity")
+        self.assertEqual(win.disc_tree.topLevelItem(0).text(1), "t01")
         self.assertIn("Rip", win.steps.text())
         self.assertNotIn("#2e9d42", win.rip_bar.styleSheet())
 
@@ -343,6 +346,70 @@ eject_when_done = false
         win._refresh_new([])
         self.assertIsNone(win.disc_spin.progress)                       # no disc: no ring
         win.grab()
+
+    def test_this_disc_titles_and_tracks(self):
+        from tests.helpers import make_title
+        from discrip.robot import AP_CHANNEL_LAYOUT, AP_NAME
+        from PySide6.QtCore import Qt
+        win = self._open()
+        safe = make_title(1, 2638, chapters=8, audio=("eng", "dan", "eng"), subs=("dan", "eng"),
+                          size=2_083_000_000)
+        for s, layout in zip([s for s in safe.streams if s.type == "audio"], ("5.1", "stereo", "stereo")):
+            s.attrs[AP_CHANNEL_LAYOUT] = layout
+        safe.streams[3].attrs[AP_NAME] = "Commentary"
+        angle = make_title(5, 2645, chapters=8)
+        clip = make_title(9, 40, chapters=1)
+        win.cfg.languages.audio = ["dan", "eng"]
+        win._disc = {"label": "FIREFLY_D2", "name": "Firefly", "stage": "rip", "identified": True,
+                     "reviewed": True, "jobs": [], "since": "2026-11-27 09:00:00"}
+        win._disc_details = {"titles": [safe, angle, clip], "language_code": "eng", "langs": win.cfg.languages}
+        win._disc_plans = [SimpleNamespace(code="S01E05", episode_title="Safe", include=True, kind="episode",
+                                           note="", suggested="", title=safe),
+                           SimpleNamespace(code="extra", episode_title="", include=False, kind="extra",
+                                           note="skipped: duplicate of 1", suggested="", title=angle)]
+        win._refresh_new([])
+        tree = win.disc_tree
+        self.assertEqual(tree.topLevelItemCount(), 2)
+        row = [tree.topLevelItem(0).text(c) for c in range(8)]
+        self.assertEqual(row[1:6], ["t01", "S01E05 Safe", "43:58", "1.94 GB", "8"])
+        self.assertTrue(row[6].startswith("EN 5.1 · DA 2.0"))
+        self.assertEqual(tree.topLevelItem(0).checkState(0), Qt.Checked)
+        self.assertEqual(tree.topLevelItem(1).text(2), "Same as t01")
+        self.assertEqual(tree.topLevelItem(1).text(7), "left out")
+        self.assertIn("1 of 3 picked", win.disc_head.text())
+        self.assertEqual(win.disc_show_all.text(), "Show all 3")
+        win.disc_show_all.setChecked(True)                               # the short clip too
+        self.assertEqual(tree.topLevelItemCount(), 3)
+        self.assertEqual(tree.topLevelItem(2).text(2), "Short clip")
+        self.assertEqual(win.audio_card.texts[0], "English · Dolby Digital 5.1")
+        self.assertIn("English · Commentary 2.0", win.audio_card.texts)
+        self.assertEqual(win.subs_card.texts, ["Danish", "English"])
+        self.assertTrue(win.track_cards.isVisibleTo(win))
+        win.grab()
+
+    def test_log_tail_shows_the_last_three_lines(self):
+        import logging
+        win = self._open()
+        for i in range(5):
+            win.append_log(f"line {i}", logging.INFO)
+        win.append_log("disc can't be read", logging.ERROR)
+        text = win.log_tail.text()
+        self.assertNotIn("line 2", text)
+        self.assertIn("line 3", text)
+        self.assertIn("ERROR: disc can", text)
+
+    def test_drive_cards(self):
+        win = self._open()
+        win.drives = [SimpleNamespace(index=0, drive_name="BD-RE HL-DT-ST BD-RE WH16NS60", disc_name="FIREFLYUS_D2",
+                                      device="E:", has_disc=True, source="disc:0"),
+                      SimpleNamespace(index=1, drive_name="DVD-RW TSSTcorp", disc_name="", device="F:",
+                                      has_disc=False, source="disc:1")]
+        win._show_studio_drives()
+        cards = win._drive_cards
+        self.assertEqual(cards[0].name.text(), "E: BD-RE drive")
+        self.assertEqual(cards[0].sub.text(), "FIREFLYUS_D2")
+        self.assertEqual((cards[1].name.text(), cards[1].state.text()), ("F: DVD-RW drive", "No disc"))
+        self.assertEqual(cards[1].disc.state, "empty")
 
     def test_library_tab(self):
         win = self._open()

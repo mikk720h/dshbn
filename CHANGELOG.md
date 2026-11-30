@@ -2,6 +2,37 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.8.0 — 2026-11-30
+
+### New
+- **Notes…** (beside *Shut down*, and File → Notes…): a little notepad for mistakes you spot, to fix later.
+  It saves as you type; **Note the disc** starts a line with the time and the disc in the drive.
+- **Free space is checked before each title is ripped**: a title that doesn't fit stops the disc with
+  "it needs 7.6 GB and W: has 2.1 GB free" before MakeMKV starts (Watch goes on to the next disc).
+- **Every encode is played**: VLC looks at the start, middle and end of each finished file. A file with no
+  picture is renamed `.CHECK-ME` and the ripped file is kept (`check_playback`, on by default).
+- **Watch carries on after a crash or power cut**: DiscRip asks "Carry on watching?" when it starts again
+  and says yes by itself after a minute.
+- **Learned encode speed**: the time left of waiting encodes comes from how fast your preset encoded before.
+- **Episode numbers from TheDiscDB lengths**: when TheDiscDB doesn't know your disc but knows the show, the
+  disc's episode lengths are matched against the show's (PAL speed allowed for); used only when exactly one
+  place fits.
+- **Studio window, closer to the design**:
+  - the disc card shows **Found by**, **On the disc**, **Original language**, **Format**, a **Wrong show?**
+    button and **Becomes:** where the files go;
+  - rows of figures under the bars: rip **Speed** (*8.2 MB/s · 6.1×*), **Time left**, **Re-reads**,
+    **Started**; encode **Speed** (fps), **Time left**, **Size** (*312 → ~820 MB*); the rip speed is also in
+    the status chip;
+  - **drive cards**: the disc in each drive, *Reading at 6.1×* while it rips, *No disc* for an empty drive;
+  - **This disc** is a table: Rip, Title, Becomes, Length, Size, Chapters, Audio and a coloured Status pill,
+    with "5 of 11 picked" and **Show all 11** for the titles left out (and why). Under it **Audio kept** and
+    **Subtitles kept** for the main title;
+  - **Encode queue · 3** on its tab, and the log's **last three lines** along the bottom (click: the Log tab).
+
+### Fixed
+- After a disc was done and ejected in Watch mode, the bar turned **red** ("looks stuck") while Watch
+  waited for the next disc. It stays as it is now, and the next disc starts a fresh card.
+
 ## v0.7.5 — 2026-11-30
 
 ### Fixed

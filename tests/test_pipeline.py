@@ -1069,6 +1069,7 @@ preset_name = "My Preset"
 [thediscdb]
 enabled = false
 [behavior]
+check_playback = false
 eject_when_done = false
 """)
         return str(p)
