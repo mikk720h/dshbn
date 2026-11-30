@@ -471,6 +471,33 @@ RUNTIME_MATCH = 4 * 60      # a title within 4 minutes of a real episode's lengt
 PAIR_MATCH = 5 * 60         # ...or within 5 minutes of two episodes in a row together
 
 
+def left_out_episodes(plans: list[EpisodePlan], runtimes: list[int]) -> list[EpisodePlan]:
+    """The safety check against the show's real episode lengths (TMDB, `runtimes` in minutes): titles
+    left out as a duplicate or an extra that are as long as one of the season's episodes (within 4
+    minutes), and aren't a copy (as long and as big) of a title that is ripped. Each gets a "check:" note for
+    the review; returned so the rip can say so. Play-all titles and those already noted as a possible
+    episode are left alone."""
+    known = [int(m or 0) * 60 for m in runtimes if m]
+    if not known:
+        return []
+    from discrip.titlepick import same_video
+    kept = [p.title for p in plans if p.include]
+    out = []
+    for p in plans:
+        note = p.note or ""
+        if p.include or "play all" in note or "play-all" in note or note.startswith("possible episode"):
+            continue
+        d = p.title.duration
+        if not any(abs(d - k) <= RUNTIME_MATCH for k in known):
+            continue
+        if note.startswith("skipped: duplicate") and any(same_video(p.title, k) for k in kept):
+            continue                                       # a real copy: as long and as big as a ripped title
+        p.note = (note + "; " if note else "") + (f"check: {d / 60:.0f} min is an episode's length on TMDB; "
+                                                  f"tick it if it is one")
+        out.append(p)
+    return out
+
+
 def drop_non_episodes(plans: list[EpisodePlan], runtimes: list[int], rip_extras: bool = False) -> list[EpisodePlan]:
     """Check the disc's episodes against the season's episode list, in order (`runtimes`: TMDB's
     length in minutes of episode 1, 2, 3, ... in the order they are numbered; 0 = unknown). The

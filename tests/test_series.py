@@ -46,6 +46,37 @@ class DetectTests(unittest.TestCase):
 
 
 class PlanTests(unittest.TestCase):
+    def test_dvd_episodes_with_the_same_cell_map_are_not_duplicates(self):
+        # a DVD numbers each title's own cells: four different episodes all say "1-9,10" (here 1,2)
+        eps = [make_title(i, d, source="", segments=[1, 2]) for i, d in enumerate([2530, 2550, 2504, 2465])]
+        copy = make_title(4, 2531, source="", segments=[1, 2], size=eps[0].size_bytes)   # the same video as 0
+        plans, _ = plan_episodes(make_disc(eps + [copy], "SHOW_D2"), SC, 1, 5)
+        self.assertEqual([p.code for p in series.included_episodes(plans)], ["S01E05", "S01E06", "S01E07", "S01E08"])
+        self.assertEqual([p.note for p in plans if p.title.id == 4], ["skipped: duplicate of 0"])
+
+    def test_two_episodes_of_the_same_length_are_both_kept(self):
+        # same cell map, same length to the second, but a different size: two episodes, not a copy
+        a = make_title(0, 2530, source="", segments=[1, 2], size=1_883_561_984)
+        b = make_title(1, 2530, source="", segments=[1, 2], size=1_901_297_664)
+        plans, _ = plan_episodes(make_disc([a, b], "SHOW_D3"), SC, 1, 1)
+        self.assertEqual([p.code for p in series.included_episodes(plans)], ["S01E01", "S01E02"])
+
+    def test_left_out_titles_of_an_episodes_length_are_flagged(self):
+        ep = make_title(0, 2530, source="", segments=[1, 2])
+        copy = make_title(1, 2531, source="", segments=[1, 2], size=ep.size_bytes)   # a real copy
+        missed = make_title(2, 2465, source="", segments=[1, 2])      # 41 min: wrongly left out
+        bonus = make_title(3, 600, source="", segments=[5, 6])        # 10 min: an extra, fine
+        plans = [EpisodePlan(ep, True, 1, 5),
+                 EpisodePlan(copy, False, 1, kind="extra", note="skipped: duplicate of 0"),
+                 EpisodePlan(missed, False, 1, kind="extra", note="skipped: duplicate of 0"),
+                 EpisodePlan(bonus, False, 1, kind="extra", note="extra")]
+        twin = make_title(4, 2530, source="", segments=[1, 2], size=ep.size_bytes + 4096)   # same length,
+        plans.append(EpisodePlan(twin, False, 1, kind="extra", note="skipped: duplicate of 0"))  # other size
+        odd = series.left_out_episodes(plans, [43, 44, 42, 41, 43])
+        self.assertEqual([p.title.id for p in odd], [2, 4])
+        self.assertIn("check: 41 min is an episode's length on TMDB", plans[2].note)
+        self.assertEqual(series.left_out_episodes(plans, []), [])     # no TMDB lengths: nothing to check
+
     def test_heuristic_plan(self):
         plans, source = plan_episodes(series_disc(), SC, 1, 1)
         self.assertEqual(source, "heuristic")

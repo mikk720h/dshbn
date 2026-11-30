@@ -87,18 +87,32 @@ def _sums_to(parts: list[Title], target: int, slack: float) -> bool:
     return False
 
 
+DUPLICATE_SECONDS = 2   # a real duplicate plays the same video, so it is as long as the title it copies
+
+
+def same_video(a: Title, b: Title) -> bool:
+    """As long (within 2 s) and as big (to the byte, when MakeMKV says) as each other: what a real copy
+    is. Two different episodes of the same length still differ in size."""
+    if abs(a.duration - b.duration) > DUPLICATE_SECONDS:
+        return False
+    return not (a.size_bytes and b.size_bytes) or a.size_bytes == b.size_bytes
+
+
 def duplicates(titles: list[Title]) -> dict[int, int]:
-    """{duplicate id: id it duplicates} for titles with identical segment maps (keep lowest id)."""
-    seen: dict[str, int] = {}
+    """{duplicate id: id it duplicates} for titles with identical segment maps, the same length and
+    the same size (keep lowest id). Length and size count too: on a DVD each title numbers its own
+    cells, so four different episodes can all have the map "1-9,10"."""
+    seen: dict[str, list[Title]] = {}
     dup: dict[int, int] = {}
     for t in sorted(titles, key=lambda t: t.id):
         key = t.segment_map
         if not key or len(t.segments) < 2:
             continue
-        if key in seen:
-            dup[t.id] = seen[key]
+        same = next((o for o in seen.get(key, []) if same_video(o, t)), None)
+        if same is not None:
+            dup[t.id] = same.id
         else:
-            seen[key] = t.id
+            seen.setdefault(key, []).append(t)
     return dup
 
 

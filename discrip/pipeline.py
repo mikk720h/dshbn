@@ -1312,6 +1312,12 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
             if tid in by_id:
                 by_id[tid].include, by_id[tid].kind = True, "episode"
         series.renumber(plans, series.first_number(plans, session.next_episode))
+    # the safety net: nothing of an episode's length is left out without you being told
+    odd = series.left_out_episodes(plans, series.season_runtimes(session, cfg.tmdb.api_key))
+    if odd:
+        log.warning("'%s': %s left out but as long as an episode of %s (TMDB): check %s in the review",
+                    sc.label, ", ".join(f"title {p.title.id} ({fmt_duration(p.title.duration)})" for p in odd),
+                    session.show, "it" if len(odd) == 1 else "them")
     if gaps and not _fill_gaps(ui, sc, session, plans, gaps, had_eps, result):
         return result
 
@@ -1481,6 +1487,9 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
                                                     "episodes": episodes})
     store.save(session)
     log.info("%s season %d: next disc starts at episode %d", session.show, session.season, session.next_episode)
+    if odd and not any(p.include for p in odd) and not result.flagged:
+        result.flagged = (f"{len(odd)} title{'s' if len(odd) != 1 else ''} as long as an episode "
+                          f"{'were' if len(odd) != 1 else 'was'} left out: check the disc")
     _flag_read_errors(sc, result)
     return result
 

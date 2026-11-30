@@ -2,6 +2,19 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.7.5 — 2026-11-30
+
+### Fixed
+- **DVD episodes marked as duplicates**: a DVD numbers each title's own pieces, so different episodes can
+  have the same piece list ("1-9,10") and every episode after the first was left out as a "duplicate". A
+  title is now a duplicate only when it plays the same pieces *and* is as long (within 2 seconds) *and* as
+  big, to the byte, as the title it copies. Two episodes of the same length are both ripped.
+
+### New
+- **A safety check against the show's episode lengths** (TMDB): every title left out, as a duplicate or an
+  extra, that is as long as one of the season's episodes gets a "check: 41 min is an episode's length on
+  TMDB" note in the review and a warning in the log; in Watch mode the disc is flagged.
+
 ## v0.7.4 — 2026-11-30
 
 ### Changed

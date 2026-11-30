@@ -479,6 +479,11 @@ More about series discs:
   ("check: 52 min, 21% longer than the others"), so you look at it before ripping. A file holding two
   episodes is compared against twice the usual length, so a double-length pilot doesn't make the others look
   wrong. It's only a note: nothing is unticked.
+* **Nothing of an episode's length is left out quietly.** A title is only a duplicate when it plays the
+  same pieces of the disc *and* is as long *and* as big, to the byte (a DVD numbers each title's own pieces,
+  so four different episodes can look alike; two episodes of the same length still differ in size). As a safety net, every title left out (as a duplicate or an extra) is checked
+  against the show's episode lengths on TMDB: one as long as an episode gets a *"check: 41 min is an
+  episode's length"* note in the review, a warning in the log, and in Watch mode the disc is flagged.
 * **Disc names with the region stuck on.** `FIREFLYUS_D1` is read as *Firefly* when TMDB or IMDb knows
   *Firefly* and not *Fireflyus* (any show or film: `…US`, `…UK`, `…DK`, `…NORDIC`, `…EU` and so on).
 * **Box sets:** when TheDiscDB knows the box, DiscRip knows which disc this is, where its episodes start, and

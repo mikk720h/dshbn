@@ -773,9 +773,8 @@ poll_interval_seconds = 2
         from discrip.jobqueue import DONE, Job
         out = self.dir / "Done.mkv"
         out.write_bytes(b"x")
-        job = self.win.queue.add(Job("r.mkv", str(out), "p.json", "P", label="Done"))
-        self.win.queue.update(job, status=DONE)
-        self.win.refresh_queue()
+        job = self.win.queue.add(Job("r.mkv", str(out), "p.json", "P", label="Done", status=DONE))   # done from
+        self.win.refresh_queue()                                   # the start: the encoder never picks it up
         row = next(r for r in range(self.win.queue_table.rowCount())
                    if self.win.queue_table.item(r, 0).data(Qt.UserRole) == job.id)
         with mock.patch.object(self.win, "play_file") as play:
