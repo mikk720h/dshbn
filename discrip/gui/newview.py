@@ -166,7 +166,7 @@ def track_text(stream) -> str:
 
 def _left_out(note: str) -> str:
     """Why a title is left out, for the Becomes column: 'Same as t03', 'Play all (every episode in one)'."""
-    note = (note or "").removeprefix("skipped:").strip()
+    note = (note or "").removeprefix("skipped:").strip().split(";")[0].strip()   # the rest: the tooltip
     m = re.match(r"duplicate of (\d+)", note)
     if m:
         return f"Same as t{int(m.group(1)):02d}"
@@ -375,15 +375,18 @@ def box_states(session, jobs, library=None) -> tuple[list[tuple[int, str]], str]
 
 
 class RipSpeed:
-    """How fast the drive is reading: the growth of the file MakeMKV is writing in the rip folder,
-    over the last 10 seconds. `sample()` -> bytes per second, or None (nothing being written)."""
+    """How fast the drive is reading, over the last 10 seconds. `sample()` -> bytes per second, or
+    None (nothing being read). `progress()` -> (title, bytes read so far) from MakeMKV's own progress
+    and the title's size; without it, the growth of the file MakeMKV is writing (Windows often
+    reports a file that is still being written at its old size, so that is only the fallback)."""
 
     WINDOW = 10.0
 
-    def __init__(self, folder, clock=None):
+    def __init__(self, folder, clock=None, progress=None):
         import time
         self.folder = Path(folder)
         self.clock = clock or time.monotonic
+        self.progress = progress
         self.points: list[tuple[float, int]] = []
         self.file = None
 
@@ -399,16 +402,20 @@ class RipSpeed:
 
     def sample(self) -> float | None:
         now = self.clock()
-        f = self._newest()
-        if f is None:
-            self.reset()
-            return None
+        done = self.progress() if self.progress else None
+        if done is not None:
+            f, size = done
+        else:
+            f = self._newest()
+            if f is None:
+                self.reset()
+                return None
+            try:
+                size = f.stat().st_size
+            except OSError:
+                return None
         if f != self.file:                      # a new title started: start counting again
             self.file, self.points = f, []
-        try:
-            size = f.stat().st_size
-        except OSError:
-            return None
         self.points = [(t, b) for t, b in self.points if now - t <= self.WINDOW] + [(now, size)]
         (t0, b0), (t1, b1) = self.points[0], self.points[-1]
         if t1 - t0 < 2 or b1 < b0:

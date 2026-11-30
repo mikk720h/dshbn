@@ -2,6 +2,19 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.8.1 — 2026-11-30
+
+### Fixed
+- **This disc**: in a low window the **Audio kept** and **Subtitles kept** cards were drawn over the titles
+  table. The tab now scrolls instead.
+- A disc with many languages no longer makes the cards long: the tracks that are not kept are one grey line
+  ("12 more not kept: Italian, Spanish, French, …").
+- A left-out title's reason is short in the **Becomes** column ("Possible episode: 42 min"); point at it for
+  all of it.
+- The rip **Speed** said *stalled* while the disc was ripping: Windows often gives a file that is still being
+  written its old size. The speed now comes from MakeMKV's own progress and the title's size.
+- The log lines along the bottom showed the time twice.
+
 ## v0.8.0 — 2026-11-30
 
 ### New

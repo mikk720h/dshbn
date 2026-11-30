@@ -286,7 +286,7 @@ eject_when_done = false
         tabs = self._tabs(win)
         self.assertEqual(tabs[0], "This disc")
         self.assertEqual(tabs[-2:], ["Library", "Log"])
-        self.assertIs(win.shutdown_box.parentWidget(), win.tabs.widget(0))   # moved to This disc
+        self.assertIs(win.shutdown_box.parentWidget(), win.tabs.widget(0).widget())   # moved to This disc
         self.assertTrue(hasattr(win, "rip_title") and hasattr(win, "enc_title"))
         # a disc that is ripping: rows, steps, blue (never green) bar
         win._disc = {"label": "FIREFLY_D1", "stage": "rip", "identified": True, "reviewed": True, "jobs": [],
@@ -386,6 +386,14 @@ eject_when_done = false
         self.assertEqual(win.subs_card.texts, ["Danish", "English"])
         self.assertTrue(win.track_cards.isVisibleTo(win))
         win.grab()
+        # a long reason stays short in the table (all of it in the tooltip); many languages: one line
+        win._disc_plans[1].note = "possible episode: 42 min; the season has 10 episodes on TMDB and ..."
+        many = make_title(2, 2600, audio=("eng",), subs=("eng", "ita", "spa", "fre", "ger", "pol"))
+        win._disc_plans[0].title = many
+        win._refresh_new([])
+        self.assertEqual(tree.topLevelItem(1).text(2), "Possible episode: 42 min")
+        self.assertIn("the season has 10", tree.topLevelItem(1).toolTip(2))
+        self.assertEqual(win.subs_card.texts[-1], "5 more not kept: Italian, Spanish, French, German, pol")
 
     def test_log_tail_shows_the_last_three_lines(self):
         import logging
@@ -397,6 +405,8 @@ eject_when_done = false
         self.assertNotIn("line 2", text)
         self.assertIn("line 3", text)
         self.assertIn("ERROR: disc can", text)
+        win.append_log("12:58:25 Ripping title 0", logging.INFO)          # the log's own time: not twice
+        self.assertEqual(win.log_tail.text().count("12:58:25"), 1)
 
     def test_drive_cards(self):
         win = self._open()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 from pathlib import Path
@@ -970,7 +971,7 @@ class MainWindow(QMainWindow):
         if reading and (self.watching or self.rip_thread is not None):   # how fast the drive reads
             from discrip.gui.newview import RipSpeed, fmt_speed
             if getattr(self, "_rip_speed", None) is None:
-                self._rip_speed = RipSpeed(self.cfg.paths.rip_dir)
+                self._rip_speed = RipSpeed(self.cfg.paths.rip_dir, progress=self._ripped_bytes)
             speed = fmt_speed(self._rip_speed.sample())
             if speed:
                 text += f" · {speed}"
@@ -1310,9 +1311,14 @@ class MainWindow(QMainWindow):
 
     def _build_new_tabs(self):
         """This disc (first) and Library (before Log)."""
+        from PySide6.QtWidgets import QFrame, QScrollArea
         from discrip.gui.newview import BoxSquares, LibraryTab, TrackCard, make_pill_delegate
-        dw = QWidget()
-        dl = QVBoxLayout(dw)
+        dw = QScrollArea()                              # scrolls when the window is low; never overlaps
+        dw.setWidgetResizable(True)
+        dw.setFrameShape(QFrame.NoFrame)
+        inner = QWidget()
+        dw.setWidget(inner)
+        dl = QVBoxLayout(inner)
         head = QHBoxLayout()
         self.disc_head = QLabel("<b>Titles on this disc</b>")
         self.disc_head.setTextFormat(Qt.RichText)
@@ -1330,7 +1336,7 @@ class MainWindow(QMainWindow):
         self.disc_tree.setUniformRowHeights(True)
         self.disc_tree.setItemDelegateForColumn(len(self.DISC_COLUMNS) - 1, make_pill_delegate(self.disc_tree))
         self.disc_tree.setStyleSheet("QTreeView::item { padding: 4px 2px; }")
-        self.disc_tree.setMinimumHeight(190)            # at least five titles before it scrolls
+        self.disc_tree.setMinimumHeight(170)            # about five titles before it scrolls
         self.disc_empty = QLabel("Put a disc in and press <b>Rip disc</b>: its titles show up here, each with "
                                  "its own status from ripping to <i>In library</i>.")
         self.disc_empty.setWordWrap(True)
@@ -1465,13 +1471,23 @@ class MainWindow(QMainWindow):
         orig = getattr(self, "_disc_details", {}).get("language_code", "")
         from discrip.verify import norm_lang
         for kind, card in (("audio", self.audio_card), ("subtitle", self.subs_card)):
-            items = []
+            items, dropped = [], []
             for s in main.streams:
                 if s.type != kind:
                     continue
                 tag = "original" if kind == "audio" and orig and norm_lang(s.lang) == norm_lang(orig) \
                     and not s.commentary else ""
-                items.append((newview.track_text(s), id(s) in kept_ids, tag))
+                if id(s) in kept_ids or tag:
+                    items.append((newview.track_text(s), id(s) in kept_ids, tag))
+                else:
+                    dropped.append(s)
+            if len(dropped) <= 2:
+                items += [(newview.track_text(s), False, "") for s in dropped]
+            else:                                       # a disc with 15 subtitle languages: one line
+                from discrip.tracks import lang_name
+                names = list(dict.fromkeys(lang_name(s.lang) if s.lang else "Untagged" for s in dropped))
+                more = ", ".join(names[:5]) + (", …" if len(names) > 5 else "")
+                items.append((f"{len(dropped)} more not kept: {more}", False, ""))
             card.show_tracks(items, key=(main.id, len(main.streams), orig, tuple(x[1] for x in items)))
         self.track_cards.setVisible(True)
 
@@ -1619,10 +1635,10 @@ class MainWindow(QMainWindow):
         line = escape(text.splitlines()[0] if text else "")
         if len(line) > 220:
             line = line[:220] + "…"
-        stamp = time.strftime("%H:%M:%S")
+        stamp = "" if re.match(r"\d\d:\d\d:\d\d", text) else time.strftime("%H:%M:%S")   # the log has its own
         if level >= logging.WARNING:
             line = f"<span style='color:{BAD_C}'>{line}</span>"
-        tail = (tail + [f"<span style='color:{WAIT_C}'>{stamp}</span>&nbsp;&nbsp;{line}"])[-self.LOG_TAIL:]
+        tail = (tail + [(f"<span style='color:{WAIT_C}'>{stamp}</span>&nbsp;&nbsp;" if stamp else "") + line])[-self.LOG_TAIL:]
         self._log_tail = tail
         self.log_tail.setText("<br>".join(tail))
 
@@ -1847,6 +1863,20 @@ class MainWindow(QMainWindow):
         if not self.classic:
             self._refresh_disc_tab()
 
+    def _ripped_bytes(self):
+        """(title id, bytes read of it so far) for the title being ripped: MakeMKV's progress times the
+        title's size. None when it isn't known (a film disc before its title is picked)."""
+        from discrip import pipeline as pl
+        if (self._disc or {}).get("stage") != "rip" or not self._disc_plans:
+            return None
+        have = {j.title_key for j in self._disc_jobs(self.queue.jobs) if j.title_key}
+        now = next((p for p in self._disc_plans if getattr(p, "include", False)
+                    and pl.title_key(p.title) not in have), None)
+        size = getattr(getattr(now, "title", None), "size_bytes", 0)
+        if not size:
+            return None
+        return now.title.id, int(size * max(0.0, min(1.0, self._rip_fraction)))
+
     def _show_rip_stats(self, status: str, rereading: bool):
         """Under the rip bar: how fast the drive reads (and how many times the disc's 1x), the time
         left, how often the drive had to re-read a hard spot, and when the disc started."""
@@ -1857,7 +1887,7 @@ class MainWindow(QMainWindow):
             self._rereads = getattr(self, "_rereads", 0) + 1
         self._was_rereading = rereading
         if getattr(self, "_rip_speed", None) is None:
-            self._rip_speed = RipSpeed(self.cfg.paths.rip_dir)
+            self._rip_speed = RipSpeed(self.cfg.paths.rip_dir, progress=self._ripped_bytes)
         bps = self._rip_speed.sample() if (self._disc or {}).get("stage") == "rip" else None
         speed = fmt_speed(bps)
         times = times_speed(bps, getattr(self, "_disc_details", {}).get("format", ""))

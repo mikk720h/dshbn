@@ -72,6 +72,17 @@ class RipSpeedTests(unittest.TestCase):
             self.assertEqual(fmt_speed(100), "stalled")
             self.assertEqual(fmt_speed(None), "")
 
+    def test_measures_makemkvs_progress_when_it_is_known(self):
+        """Windows may report a file being written at its old size: MakeMKV's progress is used instead."""
+        with tempfile.TemporaryDirectory() as tmp:
+            now, done = [0.0], [(0, 100_000_000)]
+            meter = RipSpeed(tmp, clock=lambda: now[0], progress=lambda: done[0])
+            meter.sample()
+            now[0], done[0] = 5.0, (0, 141_000_000)                 # 41 MB in 5 s, no file growth at all
+            self.assertAlmostEqual(meter.sample(), 8_200_000)
+            now[0], done[0] = 6.0, (1, 1_000_000)                    # the next title: counting starts again
+            self.assertIsNone(meter.sample())
+
 
 if __name__ == "__main__":
     unittest.main()
