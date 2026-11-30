@@ -2,6 +2,13 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.8.3 — 2026-11-30
+
+### Fixed
+- **The window made itself too big** (wider than the screen) once a disc was done, so you had to resize it.
+  A long log line, file path or episode name asked for room for all of its text, and the window grew to
+  give it. Long text is now cut at the edge instead, and the window keeps the size you give it.
+
 ## v0.8.2 — 2026-11-30
 
 ### Fixed
