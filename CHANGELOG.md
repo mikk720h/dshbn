@@ -2,6 +2,16 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.7.4 — 2026-11-30
+
+### Changed
+- **A TV series asks about other languages once**: your answer to "Are you sure you don't want Japanese
+  too?" (no, or what you ticked) is kept with the show's session and used for the rest of its discs, found by
+  the disc's name (FIREFLYUS_D2 is Firefly), also in Watch mode, where nobody can be asked. Films are still
+  asked each time.
+- The Series tab says what you answered, with **Ask again** to be asked on the next disc. **Extra language…**
+  still adds a language to one disc.
+
 ## v0.7.3 — 2026-11-30
 
 ### New

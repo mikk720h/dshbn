@@ -285,6 +285,7 @@ class Session:
     original_title: str = ""                             # the show's title in that language (TMDB)
     box_discs: int = 0                                   # discs in the box set (TheDiscDB), 0 = unknown
     titles_source: str = ""                              # where episode_titles came from: "imdb" | "imdb-english" | "tmdb"
+    language_answer: list | None = None                  # "other languages?" answered for the show ([] = no)
 
     def box_progress(self) -> str:
         """'Box set: discs 1, 2 of 6 ripped — still to rip: 3, 4, 5, 6' ('' when unknown)."""

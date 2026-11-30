@@ -1349,6 +1349,7 @@ class MainWindow(QMainWindow):
         self.rename_session_btn.clicked.connect(self.rename_session)
         self.start_session_btn.clicked.connect(self.start_session)
         self.continue_session_btn.clicked.connect(self.continue_show)
+        self.session_label.linkActivated.connect(self._session_link)
         self.end_session_btn.clicked.connect(self.end_session)
         self.review_btn.clicked.connect(self.review_pending)
         self.setup_settings_btn.clicked.connect(self.open_settings)
@@ -2680,6 +2681,11 @@ class MainWindow(QMainWindow):
                 for n in missing) + "</p>") + pending
         if s.box_progress():
             pending = f"<p>{s.box_progress()}</p>" + pending
+        if s.language_answer is not None:              # asked once for the show, not on every disc
+            from discrip.config import describe_extra
+            said = f"also {describe_extra(s.language_answer)}" if s.language_answer else "no"
+            pending += (f"<p>Other languages: {said} (your answer on an earlier disc, used for the rest) "
+                        f"<a href='ask-languages'>Ask again</a></p>")
         self.session_label.setText(
             f"<h3>{s.show} — season {s.season}</h3><p>Next disc starts at episode <b>{s.next_episode}</b>.</p>"
             f"{pending}<table cellspacing=6><tr><th align=left>When</th><th align=left>Disc</th>"
@@ -2719,6 +2725,18 @@ class MainWindow(QMainWindow):
         return (f"<p><b>{escape(s.show)}</b> season {s.season}: {total - len(missing)} of {total} episodes are in "
                 f"your library. Missing:</p><ul>{items}</ul><p>Put the disc in and press Rip. A disc you ripped "
                 f"before rips only what's missing.</p>")
+
+    def _session_link(self, link: str):
+        """Ask again: the next disc of the show asks about other languages again."""
+        if link != "ask-languages":
+            return
+        store = self._store()
+        s = store.active()
+        if s is not None:
+            s.language_answer = None
+            store.save(s)
+            log.info("%s: the next disc asks about other languages again", s.show)
+        self.refresh_session()
 
     def continue_show(self):
         """Pick a show you ripped before: its session becomes the current one, and you're told which

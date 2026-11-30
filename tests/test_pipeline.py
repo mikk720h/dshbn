@@ -5,6 +5,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from discrip import cli, makemkv, pipeline, series
@@ -478,6 +479,27 @@ class MoviePipelineTests(Base):
             res, kept = self._rip(ScriptedUI(languages=[]))
             self.assertNotIn("jpn", kept["audio"])
 
+    def test_a_shows_other_discs_use_your_first_answer(self):
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            for p in self._other_language_disc(("jpn", "TMDB: Akira, made in JP")):
+                stack.enter_context(p)
+            store = series.SessionStore(self.cfg.state_dir)
+            s = store.start("The Matrix", 1)                               # the disc is THE_MATRIX
+            s.language_answer = []                                         # you said no on disc 1
+            store.save(s)
+            ui = ScriptedUI(languages="suggested")
+            res, kept = self._rip(ui)
+            self.assertEqual(ui.language_asks, [])                         # not asked again
+            self.assertNotIn("jpn", kept["audio"])
+            s.language_answer = ["jpn"]                                    # you said yes on disc 1
+            store.save(s)
+            ui = ScriptedUI(languages=[])
+            res, kept = self._rip(ui)
+            self.assertEqual(ui.language_asks, [])
+            self.assertIn("jpn", kept["audio"])
+            self.assertEqual(res.jobs[0].extra_languages, ["jpn"])
+
     def test_when_tmdb_cant_tell_the_discs_other_languages_are_offered(self):
         from contextlib import ExitStack
         with ExitStack() as stack:
@@ -751,6 +773,14 @@ class SeriesPipelineTests(Base):
         st.start("Other", 1)
         pipeline.use_subtitles_for_disc(self.cfg, self.queue, other, [2])
         self.assertEqual(st.active().track_choices, {})
+
+    def test_your_language_answer_is_kept_with_the_show(self):
+        self.store.start("Matador", 1)
+        self.rip(ScriptedUI(review=True), language_answer=[])               # said no on this disc
+        self.assertEqual(self.store.active().language_answer, [])
+        found = pipeline.show_session_for(self.cfg, SimpleNamespace(db=None, label="MATADOR_D2"))
+        self.assertEqual(found.show, "Matador")                            # disc 2 finds the show
+        self.assertIsNone(pipeline.show_session_for(self.cfg, SimpleNamespace(db=None, label="THE_MATRIX")))
 
     def test_disc_again_rips_only_what_is_missing_from_the_library(self):
         self.store.start("Matador", 1)

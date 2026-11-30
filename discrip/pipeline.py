@@ -96,6 +96,7 @@ class RipOptions:
     episodes: int = 0               # "this disc has N episodes": cut the play-all title into N (0 = find out)
     show_choice: "ShowChoice | None" = None   # Wrong show picked in the window while this disc rips
     skip_title: "SkipTitle | None" = None     # Skip this title, pressed in the window on a bad disc
+    language_answer: list[str] | None = None  # your answer to "other languages?" (kept with a show's session)
 
 
 @dataclass
@@ -271,19 +272,39 @@ def original_language(cfg: Config, sc) -> tuple[str, str]:
     return lang, why
 
 
-def _ask_other_language(cfg: Config, ui, sc) -> list[str]:
+def show_session_for(cfg: Config, sc):
+    """The saved series session of the show this disc is from (the current one first), by TheDiscDB's
+    name or the disc's label ('FIREFLYUS_D2' -> Firefly). None for a film or a show not ripped before."""
+    store = series.SessionStore(cfg.state_dir)
+    names = ([sc.db.media_title] if sc.db and sc.db.media_title else []) + series.show_variants(sc.label)
+    active = store.active()
+    for s in ([active] if active else []) + sorted(store.all(), key=lambda x: max(
+            [d.get("when", "") for d in x.discs.values()] or [""]), reverse=True):
+        if any(n and series.same_show(n, s.show) for n in names):
+            return s
+    return None
+
+
+def _ask_other_language(cfg: Config, ui, sc, answered: list | None = None) -> list[str] | None:
     """When you click Rip: a film made in a language you don't keep (Akira: Japanese) asks "Are you
     sure you don't want Japanese too?", with its audio and subtitles ticked. When TMDB can't tell
     which language it was made in, the disc's other audio languages are offered, nothing ticked.
-    Returns what to keep too ("jpn", "jpn/a", "jpn/s"); [] = nothing."""
+    Returns what to keep too ("jpn", "jpn/a", "jpn/s"); [] = nothing (you said so); None = nothing,
+    and nobody was asked. `answered`: what you said on another disc of the same show, used without
+    asking again."""
     offered = other_languages(cfg, sc)
     if not offered:
-        return []
+        return None
+    if answered is not None:
+        keep = [a for a in answered if a.split("/")[0] in {c for c, _, _ in offered}]
+        log.info("'%s': other languages as on the show's other discs: %s", sc.label,
+                 describe_extra(keep) if keep else "none (you said no)")
+        return keep
     title = sc.db.media_title if sc.db and sc.db.media_title else clean_label(sc.label) or sc.label
     mine = " and ".join(tracks.lang_name(c) for c in cfg.languages.audio)
     lang, where = original_language(cfg, sc)
     if where and not lang:                  # TMDB is sure it's one of yours (or not on the disc), or no TMDB
-        return []
+        return None
     if lang:
         name = tracks.lang_name(lang)
         subs = next((s for c, _, s in offered if c == lang), False)
@@ -302,8 +323,8 @@ def _ask_other_language(cfg: Config, ui, sc) -> list[str]:
         if lang:
             log.info("'%s' is originally in %s; nobody to ask, so it's ripped with %s only (Extra language... "
                      "keeps it next time)", title, tracks.lang_name(lang), mine)
-        return []
-    return picked
+        return None
+    return list(picked)
 
 
 class SkipTitle:
@@ -707,7 +728,10 @@ def _rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipO
                 retry_with = other
                 why = f"No {'/'.join(cfg.languages.audio)} audio on '{sc.label}'"
         elif not opts.extra_languages:            # (languages picked for this disc already: no box)
-            picked = _ask_other_language(cfg, ui, sc)
+            show = show_session_for(cfg, sc)          # a show: your answer on its other discs counts
+            picked = _ask_other_language(cfg, ui, sc, show.language_answer if show else None)
+            if picked is not None:
+                opts = replace(opts, language_answer=picked)
             if picked:
                 retry_with = picked
                 why = f"'{sc.label}': you also keep {describe_extra(picked)}"
@@ -1209,6 +1233,9 @@ def _fill_gaps(ui, sc, session, plans, gaps, had_eps, result) -> bool:
 
 def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_client=None) -> RipResult:
     session, provisional = _series_session(cfg, ui, sc, store, session)
+    if opts.language_answer is not None:            # the rest of the show's discs aren't asked again
+        session.language_answer = list(opts.language_answer)
+        store.save(session)
     from discrip import discid
     made = discid.disc_year(sc.mount)
     if made and (session.made is None or made < session.made):

@@ -166,7 +166,9 @@ guessing.
   the name, IMDb finds the film and TMDB is asked by its IMDb id. When TMDB can't tell the language (or its
   answer doesn't fit the country), the disc's other audio languages are offered instead, nothing ticked.
   Without a TMDB key nothing is asked, and in `watch` mode nobody is asked: the disc is ripped with your
-  languages.
+  languages. **A TV series is asked once:** your answer (no, or what you ticked) is kept with the show's
+  session and used for the rest of its discs, also in `watch` mode. The Series tab says what you answered;
+  **Ask again** there makes the next disc ask again. **Extra language…** still adds a language to one disc.
 
 ### Audio track names
 HandBrake keeps the disc's track names ("Surround 5.1") even when your preset turns the track into stereo AAC.

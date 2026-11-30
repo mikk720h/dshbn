@@ -270,6 +270,18 @@ poll_interval_seconds = 2
             win._check_shutdown([])
             sched.assert_called_once()                                    # nothing left: the PC shuts down
 
+    def test_series_tab_shows_the_language_answer_and_asks_again(self):
+        from discrip import series
+        store = series.SessionStore(self.cfg.state_dir)
+        s = store.start("Firefly", 1)
+        s.language_answer = []
+        store.save(s)
+        self.win.refresh_session()
+        self.assertIn("Other languages: no", self.win.session_label.text())
+        self.win.session_label.linkActivated.emit("ask-languages")
+        self.assertIsNone(store.active().language_answer)                 # the next disc asks again
+        self.assertNotIn("Other languages", self.win.session_label.text())
+
     def test_about_window_and_window_choice(self):
         from discrip import __version__
         from discrip.gui.dialogs import AboutDialog, SettingsDialog
