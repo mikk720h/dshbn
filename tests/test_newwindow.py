@@ -408,6 +408,24 @@ eject_when_done = false
         win.append_log("12:58:25 Ripping title 0", logging.INFO)          # the log's own time: not twice
         self.assertEqual(win.log_tail.text().count("12:58:25"), 1)
 
+    def test_long_text_doesnt_make_the_window_grow(self):
+        """Kyle XY: after an encode the window got wider than the screen (a long log line, a file path)."""
+        import logging
+        from PySide6.QtWidgets import QApplication
+        win = self._open()
+        win.resize(1200, 800)
+        win.show()
+        QApplication.processEvents()
+        long = "Encoding title - title 3.mkv -> " + "Z:\\TV\\Kyle XY\\S2.E8 - What's the Frequency, Kyle " * 6
+        for _ in range(3):
+            win.append_log(long, logging.INFO)
+        win.studio_files.setText(long)
+        win.studio_status.setText(long)
+        for _ in range(3):
+            QApplication.processEvents()
+        self.assertEqual(win.width(), 1200)
+        win.hide()
+
     def test_drive_cards(self):
         win = self._open()
         win.drives = [SimpleNamespace(index=0, drive_name="BD-RE HL-DT-ST BD-RE WH16NS60", disc_name="FIREFLYUS_D2",

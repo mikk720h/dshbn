@@ -9,10 +9,10 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QTimer, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QTimer, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPalette, QPixmap, QRadialGradient
-from PySide6.QtWidgets import (QSizePolicy, QFileDialog, QSpinBox, QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QGridLayout, QGroupBox,
-                               QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMainWindow, QMenu, QMessageBox,
+from PySide6.QtWidgets import (QSizePolicy, QFileDialog, QSpinBox, QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QGridLayout, QGroupBox,
+                               QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLayout, QMainWindow, QMenu, QMessageBox,
                                QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QSystemTrayIcon,
                                QTableWidget, QTableWidgetItem, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
@@ -131,6 +131,27 @@ def disc_icon(size: int = 64) -> QIcon:
     p.drawEllipse(size // 2 - hole // 2, size // 2 - hole // 2, hole, hole)
     p.end()
     return QIcon(pm)
+
+
+class _LetTextShrink(QObject):
+    """Long text (a file path, a log line, an episode name) never makes the window wider than the screen.
+
+    A label or tick box asks for room for all of its text, and a window that can't give it grows by itself.
+    Every label and tick box in the window may shrink instead: its text is cut at the edge when the window
+    is too narrow, and the window keeps the size the user gave it."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.Polish and isinstance(obj, (QLabel, QCheckBox, QRadioButton)):
+            try:
+                if obj.window() is self.win and obj.minimumWidth() == 0:
+                    obj.setMinimumWidth(1)
+            except RuntimeError:                     # deleted while the event was on its way
+                pass
+        return False
 
 
 class MainWindow(QMainWindow):
@@ -456,6 +477,11 @@ class MainWindow(QMainWindow):
         if self.studio:
             self._fill_studio_panes()
         self.setCentralWidget(central)
+        self._let_shrink = _LetTextShrink(self)
+        QApplication.instance().installEventFilter(self._let_shrink)
+        # The window keeps the size the user gave it: what's inside never makes it grow by itself.
+        self.layout().setSizeConstraint(QLayout.SetNoConstraint)
+        self.setMinimumSize(900, 560)
 
         menu = self.menuBar().addMenu("&File")
         act = QAction("Check &subtitles in a file…", self)
