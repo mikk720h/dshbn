@@ -2,6 +2,23 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.7.2 — 2026-11-30
+
+### New
+- **Continue a show** (File → Continue a show…, also in the Disc menu and the Series tab): lists the shows
+  you have ripped with how many episodes of each season are in your library, makes the one you pick the
+  current session again, and says which episodes are missing and which disc each was on
+  ("E04 Shindig — on FIREFLYUS_D1").
+- **A disc you ripped before rips only what's missing**: put it in again while an episode of the season is
+  missing from your library, and DiscRip asks "E04 Shindig is missing from your library and on
+  'FIREFLYUS_D1'. Rip only that?". The review has only that episode ticked, with its own number. Episodes
+  still waiting in the encode queue don't count as missing.
+
+### Changed
+- **The Season squares go by the files in your library** (`S01E04`, `S1.E4` and `1x04` names), so a missing
+  episode shows as an empty square even when an old queue entry says otherwise.
+- The Series tab lists the episodes missing from your library.
+
 ## v0.7.1 — 2026-11-29
 
 ### New

@@ -752,6 +752,31 @@ class SeriesPipelineTests(Base):
         pipeline.use_subtitles_for_disc(self.cfg, self.queue, other, [2])
         self.assertEqual(st.active().track_choices, {})
 
+    def test_disc_again_rips_only_what_is_missing_from_the_library(self):
+        self.store.start("Matador", 1)
+        res = self.rip(ScriptedUI(review=True))
+        for j in res.jobs:                                 # encoded and in the library, all but E03
+            j.status = DONE
+            if "E03" not in j.dst:
+                Path(j.dst).parent.mkdir(parents=True, exist_ok=True)
+                Path(j.dst).write_bytes(b"x")
+        ui = ScriptedUI(review=True)
+        res2 = self.rip(ui)
+        self.assertIn(("review", ["S01E03"]), ui.asked)    # only the missing one is ticked
+        self.assertTrue(any(k == "confirm" and "missing from your library" in q for k, q in ui.asked))
+        self.assertEqual([Path(j.dst).name for j in res2.jobs], ["Matador - S01E03.mkv"])
+        s = self.store.active()
+        self.assertEqual(s.next_episode, 5)                # the next disc still starts after this one
+        self.assertEqual(list(s.discs.values())[0]["episodes"], [1, 2, 3, 4])   # the disc's episodes are kept
+
+    def test_disc_again_no_to_the_missing_one_asks_to_rip_it_all(self):
+        self.store.start("Matador", 1)
+        res = self.rip(ScriptedUI(review=True))
+        for j in res.jobs:
+            j.status = DONE
+        res2 = self.rip(ScriptedUI(confirm=False))          # nothing in the library: all four missing
+        self.assertEqual(res2.skipped, "already ripped in this session")
+
     def test_session_disc1_disc2_and_duplicate(self):
         self.store.start("Matador", 1)
         ui = ScriptedUI(review=True)

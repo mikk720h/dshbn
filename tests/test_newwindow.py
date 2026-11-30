@@ -213,6 +213,9 @@ class NewViewHelperTests(unittest.TestCase):
         self.assertEqual([s for _, s in squares[:6]], ["done", "done", "done", "now", "todo", "todo"])
         self.assertEqual(nxt, "next: disc 2 of 4")
         self.assertEqual(newview.box_states(None, []), ([], ""))
+        # with the library: a square is done only when its file is there (old queue numbers don't count)
+        squares, _ = newview.box_states(session, jobs, library={1, 2, 5})
+        self.assertEqual([s for _, s in squares[:6]], ["done", "done", "todo", "now", "done", "todo"])
 
 
 @unittest.skipUnless(HAVE_QT, "PySide6 not installed")

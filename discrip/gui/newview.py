@@ -151,9 +151,10 @@ def disc_rows(plans, jobs, ripping: bool, rip_fraction: float = 0.0, enc_job_id:
 
 # --------------------------------------------------------------------------- box set
 
-def box_states(session, jobs) -> tuple[list[tuple[int, str]], str]:
+def box_states(session, jobs, library=None) -> tuple[list[tuple[int, str]], str]:
     """([(episode, state)], 'next: …') for the box-set squares of a series session. done = encoded
-    (in your library), now = ripped or being worked on, todo = not ripped yet."""
+    (in your library), now = ripped or being worked on, todo = not ripped yet. With `library` (the
+    episode numbers whose files are in your library) an episode is done only when its file is there."""
     if session is None:
         return [], ""
     ripped = {n for d in session.discs.values() for n in d.get("episodes", [])}
@@ -169,7 +170,10 @@ def box_states(session, jobs) -> tuple[list[tuple[int, str]], str]:
             else:
                 state[n] = "failed" if j.status == FAILED else "now"
     total = max([len(session.episode_titles), session.next_episode - 1, *ripped, *state, 0])
-    squares = [(n, state.get(n, "done" if n in ripped else "todo")) for n in range(1, total + 1)]
+    have = ripped if library is None else set(library)
+    if library is not None:
+        state = {n: st for n, st in state.items() if st != "done"}
+    squares = [(n, state.get(n, "done" if n in have else "todo")) for n in range(1, total + 1)]
     nxt = f"next: episode {session.next_episode}"
     if session.box_discs:
         have = {d.get("disc") for d in session.discs.values() if d.get("disc")}

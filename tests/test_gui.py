@@ -225,6 +225,33 @@ poll_interval_seconds = 2
         cfg, _ = load_config(self.cfg.source)
         self.assertEqual(cfg.behavior.poster_size, 240)
 
+    def test_continue_a_show_says_what_is_missing(self):
+        from discrip import series
+        store = series.SessionStore(self.cfg.state_dir)
+        s = store.start("Firefly", 1)
+        s.episode_titles = {str(n): "" for n in range(1, 15)}
+        s.episode_titles["4"] = "Shindig"
+        s.record_disc("D1", "FIREFLYUS_D1", [1, 2, 3, 4])
+        store.save(s)
+        store.start("Other show", 2)                                      # another show is the current one
+        folder = series.show_dir(self.cfg, "Firefly")
+        folder.mkdir(parents=True)
+        for n in [1, 2, 3, *range(5, 15)]:
+            (folder / f"S1.E{n} ∙ X.mkv").write_bytes(b"x")
+        offered = []
+
+        def pick(parent, title, label, items, current, editable):
+            offered.extend(items)
+            return next(i for i in items if i.startswith("Firefly")), True
+        with mock.patch("discrip.gui.mainwindow.QInputDialog.getItem", pick), \
+                mock.patch("discrip.gui.mainwindow.QMessageBox.information") as info:
+            self.win.continue_act.trigger()
+        self.assertIn("Firefly — season 1  (13 of 14 in your library)", offered)
+        self.assertEqual(store.active().show, "Firefly")                  # carrying on with Firefly now
+        text = info.call_args[0][2]
+        self.assertIn("E04 Shindig — on FIREFLYUS_D1", text)
+        self.assertIn("Missing from your library: E04 Shindig (on FIREFLYUS_D1)", self.win.session_label.text())
+
     def test_about_window_and_window_choice(self):
         from discrip import __version__
         from discrip.gui.dialogs import AboutDialog, SettingsDialog

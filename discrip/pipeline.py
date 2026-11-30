@@ -1165,6 +1165,48 @@ def _known_episode_plans(cfg, sc, parts: dict | None = None) -> list | None:
     return plans
 
 
+def _on_the_way(queue, session) -> set[int]:
+    """Episodes of the session's season ripped and waiting in the queue (not in the library yet)."""
+    out: set[int] = set()
+    for j in (queue.jobs if queue is not None else []):
+        if j.kind != "episode" or j.status in (DONE, FAILED) or not (j.label or "").startswith(session.show):
+            continue
+        code = series.file_episodes(j.label)
+        if code and code[0] == session.season:
+            out.update(code[1])
+    return out
+
+
+def _rip_again(ui, sc, episodes, result) -> bool:
+    """A disc ripped before in this session: rip it all again? (No = skipped.)"""
+    again = ui.confirm(f"'{sc.label}' was already ripped in this session "
+                       f"({', '.join(f'E{e:02d}' for e in episodes) or 'no episodes'}). Rip it again?", default=False)
+    if not again:
+        result.skipped = "already ripped in this session"
+        log.warning("Skipping '%s': %s.", sc.label, result.skipped)
+    return bool(again)
+
+
+def _fill_gaps(ui, sc, session, plans, gaps, had_eps, result) -> bool:
+    """A disc ripped before goes in again while episodes are missing from your library: offer to rip
+    only those (the rest is unticked, so the review shows it). False = don't rip the disc."""
+    hits = [p for p in plans if p.include and p.kind == "episode" and set(p.numbers) & gaps]
+    if not hits:
+        log.info("'%s' doesn't hold the missing episode%s", sc.label, "" if len(gaps) == 1 else "s")
+        return _rip_again(ui, sc, had_eps, result)
+    names = ", ".join(series.episode_label(session, n) for p in hits for n in p.numbers)
+    only = ui.confirm(f"{session.show} season {session.season}: {names} {'is' if len(hits) == 1 else 'are'} "
+                      f"missing from your library and on '{sc.label}'. Rip only "
+                      f"{'that' if len(hits) == 1 else 'those'}?", default=True)
+    if only is False:
+        return _rip_again(ui, sc, had_eps, result)
+    for p in plans:
+        if p.include and not any(p is h for h in hits):
+            p.include, p.note = False, "in your library"
+    log.info("'%s': ripping only what's missing from your library: %s", sc.label, names)
+    return True
+
+
 def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_client=None) -> RipResult:
     session, provisional = _series_session(cfg, ui, sc, store, session)
     from discrip import discid
@@ -1180,13 +1222,17 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
         log.info("'%s': ripping what you skipped for now last time: %s", sc.label,
                  ", ".join(p.code if p.kind == "episode" else (p.episode_title or f"title {p.title.id}")
                            for p in again_plans))
-    elif session.has_disc(key):
-        done = session.discs[key].get("episodes", [])
-        again = ui.confirm(f"'{sc.label}' was already ripped in this session "
-                           f"({', '.join(f'E{e:02d}' for e in done) or 'no episodes'}). Rip it again?", default=False)
-        if not again:
-            result.skipped = "already ripped in this session"
-            log.warning("Skipping '%s': %s.", sc.label, result.skipped)
+    had_eps: list[int] = []
+    gaps: set[int] = set()                  # episodes missing from your library: this disc may hold them
+    if not again_plans and session.has_disc(key):
+        had_eps = session.discs[key].get("episodes", [])
+        gaps = set(series.missing_episodes(cfg, session, _on_the_way(queue, session)))
+        if gaps:
+            log.info("'%s' was ripped before; %s season %d is missing %s in your library: looking for %s "
+                     "on this disc", sc.label, session.show, session.season,
+                     ", ".join(series.episode_label(session, n) for n in sorted(gaps)),
+                     "it" if len(gaps) == 1 else "them")
+        elif not _rip_again(ui, sc, had_eps, result):
             return result
 
     ui.disc_identified(session.show, session.year, "tv",
@@ -1199,7 +1245,8 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
     else:
         # TheDiscDB knows which disc of the set this is: number from there, not from the session
         # (right even when disc 3 is ripped before disc 2)
-        first = identify.first_episode_from_db(cfg, sc, db_client) or session.next_episode
+        first = identify.first_episode_from_db(cfg, sc, db_client) or (min(had_eps) if gaps and had_eps else
+                                                                          session.next_episode)
         plans, source = series.plan_episodes(sc.info, cfg.series, session.season, first, sc.db, parts=parts)
         have = len(series.covered([p for p in plans if p.include and p.kind == "episode"]))
         if opts.episodes and have != opts.episodes:
@@ -1238,6 +1285,8 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
             if tid in by_id:
                 by_id[tid].include, by_id[tid].kind = True, "episode"
         series.renumber(plans, series.first_number(plans, session.next_episode))
+    if gaps and not _fill_gaps(ui, sc, session, plans, gaps, had_eps, result):
+        return result
 
     done = ripped_before(queue, key)
     resumed = [p for p in plans if p.include and title_key(p.title) in done]
@@ -1373,10 +1422,10 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
                                        "kind": plan.kind, "job_id": job.id, "raw": str(raw)})
 
     ripped = [p for p in todo if not any(p is q for q in skipped_plans)]
-    before = session.discs.get(key, {}).get("episodes", []) if again_plans else []
+    before = session.discs.get(key, {}).get("episodes", []) if again_plans or gaps else []
     session.record_disc(key, sc.label, sorted(set(before) | set(series.covered(ripped))),
                         sc.db.disc_index if sc.db else 0)
-    if series.covered(todo):                        # the next disc starts after the skipped ones too
+    if series.covered(todo) and not gaps:           # the next disc starts after the skipped ones too
         session.next_episode = max(session.next_episode, max(series.covered(todo)) + 1)
     if skipped_plans:
         session.discs[key]["skipped"] = [_plan_entry(p) for p in skipped_plans]
@@ -1397,7 +1446,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
         known_discs = KnownDiscs(cfg.state_dir / "known_discs.json")
         episodes = [{k: e.get(k) for k in ("source_file", "duration", "season", "episode", "episode_last",
                                            "episode_title", "kind")} for e in pending_entry["plans"]]
-        if again_plans:                              # the rest of the disc was ripped last time: kept
+        if again_plans or gaps:                      # the rest of the disc was ripped last time: kept
             new = {e["source_file"] for e in episodes}
             had = (known_discs.get(sc.content_hash, sc.label) or {}).get("episodes", [])
             episodes = [e for e in had if e.get("source_file") not in new] + episodes

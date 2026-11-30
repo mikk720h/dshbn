@@ -118,6 +118,33 @@ class SessionTests(unittest.TestCase):
         self.assertTrue(self.store.active().has_disc("HASH1"))
         self.assertFalse(self.store.active().has_disc("HASH2"))
 
+    def test_episode_codes_in_file_names(self):
+        self.assertEqual(series.file_episodes("S1.E4 ∙ Shindig.mkv"), (1, [4]))
+        self.assertEqual(series.file_episodes("Firefly - S01E01-E02 Serenity.mkv"), (1, [1, 2]))
+        self.assertEqual(series.file_episodes("Firefly 1x04.mp4"), (1, [4]))
+        self.assertEqual(series.file_episodes("S1.E0-E1 ∙ Serenity.mkv"), (1, [0, 1]))
+        self.assertIsNone(series.file_episodes("Spider-Man 2002.mkv"))
+        self.assertIsNone(series.file_episodes("Season 01.nfo"))
+
+    def test_missing_episodes_from_the_library(self):
+        cfg = make_config(Path(self.tmp.name))
+        s = self.store.start("Firefly", 1)
+        s.episode_titles = {str(n): f"Title {n}" for n in range(1, 15)}
+        s.episode_titles["4"] = "Shindig"
+        s.record_disc("D1", "FIREFLYUS_D1", [1, 2, 3, 4])
+        folder = series.show_dir(cfg, "Firefly")
+        folder.mkdir(parents=True)
+        for n in [1, 2, 3, *range(5, 15)]:
+            (folder / f"S1.E{n} ∙ Title {n}.mkv").write_bytes(b"x")
+        (folder / "S1.E4 ∙ Shindig.incomplete.mkv").write_bytes(b"x")     # not finished: not in the library
+        (folder / "S2.E4 ∙ Other season.mkv").write_bytes(b"x")
+        self.assertEqual(series.season_length(s), 14)
+        self.assertEqual(series.missing_episodes(cfg, s), [4])
+        self.assertEqual(series.missing_episodes(cfg, s, {4}), [])       # ripped, waiting to be encoded
+        self.assertEqual(series.episode_label(s, 4), "E04 Shindig")
+        self.assertEqual(series.disc_with(s, 4), "FIREFLYUS_D1")
+        self.assertEqual(series.disc_with(s, 9), "")
+
     def test_manual_start_episode_and_end(self):
         s = self.store.start("Matador", 2, first_episode=5)
         self.assertEqual(s.next_episode, 5)

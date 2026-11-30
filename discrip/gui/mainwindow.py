@@ -414,11 +414,14 @@ class MainWindow(QMainWindow):
         sl.addWidget(self.session_label, 1)
         sb = QHBoxLayout()
         self.start_session_btn = QPushButton("Start session…")
+        self.continue_session_btn = QPushButton("Continue a show…")
+        self.continue_session_btn.setToolTip("Carry on with a show you ripped before: see which episodes are "
+                                             "missing from your library and which disc they are on")
         self.end_session_btn = QPushButton("End session")
         self.rename_session_btn = QPushButton("Rename…")
         self.rename_session_btn.setToolTip("Change the show name or season of this session")
         self.review_btn = QPushButton("Review unattended discs…")
-        for b in (self.start_session_btn, self.rename_session_btn, self.end_session_btn, self.review_btn):
+        for b in (self.start_session_btn, self.continue_session_btn, self.rename_session_btn, self.end_session_btn, self.review_btn):
             sb.addWidget(b)
         sb.addStretch()
         sl.addLayout(sb)
@@ -460,6 +463,10 @@ class MainWindow(QMainWindow):
         act = QAction("Check for tool &updates…", self)
         act.triggered.connect(lambda: self.check_updates(quiet=False))
         menu.addAction(act)
+        act = QAction("&Continue a show…", self)
+        act.triggered.connect(self.continue_show)
+        menu.addAction(act)
+        self.continue_act = act
         menu.addSeparator()
         act = QAction("A&bout DiscRip…", self)
         act.triggered.connect(self.show_about)
@@ -491,6 +498,7 @@ class MainWindow(QMainWindow):
             return m
         add("&Disc", (("&Rip disc", self.rip_btn.click), ("&Watch", self.watch_btn.click),
                       ("Rip &later…", self.rip_later_btn.click), ("Watch l&ater…", self.watch_later_btn.click),
+                      (None, None), ("&Continue a show…", self.continue_show),
                       (None, None), ("&Extra language…", self.extra_lang_btn.click),
                       ("Check &subtitles on disc…", self.disc_subs_btn.click)))
         add("&Queue", (("&Add files…", self.add_files_clicked), ("Add a &folder…", self.add_folder_clicked),
@@ -1010,7 +1018,7 @@ class MainWindow(QMainWindow):
         """Season card: the show's season, how many episodes are in your library, the squares."""
         from discrip.gui import newview
         s = self._store().active()
-        squares, nxt = newview.box_states(s, jobs)
+        squares, nxt = newview.box_states(s, jobs, self._library_have(s))
         self.season_card.setVisible(bool(squares))
         if not squares:
             return
@@ -1247,7 +1255,8 @@ class MainWindow(QMainWindow):
             done = newview.disc_progress(rows, self._rip_fraction, enc_f) if self._disc else None
             self.disc_spin.set_progress(done)
             self.disc_pct.setText(f"{done * 100:.0f}% of the disc done" if done is not None else "")
-        squares, nxt = newview.box_states(self._store().active(), jobs)
+        active = self._store().active()
+        squares, nxt = newview.box_states(active, jobs, self._library_have(active))
         self.box_label.setText("Box set" if squares else "")
         self.box_squares.set_squares(squares)
         self.box_squares.setVisible(bool(squares))
@@ -1327,6 +1336,7 @@ class MainWindow(QMainWindow):
         self.queue_table.itemSelectionChanged.connect(self._update_queue_buttons)
         self.rename_session_btn.clicked.connect(self.rename_session)
         self.start_session_btn.clicked.connect(self.start_session)
+        self.continue_session_btn.clicked.connect(self.continue_show)
         self.end_session_btn.clicked.connect(self.end_session)
         self.review_btn.clicked.connect(self.review_pending)
         self.setup_settings_btn.clicked.connect(self.open_settings)
@@ -2629,6 +2639,11 @@ class MainWindow(QMainWindow):
                        f"{', '.join(f'E{e:02d}' for e in d.get('episodes', [])) or '–'}</td></tr>"
                        for k, d in s.discs.items())
         pending = f"<p><b>{len(s.pending_review)} disc(s) wait for review.</b></p>" if s.pending_review else ""
+        missing = self._missing(s)
+        if missing:
+            pending = ("<p>Missing from your library: " + ", ".join(
+                series.episode_label(s, n) + (f" (on {series.disc_with(s, n)})" if series.disc_with(s, n) else "")
+                for n in missing) + "</p>") + pending
         if s.box_progress():
             pending = f"<p>{s.box_progress()}</p>" + pending
         self.session_label.setText(
@@ -2638,6 +2653,64 @@ class MainWindow(QMainWindow):
         self.end_session_btn.setEnabled(True)
         self.rename_session_btn.setEnabled(True)
         self.review_btn.setEnabled(bool(s.pending_review))
+
+    def _library_have(self, s):
+        """The season's episode numbers in your library, looked up at most every 30 s (a NAS can be slow)."""
+        if s is None:
+            return None
+        cache = self.__dict__.setdefault("_library_cache", {})
+        key, now = (s.show, s.season), time.monotonic()
+        hit = cache.get(key)
+        if hit is None or now - hit[0] > 30:
+            hit = cache[key] = (now, series.library_episodes(self.cfg, s.show, s.season))
+        return hit[1]
+
+    def _missing(self, s) -> list[int]:
+        """The season's episodes that are neither in your library nor waiting in the queue."""
+        have = self._library_have(s) | pipeline._on_the_way(self.queue, s)
+        return [n for n in range(1, series.season_length(s) + 1) if n not in have]
+
+    def _missing_text(self, s) -> str:
+        """What's missing from a show's season in your library, and which disc each one is on."""
+        from html import escape
+        total = series.season_length(s)
+        if not total:
+            return f"<p><b>{escape(s.show)}</b> season {s.season}: how many episodes it has isn't known yet.</p>"
+        missing = self._missing(s)
+        if not missing:
+            return f"<p>All {total} episodes of <b>{escape(s.show)}</b> season {s.season} are in your library.</p>"
+        items = "".join(f"<li>{escape(series.episode_label(s, n))}"
+                        f"{' — on ' + escape(series.disc_with(s, n)) if series.disc_with(s, n) else ''}</li>"
+                        for n in missing)
+        return (f"<p><b>{escape(s.show)}</b> season {s.season}: {total - len(missing)} of {total} episodes are in "
+                f"your library. Missing:</p><ul>{items}</ul><p>Put the disc in and press Rip. A disc you ripped "
+                f"before rips only what's missing.</p>")
+
+    def continue_show(self):
+        """Pick a show you ripped before: its session becomes the current one, and you're told which
+        episodes are missing from your library and which disc they are on."""
+        store = self._store()
+        sessions = store.all()
+        if not sessions:
+            QMessageBox.information(self, "Continue a show", "No show has been ripped as a series yet.")
+            return
+        self.__dict__.pop("_library_cache", None)          # look again: files may have been moved
+        items = []
+        for s in sessions:
+            total = series.season_length(s)
+            have = len(self._library_have(s) & set(range(1, total + 1)))
+            items.append(f"{s.show} — season {s.season}  ({have} of {total or '?'} in your library)")
+        active = store.active()
+        current = next((i for i, s in enumerate(sessions) if active and s.file_name == active.file_name), 0)
+        pick, ok = QInputDialog.getItem(self, "Continue a show", "Which show do you want to carry on with?",
+                                        items, current, False)
+        if not ok:
+            return
+        s = sessions[items.index(pick)]
+        store.start(s.show, s.season)
+        self.mode_group.button(2).setChecked(True)
+        self.refresh_session()
+        QMessageBox.information(self, "Continue a show", self._missing_text(s))
 
     def start_session(self):
         d = StartSessionDialog(self)

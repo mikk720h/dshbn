@@ -826,6 +826,70 @@ def season_dir(cfg: Config, show: str, season: int) -> Path:
     return base / f"Season {season:02d}" if cfg.series.season_folders else base
 
 
+# --------------------------------------------------------------------------- what's in your library
+
+# S01E04, S1.E4, s01e04-e05, 1x04: the season and episode number(s) in a file name
+_FILE_CODE_RE = re.compile(r"(?i)(?<![a-z0-9])(?:s(\d{1,2})\W?e(\d{1,3})(?:\W?e?(\d{1,3}))?|(\d{1,2})x(\d{2,3}))(?!\d)")
+_LIBRARY_EXTS = {".mkv", ".mp4", ".m4v", ".webm", ".avi", ".mov", ".ts", ".m2ts"}
+
+
+def file_episodes(name: str) -> tuple[int, list[int]] | None:
+    """'S1.E4 ∙ Shindig.mkv' -> (1, [4]); 'Show S01E01-E02.mkv' -> (1, [1, 2]); None without a code."""
+    m = _FILE_CODE_RE.search(name)
+    if not m:
+        return None
+    if m.group(4):
+        return int(m.group(4)), [int(m.group(5))]
+    first = int(m.group(2))
+    last = int(m.group(3)) if m.group(3) and int(m.group(3)) > first else first
+    return int(m.group(1)), list(range(first, last + 1))
+
+
+def library_episodes(cfg: Config, show: str, season: int) -> set[int]:
+    """The episode numbers of a season that are in your library: video files in the show's folder
+    (and its season folders) whose names say S01E04, S1.E4 or 1x04. Unfinished encodes don't count."""
+    base = show_dir(cfg, show)
+    found: set[int] = set()
+    try:
+        files = [f for f in base.rglob("*") if f.is_file()]
+    except OSError:
+        return found
+    for f in files:
+        if f.suffix.lower() not in _LIBRARY_EXTS or ".incomplete." in f.name or ".pending-review" in f.parts:
+            continue
+        code = file_episodes(f.name)
+        if code and code[0] == season:
+            found.update(code[1])
+    return found
+
+
+def season_length(session: Session) -> int:
+    """How many episodes the season has: TMDB's (or IMDb's) list, else the highest number ripped."""
+    ripped = [n for d in session.discs.values() for n in d.get("episodes", [])]
+    return max([len(session.episode_titles), len(session.episode_runtimes), session.next_episode - 1, *ripped, 0])
+
+
+def missing_episodes(cfg: Config, session: Session, on_the_way: set[int] | frozenset = frozenset()) -> list[int]:
+    """The season's episodes that are neither in your library nor on their way (`on_the_way`: ripped
+    and waiting to be encoded). Empty when the season's length isn't known."""
+    have = library_episodes(cfg, session.show, session.season) | set(on_the_way)
+    return [n for n in range(1, season_length(session) + 1) if n not in have]
+
+
+def episode_label(session: Session, n: int) -> str:
+    """'E04 Shindig' (the title when it's known)."""
+    title = session.episode_titles.get(str(n), "")
+    return f"E{n:02d} {title}".strip()
+
+
+def disc_with(session: Session, n: int) -> str:
+    """The label of the disc episode n was ripped from in this session ('' when no disc says so)."""
+    for d in session.discs.values():
+        if n in d.get("episodes", []):
+            return d.get("label", "")
+    return ""
+
+
 def staging_dir(cfg: Config, show: str, season: int) -> Path:
     """Where encodes wait while their names wait for 'series review' (one folder per season)."""
     if cfg.series.season_folders:

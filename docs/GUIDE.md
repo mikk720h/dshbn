@@ -455,6 +455,15 @@ titles. Play-all titles, duplicates and extras are detected and skipped (`rip_ex
 `<Show>/Extras/`). In `watch` mode, a disc without a TheDiscDB match is ripped completely, but its final
 names wait until you run `discrip series review`. Inserting the same disc twice in a session is detected.
 
+**Missed an episode?** **File → Continue a show…** (also in the Series tab) lists the shows you have ripped,
+with how many episodes of each season are in your library (it looks at the files in the show's folder:
+`S01E04`, `S1.E4` and `1x04` names all count). Pick one and it becomes the current session again, and you
+are told which episodes are missing and which disc each was on: *"E04 Shindig — on FIREFLYUS_D1"*. Put that
+disc in and press **Rip**: for a disc you ripped before, DiscRip asks *"E04 Shindig is missing from your
+library and on 'FIREFLYUS_D1'. Rip only that?"*, and the review has only that episode ticked, with its own
+number. Episodes still waiting in the encode queue don't count as missing. The Season squares also go by
+the files in your library, so a missing episode shows as an empty square.
+
 More about series discs:
 * **Your own numbers.** Double-click an episode number in the review and type it: `11` makes the title one
   episode 11, `1-2` makes it a file holding two. Only that row changes, nothing is renumbered. Firefly's
