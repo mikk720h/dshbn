@@ -232,8 +232,11 @@ More in the window:
   entries in the queue to change the order; double-click a finished one to play it.
 * **Posters** of the movie or show while it rips and encodes. The bars turn **green** when everything is done
   and **red** when something looks wrong (a failed or flagged encode, or no progress for a long time).
-* **Shut down the PC when everything is done** (60-second warning you can cancel; not in Watch mode) and
-  **E-mail me when the encodes are done**.
+* **Shut down the PC when everything is done** (60-second warning you can cancel) and
+  **E-mail me when the encodes are done**. Watch never ends by itself, so while watching press **Last disc**
+  (beside Watch, or Disc → This is the last disc): Watch stops once that disc is ripped (or the next one you
+  put in, if none is in the drive), the encodes carry on, and when they are done the PC shuts down. Press it
+  again if it wasn't the last disc after all.
 * **File → Check for tool updates…** (also weekly by itself, `check_updates`) looks for new versions of
   MakeMKV, HandBrake and MKVToolNix.
 

@@ -2,6 +2,19 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.7.3 — 2026-11-30
+
+### New
+- **Last disc** for Watch: while watching, press **Last disc** (beside Watch, or Disc → This is the last
+  disc). Watch stops once that disc is ripped (or the next one you put in, if the drive is empty) instead of
+  waiting for another, the encodes carry on, and with **Shut down the PC when done** ticked the PC shuts
+  down when they are finished. Press it again if it wasn't the last disc after all. The Watch button and the
+  status chip say "last disc" while it's on.
+
+### Changed
+- **Shut down the PC when done** now works with Watch (via Last disc); before, Watch never ended, so the PC
+  never shut down.
+
 ## v0.7.2 — 2026-11-30
 
 ### New

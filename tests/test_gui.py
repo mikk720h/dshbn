@@ -252,6 +252,24 @@ poll_interval_seconds = 2
         self.assertIn("E04 Shindig — on FIREFLYUS_D1", text)
         self.assertIn("Missing from your library: E04 Shindig (on FIREFLYUS_D1)", self.win.session_label.text())
 
+    def test_last_disc_lets_watch_end_and_the_pc_shut_down(self):
+        win = self.win
+        self.assertTrue(win.last_disc_btn.isHidden())                     # only while watching
+        win.shutdown_box.setChecked(True)
+        win.watching = True                                               # as toggle_watch does
+        win.last_disc_btn.setVisible(True)
+        with mock.patch("discrip.gui.mainwindow.power.schedule_shutdown", return_value=False) as sched:
+            win._check_shutdown([])
+            sched.assert_not_called()                                     # Watch never ends by itself
+            win.last_disc_btn.setChecked(True)
+            self.assertTrue(win.last_disc.is_set())                       # the watch loop ends after this disc
+            self.assertEqual(win.watch_btn.text(), "Watching: last disc")
+            win.on_watch_finished()                                       # ... and it did
+            self.assertTrue(win.last_disc_btn.isHidden())
+            self.assertFalse(win.last_disc.is_set())                      # the next Watch starts afresh
+            win._check_shutdown([])
+            sched.assert_called_once()                                    # nothing left: the PC shuts down
+
     def test_about_window_and_window_choice(self):
         from discrip import __version__
         from discrip.gui.dialogs import AboutDialog, SettingsDialog

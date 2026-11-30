@@ -998,6 +998,20 @@ class WatchTests(Base):
         self.assertEqual(handled, 1)
         self.assertIsNotNone(results[0])
 
+    def test_last_disc_ends_watch_after_that_disc(self):
+        from discrip import discplatform
+        from discrip.watcher import watch_loop
+        self.cfg.behavior.eject_when_done = False
+        last = threading.Event()
+        waited = []
+        # Last disc pressed while the disc rips: Watch ends after it, without waiting for the disc to come
+        # out or for another one (no max_discs: without Last disc it would wait forever)
+        with mock.patch.object(discplatform, "wait_for_removal", lambda *a: waited.append(a)):
+            handled = watch_loop(self.cfg, self.tools, self.queue, "disc:0", threading.Event(),
+                                 on_result=lambda r, e: last.set(), last=last)
+        self.assertEqual(handled, 1)
+        self.assertEqual(waited, [])
+
 
 # --------------------------------------------------------------------------- CLI smoke tests
 

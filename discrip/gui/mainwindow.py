@@ -230,6 +230,13 @@ class MainWindow(QMainWindow):
         self.watch_btn = QPushButton("Watch")
         self.watch_btn.setCheckable(True)
         self.watch_btn.setToolTip("Keep going: rip every disc you insert, eject it, encode in the background")
+        self.last_disc_btn = QPushButton("Last disc")
+        self.last_disc_btn.setCheckable(True)
+        self.last_disc_btn.setToolTip("This is the last disc: Watch stops once it is ripped, instead of waiting "
+                                      "for another one. With Shut down the PC when done ticked, the PC then "
+                                      "shuts down when the encodes are finished.")
+        self.last_disc_btn.setVisible(False)          # only while watching
+        self.last_disc = threading.Event()
         self.cancel_btn = QPushButton("Cancel")
         self.cancel_btn.setEnabled(False)
         self.pause_btn = QPushButton("Pause")
@@ -241,6 +248,7 @@ class MainWindow(QMainWindow):
             g.addWidget(self.watch_btn, 1, 3)
             g.addWidget(self.cancel_btn, 1, 4)
             g.addWidget(self.pause_btn, 1, 5)
+            g.addWidget(self.last_disc_btn, 1, 6)
         # One-time extra language (e.g. a German disc): only for the next "Rip disc".
         self.extra_languages: list[str] = []
         g.addWidget(QLabel("Languages:"), 2, 0)
@@ -392,7 +400,8 @@ class MainWindow(QMainWindow):
         qb.addStretch()
         self.shutdown_box = QCheckBox("Shut down the PC when everything is done")
         self.shutdown_box.setToolTip("When the rip and every encode are finished, Windows shuts down after a "
-                                     "60-second warning (you can cancel it). Not in Watch mode: it never ends.")
+                                     "60-second warning (you can cancel it). In Watch mode, press Last disc: Watch "
+                                     "then ends after that disc.")
         self._work_seen = False
         if self.classic:                    # the new window has them on the This disc tab
             qb.addWidget(self.shutdown_box)
@@ -498,6 +507,8 @@ class MainWindow(QMainWindow):
             return m
         add("&Disc", (("&Rip disc", self.rip_btn.click), ("&Watch", self.watch_btn.click),
                       ("Rip &later…", self.rip_later_btn.click), ("Watch l&ater…", self.watch_later_btn.click),
+                      ("This is the &last disc", lambda: self.last_disc_btn.setChecked(True)
+                       if self.watching else None),
                       (None, None), ("&Continue a show…", self.continue_show),
                       (None, None), ("&Extra language…", self.extra_lang_btn.click),
                       ("Check &subtitles on disc…", self.disc_subs_btn.click)))
@@ -724,7 +735,7 @@ class MainWindow(QMainWindow):
             h.addWidget(chip)
         h.addSpacing(8)
         self.rip_btn.setObjectName("primary")
-        for b in (self.rip_btn, self.watch_btn, self.pause_btn, self.cancel_btn):
+        for b in (self.rip_btn, self.watch_btn, self.last_disc_btn, self.pause_btn, self.cancel_btn):
             h.addWidget(b)
         line = QFrame()
         line.setFrameShape(QFrame.VLine)
@@ -847,7 +858,7 @@ class MainWindow(QMainWindow):
         if proc.user_paused():
             text, colour = "Paused", WAIT_C
         elif self.watching:
-            text, colour = f"Watching drive {drive}", WORK_C
+            text, colour = f"Watching drive {drive}" + (" · last disc" if self.last_disc.is_set() else ""), WORK_C
         elif self.rip_thread is not None:
             text, colour = f"Ripping from {drive}", WORK_C
         elif any(j.status == RUNNING for j in jobs):
@@ -1316,6 +1327,7 @@ class MainWindow(QMainWindow):
         b.disc_ripped.connect(self._on_disc_ripped)
         b.identified.connect(self._on_identified)
         b.watch_finished.connect(self.on_watch_finished)
+        self.last_disc_btn.toggled.connect(self.toggle_last_disc)
         b.notify.connect(self.notify)
         self.rip_btn.clicked.connect(self.start_rip)
         self.watch_btn.toggled.connect(self.toggle_watch)
@@ -1668,9 +1680,12 @@ class MainWindow(QMainWindow):
                 self.watch_btn.setChecked(False)
                 return
             self.stop.clear()
+            self.last_disc.clear()
             self.watching = True
             self._set_busy(True)
             self.watch_btn.setText("Watching…")
+            self.last_disc_btn.setChecked(False)
+            self.last_disc_btn.setVisible(True)
             ui = GuiUI(self.bridge, self.stop, interactive=False)
             cfg, tools, queue, bridge, source, mode = self.cfg, self.tools, self.queue, self.bridge, self.source, self.mode
 
@@ -1686,7 +1701,7 @@ class MainWindow(QMainWindow):
             def run():
                 try:
                     watch_loop(cfg, tools, queue, source, self.stop, ui=ui, mode=mode, on_result=on_result,
-                               skip_title=self._skip_title)
+                               skip_title=self._skip_title, last=self.last_disc)
                 except Exception as exc:  # noqa: BLE001
                     log.error("Watch stopped: %s", exc)
                 bridge.watch_finished.emit()
@@ -1697,8 +1712,27 @@ class MainWindow(QMainWindow):
         elif self.watching:
             self.cancel()
 
+    def toggle_last_disc(self, on: bool):
+        """Last disc: Watch ends after the disc that is ripping now (or the next one you put in)."""
+        if on:
+            self.last_disc.set()
+            self.watch_btn.setText("Watching: last disc")
+            ripping = (getattr(self, "_disc", None) or {}).get("stage") in ("scan", "rip")
+            log.info("Last disc: Watch stops after %s%s.", "this disc" if ripping else "the next disc you put in",
+                     " and the PC shuts down when the encodes are done" if self.shutdown_box.isChecked() else "")
+        else:
+            self.last_disc.clear()
+            if self.watching:
+                self.watch_btn.setText("Watching…")
+                log.info("Not the last disc after all: Watch keeps waiting for discs.")
+
     def on_watch_finished(self):
         self.watching = False
+        self.last_disc.clear()
+        self.last_disc_btn.blockSignals(True)
+        self.last_disc_btn.setChecked(False)
+        self.last_disc_btn.blockSignals(False)
+        self.last_disc_btn.setVisible(False)
         self.rip_thread = None
         self.watch_btn.blockSignals(True)
         self.watch_btn.setChecked(False)
