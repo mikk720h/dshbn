@@ -2,6 +2,16 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.8.2 — 2026-11-30
+
+### Fixed
+- **Every DVD episode was flagged "subtitle 1, 2 is empty in the finished file"**, which turned both bars
+  red even after *Done*. The check after an encode only reads Blu-ray (PGS) subtitles; DVD (VobSub)
+  subtitles were not read but counted as 0 lines. Only tracks that were actually read are counted now, so
+  a DVD's subtitles are no longer called empty. An empty Blu-ray subtitle is still flagged.
+- The same mistake could make "keep the subtitle with the most lines" (two subtitles in one language) see a
+  DVD's subtitles as empty. Fixed with it.
+
 ## v0.8.1 — 2026-11-30
 
 ### Fixed

@@ -41,6 +41,25 @@ class PlaybackTests(unittest.TestCase):
         self.assertLess(dict(playcheck.points(100))["the end"], 100)
 
 
+class DvdSubtitleTests(unittest.TestCase):
+    def test_dvd_subtitles_are_not_called_empty(self):
+        """Kyle XY: every DVD episode was flagged 'subtitle 1, 2 is empty' (bars red) because the
+        VobSub tracks aren't read by the PGS check and counted as 0 lines."""
+        from unittest import mock
+        from discrip import subcheck
+        reports = [subcheck.TrackReport(1, 2, "eng"), subcheck.TrackReport(2, 3, "dan"),     # VobSub: not read
+                   subcheck.TrackReport(3, 4, "eng", read=True)]                            # an empty PGS track
+        with mock.patch.object(subcheck, "check_file", return_value=reports):
+            self.assertEqual(subcheck.line_counts(None, Path("x.mp4")), {3: 0})
+            job = SimpleNamespace(flag="")
+            jobqueue._check_subtitles_not_empty(job, SimpleNamespace(mkvmerge=None), Path("x.mp4"))
+            self.assertEqual(job.flag, "subtitle 3 is empty in the finished file")
+            reports.pop()
+            job.flag = ""
+            jobqueue._check_subtitles_not_empty(job, SimpleNamespace(mkvmerge=None), Path("x.mp4"))
+            self.assertEqual(job.flag, "")                     # DVD subtitles only: nothing to flag
+
+
 class EncodeSpeedTests(unittest.TestCase):
     def test_the_usual_speed_of_a_preset(self):
         with tempfile.TemporaryDirectory() as tmp:

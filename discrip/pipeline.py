@@ -554,7 +554,7 @@ def subtitle_evidence(cfg: Config, tools: Toolset, path: Path) -> tuple[dict | N
     except (subcheck.SubCheckError, OSError) as exc:
         log.warning("Could not read the subtitles of %s: %s", path.name, exc)
         return None, None
-    return {r.number: r.lines for r in reports}, dubmatch.timing_scores(tools.mkvmerge, path, reports)
+    return {r.number: r.lines for r in reports if r.read}, dubmatch.timing_scores(tools.mkvmerge, path, reports)
 
 
 def _rip_piece(cfg: Config, tools: Toolset, sc, part, todo, raw_dir: Path, extra: list[str], ui: UI,

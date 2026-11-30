@@ -64,6 +64,7 @@ class TrackReport:
     events: list[SubEvent] = field(default_factory=list)
     play_number: int | None = None   # its number in the file being looked at, when `number` is
                                      # the real rip's number (a disc sample); None = the same
+    read: bool = False        # its lines were read (a PGS track); a DVD (VobSub) track isn't read here
 
     @property
     def lines(self) -> int:
@@ -281,6 +282,7 @@ def check_file(mkvmerge: Tool | None, path: Path) -> list[TrackReport]:
         for n, t in enumerate(subs, 1):
             p = t.get("properties", {})
             rep = TrackReport(n, t["id"], p.get("language", "und"), p.get("track_name", ""), bool(p.get("forced_track")))
+            rep.read = n in files                  # a PGS track: no file out of it = no lines at all
             if n in files and files[n].exists():
                 rep.events = parse_sup(files[n].read_bytes())
             reports.append(rep)
@@ -289,9 +291,10 @@ def check_file(mkvmerge: Tool | None, path: Path) -> list[TrackReport]:
 
 def line_counts(mkvmerge: Tool | None, path: Path) -> dict[int, int] | None:
     """{subtitle number (1-based, file order): lines} for the PGS tracks of a file; None if they
-    can't be read. Reads the whole file once (a few minutes for a full Blu-ray rip)."""
+    can't be read. Reads the whole file once (a few minutes for a full Blu-ray rip). A DVD (VobSub)
+    track isn't in it: it isn't read here, so it would look empty (vobsub_counts counts those)."""
     try:
-        return {r.number: r.lines for r in check_file(mkvmerge, path)}
+        return {r.number: r.lines for r in check_file(mkvmerge, path) if r.read}
     except (SubCheckError, OSError) as exc:
         log.warning("Could not count subtitle lines in %s: %s", path.name, exc)
         return None
