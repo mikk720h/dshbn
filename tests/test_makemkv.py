@@ -524,6 +524,14 @@ class TitlePickTests(unittest.TestCase):
             p2 = self.pick(info, known=known, content_hash=ALIEN_HASH)
             self.assertEqual((p2.source, p2.name), ("known", ""))      # the titles are kept, the name isn't
 
+    def test_label_names(self):
+        from discrip.titlepick import is_label_name
+        self.assertTrue(is_label_name("Jd Mtm Euro", "JD_MTM_EURO"))   # saved before EURO counted as a region
+        self.assertTrue(is_label_name("Jd Mtm", "JD_MTM_EURO"))
+        self.assertTrue(is_label_name("The Matrix", "THE_MATRIX_DISC1"))
+        self.assertFalse(is_label_name("Jeff Dunham: Minding the Monsters", "JD_MTM_EURO"))
+        self.assertFalse(is_label_name("", "JD_MTM_EURO"))
+
 
 def rng_perm(n, seed):
     s = list(range(n))

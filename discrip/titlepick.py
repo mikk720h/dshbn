@@ -371,8 +371,7 @@ def pick_titles(info: DiscInfo, *, langs: LanguagesConfig, min_length: int, mode
             if chosen and len(chosen) == len(entry.get("titles", [])) and len(films) == len(entry.get("films", [])):
                 log.info("Known disc: using saved choice %s", ", ".join(t.source_file for t in chosen))
                 saved = entry.get("name", "")
-                from discrip.naming import clean_label
-                if saved and not entry.get("year") and saved == clean_label(label):
+                if saved and not entry.get("year") and is_label_name(saved, label):
                     saved = ""                # only the label's own name (saved before v0.8.5): the name is looked up again
                 return Pick(chosen, "known", saved, entry.get("year"), candidates=cands, films=films)
             log.warning("known_discs.json entry for this disc no longer matches its titles; ignoring it")
@@ -437,6 +436,14 @@ def pick_titles(info: DiscInfo, *, langs: LanguagesConfig, min_length: int, mode
     log.warning("Can't decide which title is the movie (%s): ripping %d candidates: %s", why, len(top),
                 ", ".join(f"{c.title.id} ({c.title.source_file})" for c in top))
     return Pick([c.title for c in top], "ambiguous", flagged=why, candidates=cands)
+
+
+def is_label_name(name: str, label: str) -> bool:
+    """Is `name` only the disc label read as a name ('Jd Mtm Euro' or 'Jd Mtm' for 'JD_MTM_EURO'),
+    not a real one? Spacing, case and the label's noise (regions, disc numbers) don't count."""
+    from discrip.imdb import key
+    from discrip.naming import clean_label
+    return bool(name) and key(name) in {key(label), key(clean_label(label))}
 
 
 def remember(known: KnownDiscs, content_hash: str | None, label: str, pick: Pick, name: str, year) -> None:
