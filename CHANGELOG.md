@@ -10,6 +10,8 @@ Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Window
   mistake a film for a remake or another film with the same title. The number comes from TMDB, or from
   IMDb's own data files (same name and same year) when there is no TMDB key; when neither is sure, it is
   left out. `[behavior] folder_ids = "none"` still leaves all ids out.
+- **Size before and after encode in the This disc table**: once a title is in the library, its Size shows
+  both, e.g. `8.21 GB → 1.42 GB` (on the disc → the finished file).
 
 ## v0.8.3 — 2026-11-30
 

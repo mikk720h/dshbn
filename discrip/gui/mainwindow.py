@@ -1461,6 +1461,7 @@ class MainWindow(QMainWindow):
                 it.setFont(c, mono)
             it.setData(7, Qt.UserRole, r["state"])
             it.setToolTip(2, r.get("why", "") or r["title"])
+            it.setToolTip(4, r.get("size_tip", ""))
         for c in range(len(self.DISC_COLUMNS)):
             self.disc_tree.resizeColumnToContents(c)
         self._show_track_cards(rows, titles)

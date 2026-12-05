@@ -174,6 +174,26 @@ def _left_out(note: str) -> str:
     return nice.get(note, note[:1].upper() + note[1:])
 
 
+def encoded_size(job) -> int:
+    """The finished file's size in bytes once its encode is done; 0 before (or when it's gone)."""
+    if job is None or job.status != DONE or not getattr(job, "dst", ""):
+        return 0
+    try:
+        return Path(job.dst).stat().st_size
+    except OSError:
+        return 0
+
+
+def _with_encoded_size(row: dict, job) -> dict:
+    """After the encode the Size column shows both: '8.21 GB → 1.42 GB' (on the disc → in the library)."""
+    n = encoded_size(job)
+    if n:
+        before = row.get("size") or ""
+        row["size"] = f"{before} → {fmt_size(n)}" if before else fmt_size(n)
+        row["size_tip"] = f"On the disc: {before}  ·  encoded: {fmt_size(n)}" if before else ""
+    return row
+
+
 def _title_cells(t) -> dict:
     return {"tid": f"t{t.id:02d}", "length": fmt_length(t.duration), "size": fmt_size(t.size_bytes),
             "chapters": str(t.chapters or ""), "audio_streams": [s for s in t.streams if s.type == "audio"]}
@@ -223,8 +243,9 @@ def disc_rows(plans, jobs, ripping: bool, rip_fraction: float = 0.0, enc_job_id:
             becomes = p.episode_title or p.suggested or "Film"
         else:
             becomes = " ".join(x for x in (p.code, p.episode_title) if x)
-        rows.append({"ep": ep, "title": p.episode_title, "minutes": p.title.duration // 60, "status": text,
-                     "state": state, "note": note, "pick": True, "becomes": becomes, **_title_cells(p.title)})
+        rows.append(_with_encoded_size(
+            {"ep": ep, "title": p.episode_title, "minutes": p.title.duration // 60, "status": text,
+             "state": state, "note": note, "pick": True, "becomes": becomes, **_title_cells(p.title)}, job))
     if plans and show_all:
         planned = {p.title.id for p in plans}
         for t in sorted(titles, key=lambda t: t.id):
@@ -235,9 +256,10 @@ def disc_rows(plans, jobs, ripping: bool, rip_fraction: float = 0.0, enc_job_id:
     if not plans:
         for j in jobs:
             text, state = job_status(j, enc_fraction if j.id == enc_job_id else None)
-            rows.append({"ep": "", "title": j.label, "minutes": (j.expected_duration or 0) // 60, "status": text,
-                         "state": state, "note": j.flag and "check", "pick": True, "becomes": j.label,
-                         **_NO_TITLE, "length": fmt_length(j.expected_duration or 0)})
+            rows.append(_with_encoded_size(
+                {"ep": "", "title": j.label, "minutes": (j.expected_duration or 0) // 60, "status": text,
+                 "state": state, "note": j.flag and "check", "pick": True, "becomes": j.label,
+                 **_NO_TITLE, "length": fmt_length(j.expected_duration or 0)}, j))
         if ripping:
             rows.append({"ep": "", "title": "next title", "minutes": 0, "pick": True, "becomes": "next title",
                          "status": f"Ripping {rip_fraction * 100:.0f}%", "state": "now", "note": "", **_NO_TITLE})

@@ -107,6 +107,25 @@ class NewViewHelperTests(unittest.TestCase):
         self.assertEqual([r["state"] for r in rows], ["done", "now", "now", "todo", "skip"])
         self.assertEqual(rows[0]["minutes"], 86)
 
+    def test_size_after_encode(self):
+        from discrip.gui import newview
+        with tempfile.TemporaryDirectory() as tmp:
+            done = Path(tmp) / "ep1.mkv"
+            done.write_bytes(b"x" * (3 * 1024 ** 2))
+            p1, p2 = _plan("S01E01", "One", 43, tid=1), _plan("S01E02", "Two", 43, tid=2)
+            p1.title.size_bytes = p2.title.size_bytes = 8 * 1024 ** 3
+            j1 = _job("j1", "Show S01E01 One", "done", key="k1")
+            j1.dst = str(done)
+            j2 = _job("j2", "Show S01E02 Two", "running", key="k2")
+            j2.dst = str(Path(tmp) / "ep2.mkv")
+            rows = newview.disc_rows([p1, p2], [j1, j2], ripping=False, key=lambda t: f"k{t.id}")
+            self.assertEqual(rows[0]["size"], "8.00 GB → 3 MB")
+            self.assertEqual(rows[0]["size_tip"], "On the disc: 8.00 GB  ·  encoded: 3 MB")
+            self.assertEqual((rows[1]["size"], rows[1].get("size_tip", "")), ("8.00 GB", ""))
+            done.unlink()                                  # moved away: the disc's size again
+            rows = newview.disc_rows([p1], [j1], ripping=False, key=lambda t: f"k{t.id}")
+            self.assertEqual(rows[0]["size"], "8.00 GB")
+
     def test_film_disc_rows(self):
         from discrip.gui import newview
         rows = newview.disc_rows([], [_job("m", "Alien (1979)", "pending", kind="movie")], ripping=False)
