@@ -175,31 +175,36 @@ def _left_out(note: str) -> str:
 
 
 def encoded_size(job) -> int:
-    """The finished file's size in bytes once its encode is done; 0 before (or when it's gone)."""
-    if job is None or job.status != DONE or not getattr(job, "dst", ""):
+    """The encoded file's size in bytes: the finished file once the encode is done, the part written
+    so far while it encodes (HandBrake's '<name>.incomplete.<ext>'); 0 before (or when it's gone)."""
+    if job is None or not getattr(job, "dst", "") or job.status not in (DONE, RUNNING):
         return 0
+    dst = Path(job.dst)
+    path = dst if job.status == DONE else dst.with_name(f"{dst.stem}.incomplete{dst.suffix}")
     try:
-        return Path(job.dst).stat().st_size
+        return path.stat().st_size
     except OSError:
         return 0
 
 
-def _with_encoded_size(row: dict, job) -> dict:
-    """After the encode the Size column shows both: '8.21 GB → 1.42 GB' (on the disc → in the library)."""
+def _with_encoded_size(row: dict, job, disc_bytes: int = 0) -> dict:
+    """The Encoded column: the file's size so far while it encodes ('1.10 GB…'), its size when done
+    ('1.42 GB'); the tooltip says how much of the disc's size that is."""
     n = encoded_size(job)
     if n:
-        before = row.get("size") or ""
-        row["size"] = f"{before} → {fmt_size(n)}" if before else fmt_size(n)
-        row["size_tip"] = f"On the disc: {before}  ·  encoded: {fmt_size(n)}" if before else ""
+        busy = job.status == RUNNING
+        row["encoded"] = fmt_size(n) + ("…" if busy else "")
+        share = f" · {n / disc_bytes * 100:.0f}% of the {fmt_size(disc_bytes)} on the disc" if disc_bytes else ""
+        row["encoded_tip"] = ("Written so far" if busy else "The file in your library") + share
     return row
 
 
 def _title_cells(t) -> dict:
-    return {"tid": f"t{t.id:02d}", "length": fmt_length(t.duration), "size": fmt_size(t.size_bytes),
+    return {"tid": f"t{t.id:02d}", "length": fmt_length(t.duration), "size": fmt_size(t.size_bytes), "encoded": "",
             "chapters": str(t.chapters or ""), "audio_streams": [s for s in t.streams if s.type == "audio"]}
 
 
-_NO_TITLE = {"tid": "", "length": "", "size": "", "chapters": "", "audio_streams": []}
+_NO_TITLE = {"tid": "", "length": "", "size": "", "encoded": "", "chapters": "", "audio_streams": []}
 
 
 def disc_rows(plans, jobs, ripping: bool, rip_fraction: float = 0.0, enc_job_id: str = "",
@@ -245,7 +250,8 @@ def disc_rows(plans, jobs, ripping: bool, rip_fraction: float = 0.0, enc_job_id:
             becomes = " ".join(x for x in (p.code, p.episode_title) if x)
         rows.append(_with_encoded_size(
             {"ep": ep, "title": p.episode_title, "minutes": p.title.duration // 60, "status": text,
-             "state": state, "note": note, "pick": True, "becomes": becomes, **_title_cells(p.title)}, job))
+             "state": state, "note": note, "pick": True, "becomes": becomes, **_title_cells(p.title)}, job,
+            p.title.size_bytes))
     if plans and show_all:
         planned = {p.title.id for p in plans}
         for t in sorted(titles, key=lambda t: t.id):

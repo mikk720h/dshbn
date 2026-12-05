@@ -1390,7 +1390,7 @@ class MainWindow(QMainWindow):
             self.refresh_queue()
         QTimer.singleShot(200, poll)
 
-    DISC_COLUMNS = ["Rip", "Title", "Becomes", "Length", "Size", "Chapters", "Audio", "Status"]
+    DISC_COLUMNS = ["Rip", "Title", "Becomes", "Length", "Size", "Encoded", "Chapters", "Audio", "Status"]
 
     def _build_new_tabs(self):
         """This disc (first) and Library (before Log)."""
@@ -1510,15 +1510,15 @@ class MainWindow(QMainWindow):
             it.setCheckState(0, Qt.Checked if r["pick"] else Qt.Unchecked)
             becomes = r["becomes"] + (f"   [{r['note']}]" if r["note"] else "")
             audio = newview.audio_short(self._kept_streams_of(r) if r["pick"] else r["audio_streams"])
-            for c, v in enumerate(("", r["tid"], becomes, r["length"], r["size"], r["chapters"], audio,
-                                   r["status"])):
+            for c, v in enumerate(("", r["tid"], becomes, r["length"], r["size"], r.get("encoded", ""),
+                                   r["chapters"], audio, r["status"])):
                 it.setText(c, v)
                 it.setForeground(c, QColor(newview.WAIT_C) if r["state"] == "skip" else text_c)
-            for c in (1, 3, 4, 5, 6):
+            for c in (1, 3, 4, 5, 6, 7):
                 it.setFont(c, mono)
-            it.setData(7, Qt.UserRole, r["state"])
+            it.setData(8, Qt.UserRole, r["state"])
             it.setToolTip(2, r.get("why", "") or r["title"])
-            it.setToolTip(4, r.get("size_tip", ""))
+            it.setToolTip(5, r.get("encoded_tip", ""))
         for c in range(len(self.DISC_COLUMNS)):
             self.disc_tree.resizeColumnToContents(c)
         self._show_track_cards(rows, titles)

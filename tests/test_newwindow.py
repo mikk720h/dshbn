@@ -118,13 +118,18 @@ class NewViewHelperTests(unittest.TestCase):
             j1.dst = str(done)
             j2 = _job("j2", "Show S01E02 Two", "running", key="k2")
             j2.dst = str(Path(tmp) / "ep2.mkv")
-            rows = newview.disc_rows([p1, p2], [j1, j2], ripping=False, key=lambda t: f"k{t.id}")
-            self.assertEqual(rows[0]["size"], "8.00 GB → 3 MB")
-            self.assertEqual(rows[0]["size_tip"], "On the disc: 8.00 GB  ·  encoded: 3 MB")
-            self.assertEqual((rows[1]["size"], rows[1].get("size_tip", "")), ("8.00 GB", ""))
-            done.unlink()                                  # moved away: the disc's size again
+            (Path(tmp) / "ep2.incomplete.mkv").write_bytes(b"x" * (1024 ** 2))     # HandBrake's part so far
+            j3 = _job("j3", "Show S01E03 Three", "pending", key="k3")
+            j3.dst = str(Path(tmp) / "ep3.mkv")
+            p3 = _plan("S01E03", "Three", 43, tid=3)
+            rows = newview.disc_rows([p1, p2, p3], [j1, j2, j3], ripping=False, key=lambda t: f"k{t.id}")
+            self.assertEqual([r["size"] for r in rows], ["8.00 GB", "8.00 GB", ""])   # the disc's size stays
+            self.assertEqual([r["encoded"] for r in rows], ["3 MB", "1 MB…", ""])
+            self.assertEqual(rows[0]["encoded_tip"], "The file in your library · 0% of the 8.00 GB on the disc")
+            self.assertTrue(rows[1]["encoded_tip"].startswith("Written so far"))
+            done.unlink()                                  # moved away: nothing to show
             rows = newview.disc_rows([p1], [j1], ripping=False, key=lambda t: f"k{t.id}")
-            self.assertEqual(rows[0]["size"], "8.00 GB")
+            self.assertEqual(rows[0]["encoded"], "")
 
     @unittest.skipUnless(HAVE_QT, "PySide6 missing")
     def test_wrong_film_dialog(self):
@@ -403,12 +408,12 @@ eject_when_done = false
         win._refresh_new([])
         tree = win.disc_tree
         self.assertEqual(tree.topLevelItemCount(), 2)
-        row = [tree.topLevelItem(0).text(c) for c in range(8)]
-        self.assertEqual(row[1:6], ["t01", "S01E05 Safe", "43:58", "1.94 GB", "8"])
-        self.assertTrue(row[6].startswith("EN 5.1 · DA 2.0"))
+        row = [tree.topLevelItem(0).text(c) for c in range(9)]
+        self.assertEqual(row[1:7], ["t01", "S01E05 Safe", "43:58", "1.94 GB", "", "8"])   # Encoded: not yet
+        self.assertTrue(row[7].startswith("EN 5.1 · DA 2.0"))
         self.assertEqual(tree.topLevelItem(0).checkState(0), Qt.Checked)
         self.assertEqual(tree.topLevelItem(1).text(2), "Same as t01")
-        self.assertEqual(tree.topLevelItem(1).text(7), "left out")
+        self.assertEqual(tree.topLevelItem(1).text(8), "left out")
         self.assertIn("1 of 3 picked", win.disc_head.text())
         self.assertEqual(win.disc_show_all.text(), "Show all 3")
         win.disc_show_all.setChecked(True)                               # the short clip too
