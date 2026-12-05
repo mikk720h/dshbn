@@ -2,6 +2,29 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.8.5 — 2026-12-05
+
+### Added
+- **Films named from a disc label of initials**: `JD_MTM_EURO` is now *Jeff Dunham: Minding the Monsters* (2012).
+  When the label reads as initials, DiscRip looks for a title with those initials whose length fits the main
+  title. IMDb's TV specials and videos are now in its data too (most stand-up and concert DVDs); the IMDb data
+  is downloaded again once for that.
+- **Wrong film?** by the poster for film discs: search TMDB/IMDb, paste an IMDb number, or use the name just as
+  you typed it. The file and folder get the new name (with its ids), also when you pick it while the disc rips,
+  and the disc remembers it, so it is named right the next time it goes in.
+- **Encoded column** in the This disc table: the file's size while it encodes and when it's done (hover for how
+  much of the disc's size that is). Size shows the size on the disc again.
+- **A disc going in is noticed at once** (Windows device events) instead of the drive being checked every few
+  seconds.
+
+### Fixed
+- **A season showed one episode too many** (Heroes season 1: 24 instead of 23), with the extra one always
+  "missing". IMDb lists an unaired pilot as episode 0; episodes are now counted by their numbers.
+- A disc named only after its label ("Jd Mtm Euro") was remembered with that name, so it was never looked up
+  again. Such a name is no longer kept, and an old one is looked up again.
+- `SCN`, `EUR`, `EURO` and `EUROPE` in a disc label count as region words (`STORMVARSEL_SCN` reads *Stormvarsel*).
+- Looking a film up could crash when a label with a region code glued to it (`ALIENUS`) found nothing.
+
 ## v0.8.4 — 2026-12-05
 
 ### Added
