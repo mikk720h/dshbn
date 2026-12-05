@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import sys
 import threading
 import time
 from pathlib import Path
@@ -168,6 +169,7 @@ class MainWindow(QMainWindow):
         self.rip_thread: threading.Thread | None = None
         self.watching = False
         self._polling = False
+        self._was_busy = False
         self._quitting = False
         self.drives = []
         self.queue = EncodeQueue(cfg.state_dir / "queue.json")
@@ -186,9 +188,12 @@ class MainWindow(QMainWindow):
         if log.getEffectiveLevel() > logging.INFO:   # the Log tab shows INFO and up
             log.setLevel(logging.INFO)
 
+        # No checking the drive on a timer while idle: every check spins the disc up (a scan sound every few
+        # seconds). The drive is checked at start, after a rip / Watch, after Settings, and when Windows says a
+        # disc went in or came out (nativeEvent). Watch checks on its own, every poll_interval_seconds.
         self.poll_timer = QTimer(self)
+        self.poll_timer.setSingleShot(True)
         self.poll_timer.timeout.connect(self.poll_drives)
-        self.poll_timer.start(max(2, cfg.behavior.poll_interval_seconds) * 1000)
         self.delay_timer = QTimer(self)
         self.delay_timer.timeout.connect(self._tick_watch_later)
         self.delay_timer.start(1000)
@@ -1676,6 +1681,25 @@ class MainWindow(QMainWindow):
         if not self.watching:
             self.watch_btn.setEnabled(not busy and not missing)
             self.watch_btn.setToolTip(why or "Keep going: rip every disc you insert, eject it, encode in the background")
+        if self._was_busy and not busy:
+            self.poll_timer.start(1500)            # one look at the drive now the rip / Watch is over
+        self._was_busy = busy
+
+    def nativeEvent(self, event_type, message):
+        """Windows tells every window when a disc goes in or comes out: check the drive once then,
+        instead of asking MakeMKV every few seconds (which spins the disc)."""
+        if sys.platform == "win32" and bytes(event_type) == b"windows_generic_MSG":
+            try:
+                import ctypes
+                from ctypes import wintypes
+                msg = wintypes.MSG.from_address(int(message))
+                # WM_DEVICECHANGE, DBT_DEVICEARRIVAL / DBT_DEVICEREMOVECOMPLETE, a volume (DBT_DEVTYP_VOLUME)
+                if msg.message == 0x0219 and msg.wParam in (0x8000, 0x8004) and msg.lParam:
+                    if ctypes.c_uint32.from_address(msg.lParam + 4).value == 2:
+                        self.poll_timer.start(2000)    # a moment for the drive to settle; repeats coalesce
+            except Exception:  # noqa: BLE001 - never let a stray message break the window
+                pass
+        return False, 0                                # Qt handles the message as usual
 
     def _report_tools(self):
         """Refresh the setup checklist; Rip/Watch only work once everything required is there."""

@@ -1047,7 +1047,7 @@ class SettingsDialog(QDialog):
              combo("behavior", "window", "studio", ["studio", "new", "classic"])),
             ("Poster size (new window)", slider("behavior", "poster_size", 150, 80, 400, "px")),
             ("Encode while still ripping", check("behavior", "encode_while_ripping", False)),
-            ("Check drive every (s)", spin("behavior", "poll_interval_seconds", 5, 1, 600)),
+            ("Watch: check the drive every (s)", spin("behavior", "poll_interval_seconds", 5, 1, 600)),
             ("Keep the PC awake while ripping/encoding", check("behavior", "keep_awake", True)),
             ("Check each encode plays (start, middle, end; needs VLC)", check("behavior", "check_playback", True)),
             ("Look for tool updates once a week", check("behavior", "check_updates", True)),

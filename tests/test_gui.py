@@ -89,6 +89,23 @@ poll_interval_seconds = 2
         self.wait(lambda: "THE_MATRIX" in self.win.drive_status.text())
         self.assertEqual(self.win.source, "disc:0")
 
+    def test_idle_window_leaves_the_drive_alone_until_windows_says_a_disc_changed(self):
+        import ctypes
+        from ctypes import wintypes
+        self.wait(lambda: "THE_MATRIX" in self.win.drive_status.text())       # the one check at start
+        calls = []
+        with mock.patch.object(type(self.win), "poll_drives", lambda w: calls.append(1)):
+            end = time.monotonic() + 5                                         # 2 s interval in this config
+            while time.monotonic() < end:
+                self.app.processEvents()
+                time.sleep(0.05)
+            self.assertEqual(calls, [], "the idle window checked the drive on a timer")
+            if os.name == "nt":                                                # WM_DEVICECHANGE, a volume arrived
+                hdr = (ctypes.c_uint32 * 3)(12, 2, 0)
+                msg = wintypes.MSG(None, 0x0219, 0x8000, ctypes.addressof(hdr), 0, wintypes.POINT(0, 0))
+                self.win.nativeEvent(b"windows_generic_MSG", ctypes.addressof(msg))
+                self.wait(lambda: calls == [1], timeout=5)
+
     def test_rip_and_encode_movie(self):
         self.win.start_rip()
         self.wait(lambda: self.win.rip_thread is None and "Ripped" in self.win.rip_label.text())

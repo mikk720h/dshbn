@@ -76,16 +76,50 @@ def _hold_off(busy: Callable[[], bool] | None, said: list[bool]) -> bool:
     return True
 
 
+# With Windows disc events, the drive is only asked again when a disc went in or out, or after this long
+# anyway (a missed event); SETTLE gives the drive a moment to mount the disc first.
+FALLBACK_SECONDS = 300.0
+SETTLE_SECONDS = 2.0
+
+
+def _events():
+    from discrip import discevents
+    return discevents.listener()
+
+
+def _look(tool: Tool, source: str, events) -> Drive | None:
+    """Ask MakeMKV about the drive (this spins the disc up). Events from now on count for the next wait."""
+    if events is not None:
+        events.changed.clear()
+    return _drive_for(tool, source)
+
+
+def _wait_for_change(interval: float, stop: threading.Event, events) -> None:
+    """Until the next look at the drive: `interval` without events; with them, until Windows says a disc
+    went in or out (or FALLBACK_SECONDS, or stop)."""
+    if events is None:
+        stop.wait(interval)
+        return
+    waited = 0.0
+    while not stop.is_set() and waited < FALLBACK_SECONDS:
+        if events.changed.wait(0.5):
+            stop.wait(SETTLE_SECONDS)
+            return
+        waited += 0.5
+
+
 def wait_for_disc(tool: Tool, source: str, interval: float, stop: threading.Event,
                   busy: Callable[[], bool] | None = None) -> Drive | None:
-    """Poll `makemkvcon info disc:9999` until the drive has a disc. None if stopped.
-    `busy`: True while another process is ripping (the drive is left alone then)."""
+    """Wait until the drive has a disc (`makemkvcon info disc:9999`). None if stopped. On Windows the
+    drive is only asked again when Windows says a disc went in or out, so a disc lying in the drive
+    isn't spun up every few seconds. `busy`: True while another process is ripping (drive left alone)."""
     announced, holding = False, [False]
+    events = _events()
     while not stop.is_set():
         if _hold_off(busy, holding):
             stop.wait(interval)
             continue
-        drive = _drive_for(tool, source)
+        drive = _look(tool, source, events)
         if drive is None and not announced:
             log.warning("Drive %s not found; still waiting", source)
         elif drive and drive.has_disc:
@@ -93,7 +127,7 @@ def wait_for_disc(tool: Tool, source: str, interval: float, stop: threading.Even
         if not announced:
             log.info("Waiting for a disc in %s ...", drive.drive_name if drive else source)
             announced = True
-        stop.wait(interval)
+        _wait_for_change(interval, stop, events)
     return None
 
 
@@ -101,14 +135,15 @@ def wait_for_removal(tool: Tool, source: str, previous: Drive, interval: float, 
                      busy: Callable[[], bool] | None = None) -> None:
     """Don't rip the same disc twice if ejecting failed: wait until it's gone or changed."""
     announced, holding = False, [False]
+    events = _events()
     while not stop.is_set():
         if _hold_off(busy, holding):
             stop.wait(interval)
             continue
-        drive = _drive_for(tool, source)
+        drive = _look(tool, source, events)
         if drive is None or not drive.has_disc or drive.disc_name != previous.disc_name:
             return
         if not announced:
             log.info("Remove the disc to continue (or insert the next one).")
             announced = True
-        stop.wait(interval)
+        _wait_for_change(interval, stop, events)

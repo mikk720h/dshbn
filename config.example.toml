@@ -124,7 +124,7 @@ window = "studio"                  # "new" = v0.6 window, "classic" = as up to v
 delete_raw_after_encode = true
 eject_when_done = true
 naming = "{title} ({year})"        # " ()" is dropped automatically when the year is unknown
-poll_interval_seconds = 5          # how often 'discrip watch' checks the drive
+poll_interval_seconds = 5          # how often Watch checks the drive (Windows: only when a disc goes in/out, or every 5 min)
 # false = rip every title of a disc first, eject, then encode: the disc comes out as soon as
 # possible. An encode already running from the previous disc is paused (frozen in place) while
 # the disc rips and carries on afterwards. true = encode while ripping, nothing is paused.

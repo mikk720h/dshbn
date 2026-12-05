@@ -47,3 +47,6 @@ updates._fetch = _no_network
 import os
 
 os.environ.setdefault("DISCRIP_OFFLINE", "1")      # the tests never download IMDb's data files
+
+# The fake MakeMKV changes discs without Windows hearing of it: Watch checks the drive on its timer in tests.
+os.environ["DISCRIP_DISC_EVENTS"] = "0"

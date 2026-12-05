@@ -34,7 +34,7 @@ before; 101 onwards are new. Sizes: **S** = under an hour, **M** = a few hours, 
 110. Audio-CD mode: rip music CDs to FLAC with track names. **L**
 111. Batch-rip a folder of ISO files overnight. **M**
 112. Rip BDMV/VIDEO_TS folders from a network share. **S**
-113. Notice a disc being inserted instantly (Windows device events) instead of polling. **M**
+113. ~~Notice a disc being inserted instantly (Windows device events) instead of polling.~~ Done (v0.8.5). **M**
 114. Drive health over time: failed reads per drive, warn when a drive gets worse. **M**
 115. Show whether LibreDrive is active (needed for UHD). **S**
 116. Archive mode: a full decrypted disc backup, untouched. **M**
