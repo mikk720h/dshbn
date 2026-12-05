@@ -201,9 +201,10 @@ in the background and refreshed weekly; until they are in, IMDb simply has no an
 | `discrip gui` | Desktop GUI |
 
 Results: `D:/Movies/Alien (1979)/Alien (1979).mkv`, `D:/TV/Matador/Matador - S01E03 - Title.mkv`.
-A movie's folder also gets its TMDB id, `Alien (1979) [tmdbid-348]` (Jellyfin's style; `[behavior] folder_ids =
-"plex"` writes `{tmdb-348}`, `"none"` leaves it out), so the media server can't mix it up with a film of the
-same name. Renaming a film (**Rename…**) drops the old id with the old name.
+A movie's folder also gets its IMDb and TMDB ids next to the year, `Alien (1979) [imdbid-tt0078748] [tmdbid-348]`
+(Jellyfin's style; `[behavior] folder_ids = "plex"` writes `{imdb-tt0078748} {tmdb-348}`, `"none"` leaves them out),
+so the media server can't mix it up with a remake or a film of the same name. The IMDb number comes from TMDB, or
+from IMDb's own data files (same name and year) when there is no TMDB key. Renaming a film (**Rename…**) drops the old id with the old name.
 The raw MKV is deleted only after the encode is **verified** (it exists, has the right length and the right
 tracks). If verification fails, the encode is kept as `*.CHECK-ME.mkv` and the raw file stays.
 

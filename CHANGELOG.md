@@ -2,6 +2,15 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.8.4 — 2026-12-05
+
+### Added
+- **The IMDb number in the movie folder name**, next to the year and the TMDB id:
+  `Alien (1979) [imdbid-tt0078748] [tmdbid-348]` (Plex: `{imdb-tt0078748} {tmdb-348}`), so Jellyfin can't
+  mistake a film for a remake or another film with the same title. The number comes from TMDB, or from
+  IMDb's own data files (same name and same year) when there is no TMDB key; when neither is sure, it is
+  left out. `[behavior] folder_ids = "none"` still leaves all ids out.
+
 ## v0.8.3 — 2026-11-30
 
 ### Fixed

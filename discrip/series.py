@@ -1171,6 +1171,23 @@ def tmdb_by_imdb(api_key: str, kind: str, imdb_id: str, fetch: Callable | None =
     return out
 
 
+def tmdb_imdb_id(api_key: str, kind: str, tmdb_id: int | None, fetch: Callable | None = None) -> str:
+    """The IMDb number ("tt0078748") TMDB has for a film or show; "" when it has none. Never raises."""
+    if not api_key or not tmdb_id:
+        return ""
+    fetch = fetch or _urllib_fetch
+    headers, key_param = _tmdb_auth(api_key)
+    try:
+        q = urllib.parse.urlencode(key_param)
+        data = json.loads(fetch(f"{TMDB_API}/{kind}/{tmdb_id}/external_ids" + (f"?{q}" if q else ""),
+                                None, headers, 10))
+    except Exception as exc:  # noqa: BLE001 - optional, never fatal
+        log.info("TMDB: the IMDb number of %s %s couldn't be fetched: %s", kind, tmdb_id, exc)
+        return ""
+    m = IMDB_ID_RE.fullmatch(str(data.get("imdb_id") or ""))
+    return m.group(1) if m else ""
+
+
 def tmdb_image(poster_path: str, fetch: Callable | None = None) -> bytes:
     """A small poster by its TMDB path; b"" when there is none. Never raises."""
     if not poster_path:

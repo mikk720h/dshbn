@@ -7,7 +7,7 @@ English by default), compresses them with **your own HandBrake preset**, and fil
 Jellyfin like:
 
 ```
-D:/Movies/Alien (1979) [tmdbid-348]/Alien (1979).mkv
+D:/Movies/Alien (1979) [imdbid-tt0078748] [tmdbid-348]/Alien (1979).mkv
 D:/TV/Matador/Matador - S01E03 - Title.mkv
 ```
 
@@ -31,7 +31,7 @@ it rips, ejects and encodes in the background while you put in the next one.
   title is taken) or gets flagged.
 - **Films on two discs** (old DVDs of long films) become part1 and part2, and are joined into one file when
   both are encoded.
-- **The TMDB id in the folder name** (`[tmdbid-348]`), so Jellyfin or Plex never mix up namesakes.
+- **The IMDb and TMDB ids in the folder name** (`[imdbid-tt0078748] [tmdbid-348]`), next to the year, so Jellyfin or Plex never mix up namesakes or remakes.
 - **Posters** of the movie or show while it rips and encodes.
 
 ### TV series

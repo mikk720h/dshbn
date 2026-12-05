@@ -1035,7 +1035,7 @@ class SettingsDialog(QDialog):
         ), "Identify && series")
         tabs.addTab(page(
             ("Movie file name", line("behavior", "naming", "{title} ({year})")),
-            ("TMDB id in the movie folder (jellyfin: [tmdbid-348], plex: {tmdb-348})",
+            ("IMDb + TMDB ids in the movie folder (jellyfin: [imdbid-tt0078748] [tmdbid-348], plex: {imdb-…} {tmdb-…})",
              combo("behavior", "folder_ids", "jellyfin", ["jellyfin", "plex", "none"])),
             ("Delete raw rip after a verified encode", check("behavior", "delete_raw_after_encode", True)),
             ("Eject when done", check("behavior", "eject_when_done", True)),

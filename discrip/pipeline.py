@@ -163,6 +163,19 @@ COUNTRY_LANGUAGES = {
 }
 
 
+def film_imdb_id(cfg, name: str, year: int | None, tmdb_id: int | None, fetch=None) -> str:
+    """The film's IMDb number for its folder name ("tt0078748"): TMDB's, else IMDb's own data files
+    (the exact name and the same year, most votes). "" when unsure: no year, no name, no match."""
+    from discrip import imdb
+    if cfg.behavior.folder_ids == "none" or not name:
+        return ""
+    found = series.tmdb_imdb_id(cfg.tmdb.api_key, "movie", tmdb_id, fetch) if cfg.tmdb.api_key else ""
+    if not found and cfg.imdb.enabled and year:
+        hits = [t for t in imdb.search(cfg.cache_dir, name, "movie") if t.year == year]
+        found = max(hits, key=lambda t: t.votes).imdb_id if hits else ""
+    return found
+
+
 def _imdb_to_tmdb(api_key: str, cache_dir, name: str, kind: str, year: int | None, fetch) -> int | None:
     """TMDB's id of the film/show IMDb finds for a name (when TMDB's own name search finds nothing):
     IMDb's best match (exact name, the year if known, most votes), looked up on TMDB by its IMDb id."""
@@ -937,7 +950,8 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
                                                               tmdb_id) if cfg.tmdb.api_key and title_name \
             else ("", "", None)
         tag = f"{display} — {original_title}" if differs(original_title, title_name) else ""
-        folder_tag = id_tag(cfg.behavior.folder_ids, found_id) if title_name else ""
+        folder_tag = id_tag(cfg.behavior.folder_ids, found_id,
+                            film_imdb_id(cfg, title_name, year, found_id)) if title_name else ""
         return [dict(title=t, dst=dst, display=display, name=title_name, year=year, original=original,
                      title_tag=tag, flag=flag, note=note)
                 for t, dst in plan_movie_outputs(base or cfg.paths.output_dir, display, ext, titles, editions,
@@ -1702,7 +1716,8 @@ def _name_films(cfg, ui, sc, session, plans) -> dict:
         original, original_title, found_id = series.tmdb_info(cfg.tmdb.api_key, "movie", name, year) \
             if cfg.tmdb.api_key and name else ("", "", None)
         dst = plan_movie_outputs(cfg.paths.output_dir, display, ext, [p.title], {},
-                                 id_tag(cfg.behavior.folder_ids, found_id))[0][1]
+                                 id_tag(cfg.behavior.folder_ids, found_id,
+                                        film_imdb_id(cfg, name, year, found_id)))[0][1]
         log.info("Film %d of %d on '%s': %s", n, len(plans), sc.label, display)
         out[p.title.id] = dict(dst=dst, display=display, name=name, year=year, flag=flag,
                                note=f"film {n} of {len(plans)}", preset_file=preset_file, preset_name=preset_name,

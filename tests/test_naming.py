@@ -77,12 +77,44 @@ class FolderIdTests(unittest.TestCase):
         self.assertEqual(id_tag("jellyfin", 348), " [tmdbid-348]")
         self.assertEqual(id_tag("plex", 348), " {tmdb-348}")
         self.assertEqual((id_tag("none", 348), id_tag("jellyfin", None)), ("", ""))
-        for name in ("Alien (1979) [tmdbid-348]", "Alien (1979) {tmdb-348}", "Alien (1979)"):
+        self.assertEqual(id_tag("jellyfin", 348, "tt0078748"), " [imdbid-tt0078748] [tmdbid-348]")
+        self.assertEqual(id_tag("plex", 348, "tt0078748"), " {imdb-tt0078748} {tmdb-348}")
+        self.assertEqual(id_tag("jellyfin", None, "tt0078748"), " [imdbid-tt0078748]")
+        self.assertEqual(id_tag("none", 348, "tt0078748"), "")
+        for name in ("Alien (1979) [tmdbid-348]", "Alien (1979) {tmdb-348}", "Alien (1979)",
+                     "Alien (1979) [imdbid-tt0078748] [tmdbid-348]", "Alien (1979) {imdb-tt0078748} {tmdb-348}"):
             self.assertEqual(strip_id(name), "Alien (1979)")
 
     def test_folder_gets_the_tag_file_does_not(self):
         out = plan_movie_outputs(Path("M"), "Alien (1979)", "mkv", [make_title(0, 7000)], {}, " [tmdbid-348]")
         self.assertEqual(out[0][1], Path("M") / "Alien (1979) [tmdbid-348]" / "Alien (1979).mkv")
+
+
+class FilmImdbIdTests(unittest.TestCase):
+    def cfg(self, key="", style="jellyfin"):
+        from types import SimpleNamespace as NS
+        return NS(behavior=NS(folder_ids=style), tmdb=NS(api_key=key), imdb=NS(enabled=True), cache_dir=Path("."))
+
+    def test_from_tmdb(self):
+        from discrip.pipeline import film_imdb_id
+        seen = []
+
+        def fetch(url, *a):
+            seen.append(url)
+            return '{"imdb_id": "tt0078748"}'
+        self.assertEqual(film_imdb_id(self.cfg("KEY"), "Alien", 1979, 348, fetch), "tt0078748")
+        self.assertIn("/movie/348/external_ids", seen[0])
+
+    def test_from_imdb_files_needs_the_same_year(self):
+        from unittest import mock
+        from discrip import imdb, pipeline
+        hits = [imdb.ImdbTitle("tt9999999", "movie", "Alien", 2025, 100, 50),
+                imdb.ImdbTitle("tt0078748", "movie", "Alien", 1979, 117, 900000)]
+        with mock.patch.object(imdb, "search", return_value=hits):
+            self.assertEqual(pipeline.film_imdb_id(self.cfg(), "Alien", 1979, None), "tt0078748")
+            self.assertEqual(pipeline.film_imdb_id(self.cfg(), "Alien", 1990, None), "")
+            self.assertEqual(pipeline.film_imdb_id(self.cfg(), "Alien", None, None), "")
+            self.assertEqual(pipeline.film_imdb_id(self.cfg(style="none"), "Alien", 1979, None), "")
 
 
 if __name__ == "__main__":

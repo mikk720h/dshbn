@@ -128,18 +128,24 @@ def movie_name(template: str, *, override: str = "", year_override: int | None =
 
 
 ID_STYLES = ("jellyfin", "plex", "none")
-_ID_TAG = re.compile(r"\s*(?:\[(?:tmdbid|imdbid)[-=][^\]]+\]|\{(?:tmdb|imdb)-[^}]+\})\s*$", re.IGNORECASE)
+_ID_TAG = re.compile(r"(?:\s*(?:\[(?:tmdbid|imdbid)[-=][^\]]+\]|\{(?:tmdb|imdb)-[^}]+\}))+\s*$", re.IGNORECASE)
 
 
-def id_tag(style: str, tmdb_id: int | None) -> str:
-    """The TMDB id the way Jellyfin (' [tmdbid-348]') or Plex (' {tmdb-348}') reads it in a folder name."""
-    if not tmdb_id or style == "none":
+def id_tag(style: str, tmdb_id: int | None, imdb_id: str | None = None) -> str:
+    """The film's IMDb and TMDB ids the way Jellyfin (' [imdbid-tt0078748] [tmdbid-348]') or Plex
+    (' {imdb-tt0078748} {tmdb-348}') reads them in a folder name; either may be missing."""
+    if style == "none":
         return ""
-    return f" {{tmdb-{tmdb_id}}}" if style == "plex" else f" [tmdbid-{tmdb_id}]"
+    tags = []
+    if imdb_id:
+        tags.append(f"{{imdb-{imdb_id}}}" if style == "plex" else f"[imdbid-{imdb_id}]")
+    if tmdb_id:
+        tags.append(f"{{tmdb-{tmdb_id}}}" if style == "plex" else f"[tmdbid-{tmdb_id}]")
+    return "".join(f" {t}" for t in tags)
 
 
 def strip_id(folder_name: str) -> str:
-    """'Alien (1979) [tmdbid-348]' -> 'Alien (1979)'."""
+    """'Alien (1979) [imdbid-tt0078748] [tmdbid-348]' -> 'Alien (1979)'."""
     return _ID_TAG.sub("", folder_name)
 
 

@@ -232,8 +232,9 @@ class BehaviorConfig:
     keep_awake: bool = True              # the PC doesn't go to sleep while ripping or encoding
     check_playback: bool = True          # play a moment at the start, middle and end of each encode (VLC)
     check_updates: bool = True           # look for new MakeMKV / HandBrake / MKVToolNix once a week
-    # The film's TMDB id in its folder name, so Jellyfin/Plex can't mix it up with a namesake:
-    # "jellyfin" -> "Alien (1979) [tmdbid-348]", "plex" -> "Alien (1979) {tmdb-348}", "none"
+    # The film's IMDb and TMDB ids in its folder name, so Jellyfin/Plex can't mix it up with a namesake
+    # or a remake: "jellyfin" -> "Alien (1979) [imdbid-tt0078748] [tmdbid-348]",
+    # "plex" -> "Alien (1979) {imdb-tt0078748} {tmdb-348}", "none"
     folder_ids: str = "jellyfin"
     find_short_films: bool = True        # a bonus short film on a movie disc (Paperman on Wreck-It Ralph):
                                          # ripped as a film of its own, nothing asked (needs [tmdb] api_key)
