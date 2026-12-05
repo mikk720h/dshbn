@@ -126,6 +126,20 @@ class NewViewHelperTests(unittest.TestCase):
             rows = newview.disc_rows([p1], [j1], ripping=False, key=lambda t: f"k{t.id}")
             self.assertEqual(rows[0]["size"], "8.00 GB")
 
+    @unittest.skipUnless(HAVE_QT, "PySide6 missing")
+    def test_wrong_film_dialog(self):
+        from discrip.gui.newview import WrongShowDialog
+        QApplication.instance() or QApplication([])
+        typed = {"id": None, "name": "Jeff Dunham: Minding the Monsters", "year": 2012, "original": "",
+                 "poster_path": "", "overview": "Just as you typed it", "mark": "typed"}
+        dlg = WrongShowDialog("Jd Mtm Euro", lambda q: [typed], lambda p: b"", kind="movie")
+        self.assertEqual(dlg.windowTitle(), "Wrong film")
+        dlg.show_found([typed])
+        self.assertIn("as you typed it", dlg.list.item(0).text())
+        dlg.list.setCurrentRow(0)
+        self.assertEqual(dlg.choice()["name"], "Jeff Dunham: Minding the Monsters")
+        dlg.close()
+
     def test_film_disc_rows(self):
         from discrip.gui import newview
         rows = newview.disc_rows([], [_job("m", "Alien (1979)", "pending", kind="movie")], ripping=False)
@@ -488,7 +502,7 @@ eject_when_done = false
         win = self._open()
         self.assertFalse(win.wrong_btn.isVisibleTo(win))
         win._on_identified("Alien", 1979, "movie")
-        self.assertFalse(win.wrong_btn.isVisibleTo(win))           # films: not this button
+        self.assertTrue(win.wrong_btn.isVisibleTo(win))            # films too: Wrong film
         win._on_identified("Firefly", 2025, "tv")
         self.assertTrue(win.wrong_btn.isVisibleTo(win))
         pick = {"id": 1437, "name": "Firefly", "year": 2002}

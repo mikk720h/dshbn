@@ -117,5 +117,14 @@ class FilmImdbIdTests(unittest.TestCase):
             self.assertEqual(pipeline.film_imdb_id(self.cfg(style="none"), "Alien", 1979, None), "")
 
 
+class LabelInitialsTests(unittest.TestCase):
+    def test_initials_or_words(self):
+        from discrip.naming import label_initials
+        self.assertEqual(label_initials("JD_MTM_EURO"), "JDMTM")       # EURO: a region, not a word of the title
+        self.assertEqual(label_initials("LOTR_FOTR_DISC1"), "LOTRFOTR")
+        for words in ("THE_MATRIX", "ALIEN", "HEROES", "UP", "STAR_WARS_1977", ""):
+            self.assertEqual(label_initials(words), "", words)
+
+
 if __name__ == "__main__":
     unittest.main()

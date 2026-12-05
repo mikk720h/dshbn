@@ -19,8 +19,8 @@ from discrip.config import Config, describe_extra
 from discrip.jobqueue import DONE, FAILED, HELD, PENDING, EncodeQueue, Job, move_output, move_output_later
 from discrip.logsetup import log
 from discrip.progress import fmt_duration
-from discrip.naming import (clean_label, edition_label, format_name, id_tag, long_path, movie_name, plan_movie_outputs,
-                            safe_name)
+from discrip.naming import (clean_label, edition_label, format_name, id_tag, label_initials, long_path, movie_name,
+                            plan_movie_outputs, safe_name)
 from discrip.thediscdb import TheDiscDB
 from discrip.titlepick import (FEATURE_MIN, Film, KnownDiscs, Pick, TitlePickError, extra_reason, find_by_source,
                                is_other_film, match_db_titles, other_films, remember)
@@ -886,6 +886,13 @@ def backup_name(cfg, sc, pick):
     glued = series.show_variants(sc.label)[1:]       # 'ALIENUS': a region code glued to the name
     if not found and glued:
         found = lookup.find_movie(cfg, glued[0], duration)
+    letters = label_initials(sc.label)               # 'JD_MTM_EURO': Jeff Dunham: Minding the Monsters
+    if not found and letters:
+        found = lookup.find_by_initials(cfg, letters, duration)
+        if found:
+            log.info("The disc name %r reads as initials (%s): %s (%s) has them and the length fits; "
+                     "not right? Wrong film? picks another", sc.label, letters, found.name, found.year or "?")
+    if found:
         log.info("Name from %s: %s (%s)%s", found.source, found.name, found.year or "year unknown",
                  f", {found.minutes} min" if found.minutes else "")
     elif query:
@@ -1878,6 +1885,51 @@ def other_shows(cfg: Config, session: series.Session, query: str = "", fetch=Non
         else:
             others.append(c)
     return now + others[:5] + newer[:3]
+
+
+def film_candidates(cfg: Config, query: str, fetch=None) -> list[dict]:
+    """The Wrong film list for a name (or an IMDb number / link): TMDB's films, else IMDb's (its data
+    files: no posters), and last the name just as you typed it (marked "typed"), so a film nobody
+    lists can still be named. [{"id", "name", "year", "original", "poster_path", "overview", "imdb"?}]"""
+    from discrip import imdb
+    query = (query or "").strip()
+    if not query:
+        return []
+    m = series.IMDB_ID_RE.search(query)
+    if m:
+        found = series.tmdb_by_imdb(cfg.tmdb.api_key, "movie", query, fetch)
+    else:
+        found = series.tmdb_candidates(cfg.tmdb.api_key, "movie", query, fetch, limit=8)
+    if not found and cfg.imdb.enabled:
+        hits = [t for t in imdb.search(cfg.cache_dir, query, "movie")][:8] if not m else []
+        found = [{"id": None, "name": t.title, "year": t.year, "original": "", "poster_path": "",
+                  "overview": f"IMDb · {t.minutes} min" if t.minutes else "IMDb", "imdb": t.imdb_id} for t in hits]
+    if not m:
+        _, name, year = movie_name(cfg.behavior.naming, override=query)
+        if not any(c["name"].casefold() == name.casefold() and (not year or c["year"] == year) for c in found):
+            found.append({"id": None, "name": name, "year": year, "original": "", "poster_path": "",
+                          "overview": "Just as you typed it", "mark": "typed"})
+    return found
+
+
+def rename_film(cfg: Config, queue, job, old_name: str, choice: dict) -> str:
+    """Wrong film: one film job of the disc gets the film picked (its folder too, with the new film's
+    ids: "Jeff Dunham - Minding the Monsters (2012) [imdbid-tt2461736]"). An edition keeps its
+    " - Extended" ending. A file already encoded is moved; one encoding now moves when it's done."""
+    from discrip.jobqueue import move_output_later
+    from discrip.naming import strip_id
+    name, year = choice["name"], choice.get("year")
+    display = format_name(cfg.behavior.naming, name, year)
+    old = Path(job.dst)
+    ending = old.stem[len(safe_name(old_name)):] if old.stem.startswith(safe_name(old_name)) else ""
+    folder = old.parent
+    own_folder = strip_id(folder.name) == safe_name(old_name)
+    if own_folder:
+        tmdb_id = choice.get("id")
+        imdb_id = choice.get("imdb") or film_imdb_id(cfg, name, year, tmdb_id)
+        folder = folder.parent / (safe_name(display) + id_tag(cfg.behavior.folder_ids, tmdb_id, imdb_id))
+    new = folder / f"{safe_name(display + ending)}{old.suffix}"
+    return move_output_later(queue, job, new, label=new.stem, cleanup_levels=1 if own_folder else 0)
 
 
 _JOB_CODE_RE = re.compile(r"\bS(\d{2})E(\d{2,3})(?:-E(\d{2,3}))?\b")

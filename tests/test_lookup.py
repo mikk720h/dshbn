@@ -23,9 +23,13 @@ BASICS = [
     "tt0721113\ttvEpisode\tTake care of yourself\tTake care of yourself\t0\t1995\t\\N\t24\tAnimation",
     "tt5555555\ttvSeries\tObscure Show\tObscure Show\t0\t2001\t2002\t30\tDrama",
     "tt5555556\ttvEpisode\tPilot\tPilot\t0\t2001\t\\N\t30\tDrama",
+    "tt2461736\ttvSpecial\tJeff Dunham: Minding the Monsters\tJeff Dunham: Minding the Monsters\t0\t2012\t\\N\t80\tComedy",
+    "tt1143143\ttvSpecial\tJeff Dunham: Spark of Insanity\tJeff Dunham: Spark of Insanity\t0\t2007\t\\N\t80\tComedy",
+    "tt7777777\tvideo\tJust Don't Mess The Machine\tJust Don't Mess The Machine\t0\t2003\t\\N\t131\tAction",
 ]
 RATINGS = ["tconst\taverageRating\tnumVotes", "tt0084787\t8.2\t480000", "tt0905372\t6.2\t140000",
-           "tt0169858\t8.1\t60000", "tt0112159\t8.5\t90000", "tt5555555\t5.0\t12"]
+           "tt0169858\t8.1\t60000", "tt0112159\t8.5\t90000", "tt5555555\t5.0\t12",
+           "tt2461736\t7.3\t3100", "tt7777777\t4.0\t40"]
 EPISODES = ["tconst\tparentTconst\tseasonNumber\tepisodeNumber",
             "tt0721111\ttt0112159\t1\t1", "tt0721112\ttt0112159\t1\t2", "tt0721113\ttt0112159\t1\t3",
             "tt5555556\ttt5555555\t1\t1"]
@@ -76,6 +80,25 @@ class ImdbIndexTests(unittest.TestCase):
         self.assertFalse(imdb.has_episodes(self.cache))
         self.assertTrue(imdb.ensure_index(self.cache, background=False, fetch=fake_files))
         self.assertTrue(imdb.has_episodes(self.cache))
+
+    def test_tv_specials_and_videos_found_by_initials(self):
+        hit = imdb.search(self.cache, "Jeff Dunham: Minding the Monsters")[0]
+        self.assertEqual((hit.kind, hit.year, hit.minutes), ("movie", 2012, 80))     # a tvSpecial counts as a film
+        self.assertEqual([t.imdb_id for t in imdb.by_initials(self.cache, "JDMTM", 80)], ["tt2461736"])  # not the 131 min one
+        self.assertEqual([t.imdb_id for t in imdb.by_initials(self.cache, "JDMTM", 130)], ["tt7777777"])
+        self.assertEqual(imdb.by_initials(self.cache, "JDSOI", 40), [])               # wrong length
+        self.assertIn("LOTRFOTR", imdb.initials("The Lord of the Rings: The Fellowship of the Ring"))
+
+    def test_index_of_an_older_version_is_built_again(self):
+        import sqlite3
+        self.assertEqual(imdb.index_version(self.cache), imdb.INDEX_VERSION)
+        db = sqlite3.connect(imdb.index_path(self.cache))
+        db.execute("DROP TABLE meta")
+        db.commit()
+        db.close()
+        self.assertEqual(imdb.index_version(self.cache), 1)
+        self.assertTrue(imdb.ensure_index(self.cache, background=False, fetch=fake_files))
+        self.assertEqual(imdb.index_version(self.cache), imdb.INDEX_VERSION)
 
     def test_no_index_no_answer(self):
         self.assertEqual(imdb.search(Path(tempfile.mkdtemp()), "Alien"), [])
@@ -155,6 +178,37 @@ class LookupTests(unittest.TestCase):
         self.assertEqual(lookup.match_show_film(self.cfg, [unknown], 69 * 60), (unknown, None))
         off = replace(self.cfg, imdb=replace(self.cfg.imdb, enabled=False))
         self.assertEqual(lookup.match_show_film(off, [end], 87 * 60), (end, None))   # no IMDb: not confirmed
+
+    def test_disc_label_of_initials(self):
+        from types import SimpleNamespace as NS
+        from discrip.pipeline import backup_name
+        imdb.build_index(imdb.index_path(self.cfg.cache_dir), fake_files)
+        pick = NS(titles=[NS(duration=80 * 60 + 4)])
+        found = backup_name(self.cfg, NS(label="JD_MTM_EURO"), pick)
+        self.assertEqual((found.name, found.year), ("Jeff Dunham: Minding the Monsters", 2012))
+        self.assertIsNone(backup_name(self.cfg, NS(label="JD_MTM_EURO"), NS(titles=[NS(duration=45 * 60)])))
+        self.assertIsNone(backup_name(self.cfg, NS(label="QX_ZZZ"), pick))
+
+    def test_wrong_film_list_and_rename(self):
+        from types import SimpleNamespace as NS
+        from discrip import pipeline
+        imdb.build_index(imdb.index_path(self.cfg.cache_dir), fake_files)
+        found = pipeline.film_candidates(self.cfg, "Jeff Dunham: Minding the Monsters")
+        self.assertEqual([(c["name"], c.get("imdb"), c.get("mark")) for c in found],
+                         [("Jeff Dunham: Minding the Monsters", "tt2461736", None)])   # IMDb's; the typed name is the same
+        typed = pipeline.film_candidates(self.cfg, "My Home Video (2020)")
+        self.assertEqual([(c["name"], c["year"], c["mark"]) for c in typed], [("My Home Video", 2020, "typed")])
+        out = Path(self.cfg.paths.output_dir)
+        old = out / "Jd Mtm Euro" / "Jd Mtm Euro.mkv"
+        old.parent.mkdir(parents=True)
+        old.write_bytes(b"x")
+        job = NS(dst=str(old), label="Jd Mtm Euro", status="done", kind="movie")
+        queue = NS(update=lambda j, **kw: [setattr(j, k, v) for k, v in kw.items()])
+        pipeline.rename_film(self.cfg, queue, job, "Jd Mtm Euro", found[0])
+        self.assertEqual(Path(job.dst).parent.name, "Jeff Dunham - Minding the Monsters (2012) [imdbid-tt2461736]")
+        self.assertEqual(Path(job.dst).name, "Jeff Dunham - Minding the Monsters (2012).mkv")
+        self.assertTrue(Path(job.dst).is_file())
+        self.assertFalse(old.parent.exists())                                     # the old folder is gone
 
     def test_imdb_when_tmdb_knows_nothing(self):
         imdb.build_index(imdb.index_path(self.cfg.cache_dir), fake_files)

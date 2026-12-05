@@ -1207,9 +1207,12 @@ class MainWindow(QMainWindow):
             row.hide()
 
     def wrong_show(self):
-        """The poster shows another show than this disc's: pick the right one from a list of five."""
+        """The poster shows another show than this disc's: pick the right one from a list of five.
+        A film disc: Wrong film (wrong_film)."""
         from discrip import series
         from discrip.gui.newview import WrongShowDialog
+        if (self._disc or {}).get("kind") == "movie":
+            return self.wrong_film()
         s = self._store().active()
         if s is None:
             QMessageBox.information(self, "Wrong show", "There is no series session to change.")
@@ -1231,6 +1234,54 @@ class MainWindow(QMainWindow):
         if dlg.exec() != QDialog.Accepted or dlg.choice() is None:
             return
         self.use_show(dlg.choice())
+
+    def wrong_film(self):
+        """A film disc named wrong (or after its label, 'Jd Mtm Euro'): search for the right film, or
+        type its name. The disc's film files get the name now, or as soon as they are queued."""
+        from discrip import series
+        from discrip.gui.newview import WrongShowDialog
+        from discrip.naming import format_name
+        d = self._disc or {}
+        old = d.get("name") or ""
+        if not old:
+            return
+        cfg = self.cfg
+
+        def find(query):
+            try:
+                return pipeline.film_candidates(cfg, query)
+            except Exception as exc:  # noqa: BLE001 - shown as nothing found
+                log.info("Wrong film list: %s", exc)
+                return []
+        guessed = old + (f" ({d['year']})" if d.get("year") else "")
+        dlg = WrongShowDialog(guessed, find, series.tmdb_image, self, kind="movie")
+        if dlg.exec() != QDialog.Accepted or dlg.choice() is None:
+            return
+        choice = dlg.choice()
+        log.info("Wrong film: it is %s (%s)", choice["name"], choice.get("year") or "year unknown")
+        old_display = format_name(cfg.behavior.naming, old, d.get("year"))
+        self._film_choice = (old_display, choice, set(d.get("jobs") or []), d.get("since"))
+        self._on_identified(choice["name"], choice.get("year"), "movie", d.get("note", ""))
+        self._apply_film_choice()
+
+    def _apply_film_choice(self):
+        """The film picked under Wrong film, given to this disc's film jobs that still have the old
+        name; kept until the rip is over, so a film queued later is renamed too."""
+        from discrip.naming import safe_name
+        pick = getattr(self, "_film_choice", None)
+        if pick is None:
+            return
+        old_display, choice, ids, since = pick
+        for job in list(self.queue.jobs):
+            mine = job.id in ids if ids else bool(since and job.created >= since)
+            if mine and job.kind == "movie" and job.label.startswith(safe_name(old_display)):
+                try:
+                    log.info("  %s", pipeline.rename_film(self.cfg, self.queue, job, old_display, choice))
+                except (OSError, ValueError) as exc:
+                    log.warning("Wrong film: %s not renamed: %s", job.label, exc)
+        if self.rip_thread is None:
+            self._film_choice = None
+        self.refresh_queue()
 
     def use_show(self, choice):
         """The show picked under Wrong poster: handed to the running rip, or applied now. Picking
@@ -1945,6 +1996,7 @@ class MainWindow(QMainWindow):
 
     def _finish_rip(self, result, error):
         self.rip_thread = None
+        self._apply_film_choice()                      # Wrong film picked while it ripped: the films queued since
         self._rip_moved = None
         self._reread_since, self._rip_trouble = None, ""
         self._skip_title.take()                     # a Skip pressed as the rip ended: not for the next disc
@@ -2375,7 +2427,8 @@ class MainWindow(QMainWindow):
             box.setVisible(bool(info.get(key)))
         name = d.get("name") or ""
         kind = d.get("kind") or ""
-        self.studio_wrong_btn.setVisible(kind == "tv" and bool(name))
+        self.studio_wrong_btn.setVisible(kind in ("tv", "movie") and bool(name))
+        self.studio_wrong_btn.setText("Wrong film?" if kind == "movie" else "Wrong show?")
         becomes = ""
         if name and kind == "tv":
             s = self._store().active()
@@ -2399,9 +2452,10 @@ class MainWindow(QMainWindow):
         if getattr(self, "_pending_show_text", "").startswith(f"Becomes {name} ("):
             self._pending_show_text = ""                 # the rip took the pick
         if hasattr(self, "wrong_btn"):
-            self.wrong_btn.setVisible(kind == "tv")
-            self.rip_poster.setCursor(Qt.PointingHandCursor if kind == "tv" else Qt.ArrowCursor)
-            self.rip_poster.setToolTip("Wrong show? Click to pick the right one" if kind == "tv" else "")
+            self.wrong_btn.setVisible(kind in ("tv", "movie"))
+            self.rip_poster.setCursor(Qt.PointingHandCursor if kind in ("tv", "movie") else Qt.ArrowCursor)
+            self.rip_poster.setToolTip(f"Wrong {'film' if kind == 'movie' else 'show'}? Click to pick the right one"
+                                       if kind in ("tv", "movie") else "")
         self._show_timeline()
         self._load_poster(name, year, kind, self.rip_poster)
 

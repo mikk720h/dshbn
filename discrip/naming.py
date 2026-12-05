@@ -13,7 +13,7 @@ WIN_MAX_PATH = 260
 _NOISE = re.compile(
     r"[\s_.,-]+(?:DISC|DISK|D)[\s_.-]?\d+$"
     r"|[\s_.,-]+(?:BLU[\s_.-]?RAY|BLURAY|BD|BD25|BD50|BD66|BD100|DVD|DVD5|DVD9|UHD|4K|HD|3D|2D"
-    r"|WW|EU|UK|US|USA|DK|NORDIC|SCANDINAVIAN|SCAN|NTSC|PAL|WS|FS|R1|R2|R4|RA|RB|RC|SE"
+    r"|WW|EU|EUR|EURO|EUROPE|UK|US|USA|DK|NORDIC|SCANDINAVIAN|SCAN|NTSC|PAL|WS|FS|R1|R2|R4|RA|RB|RC|SE"
     r"|GBR|DES|DEU|GER|FRA|ESP|ITA|NLD|SWE|NOR|DAN|ENG|JPN|AUS)$",
     re.IGNORECASE,
 )
@@ -37,6 +37,17 @@ def clean_label(label: str) -> str:
     if s.isupper() or s.islower():
         s = title_case(s)
     return s
+
+
+def label_initials(label: str) -> str:
+    """A label made of initials ('JD_MTM_EURO': Jeff Dunham: Minding the Monsters) -> 'JDMTM';
+    '' when the label reads as words ('THE_MATRIX', 'ALIEN'). Short words of letters only, at least
+    four letters together."""
+    words = clean_label(label).split()
+    if not words or not all(w.isalpha() and len(w) <= 4 for w in words):
+        return ""
+    letters = "".join(words).upper()
+    return letters if 4 <= len(letters) <= 12 else ""
 
 
 def title_case(s: str) -> str:

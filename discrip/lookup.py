@@ -102,6 +102,22 @@ def find_movie(cfg, query: str, duration: int | None = None, fetch=None) -> Foun
     return None
 
 
+def find_by_initials(cfg, letters: str, duration: int | None) -> Found | None:
+    """A disc label of initials ('JD_MTM_EURO'): the film whose title has those initials ('Jeff Dunham:
+    Minding the Monsters') and whose length fits the main title (IMDb's data files). The best-known
+    one when several fit; None when none does (or IMDb is off)."""
+    if not letters or not duration or not cfg.imdb.enabled:
+        return None
+    hits = [t for t in imdb.by_initials(cfg.cache_dir, letters, round(duration / 60)) if fits(t.minutes, duration)]
+    if not hits:
+        return None
+    if len(hits) > 1:
+        log.info("Films with the initials %s that fit: %s", letters,
+                 "; ".join(f"{t.title} ({t.year}, {t.votes} votes)" for t in hits[:5]))
+    t = hits[0]
+    return Found(t.title, t.year, "movie", t.minutes, "IMDb", float(t.votes or 0))
+
+
 def show_films(cfg, show: str, fetch=None, tmdb_id: int | None = None) -> list[Found]:
     """The films of a show, for a series box's films (Serenity for Firefly, The End of Evangelion for
     Neon Genesis Evangelion): the films based on the show or of its series or franchise, as Wikidata

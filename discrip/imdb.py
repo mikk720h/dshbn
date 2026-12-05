@@ -25,7 +25,11 @@ from discrip.logsetup import log
 DATASETS = "https://datasets.imdbws.com"
 USER_AGENT = "DiscRip/1.0"
 REFRESH_DAYS = 7
-KINDS = {"movie": "movie", "tvMovie": "movie", "tvSeries": "tv", "tvMiniSeries": "tv"}
+# a stand-up show or concert on DVD is often a "tvSpecial" or a "video" on IMDb (Jeff Dunham: Minding
+# the Monsters): kept as films, so a disc of one can be named too
+KINDS = {"movie": "movie", "tvMovie": "movie", "tvSpecial": "movie", "video": "movie",
+         "tvSeries": "tv", "tvMiniSeries": "tv"}
+INDEX_VERSION = 2               # 2: TV specials and videos too (an older index is built again)
 
 _building = threading.Lock()
 
@@ -73,8 +77,9 @@ def ensure_index(cache_dir: Path, *, background: bool = True, fetch=None) -> boo
     Returns True when an index is there to use right now (an old one counts)."""
     path = index_path(cache_dir)
     age = _age_days(path)
-    if age is not None and age < REFRESH_DAYS and not has_episodes(cache_dir):
-        age = REFRESH_DAYS             # made before episode titles were kept: build it again (still usable)
+    if age is not None and age < REFRESH_DAYS and (not has_episodes(cache_dir)
+                                                   or index_version(cache_dir) < INDEX_VERSION):
+        age = REFRESH_DAYS             # made by an older DiscRip: build it again (still usable meanwhile)
     if (age is not None and age < REFRESH_DAYS) or (os.environ.get("DISCRIP_OFFLINE") and fetch is None):
         return age is not None
     if not _building.acquire(blocking=False):
@@ -138,6 +143,8 @@ def build_index(path: Path, fetch=None) -> None:
         db.execute("CREATE TABLE titles (id TEXT PRIMARY KEY, kind TEXT, title TEXT, year INT, minutes INT, "
                    "votes INT DEFAULT 0)")
         db.execute("CREATE TABLE names (key TEXT, id TEXT)")
+        db.execute("CREATE TABLE meta (version INT)")
+        db.execute("INSERT INTO meta VALUES (?)", (INDEX_VERSION,))
         db.execute("CREATE TABLE episodes (show TEXT, season INT, episode INT, title TEXT, original TEXT)")
         db.execute("CREATE TEMP TABLE ep_titles (id INTEGER PRIMARY KEY, title TEXT, original TEXT)")   # gone when closed
         batch, names, eps = [], [], []
@@ -184,6 +191,21 @@ def build_index(path: Path, fetch=None) -> None:
     os.replace(tmp, path)
     log.info("IMDb data files are in: %d films and shows, %d episode titles (%.0f s)", count, n_eps,
              time.monotonic() - start)
+
+
+def index_version(cache_dir: Path) -> int:
+    """The index's INDEX_VERSION; 1 for one made before it was written down, 0 when unreadable."""
+    try:
+        db = sqlite3.connect(f"file:{index_path(cache_dir)}?mode=ro", uri=True)
+        try:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'meta'").fetchone():
+                return 1
+            row = db.execute("SELECT version FROM meta").fetchone()
+            return int(row[0]) if row else 1
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return 0
 
 
 def has_episodes(cache_dir: Path) -> bool:
@@ -261,3 +283,37 @@ def search(cache_dir: Path, name: str, kind: str | None = None) -> list[ImdbTitl
         return []
     out = [ImdbTitle(*r) for r in dict.fromkeys(rows)]
     return [t for t in out if kind is None or t.kind == kind]
+
+
+def initials(title: str) -> list[str]:
+    """The first letters of a title's words, as a disc label shortens it: 'Jeff Dunham: Minding the
+    Monsters' -> ['JDMTM']; also without a leading 'The'/'A' in each part ('The Lord of the Rings:
+    The Fellowship of the Ring' -> ['TLOTRTFOTR', 'LOTRFOTR'])."""
+    parts = [re.findall(r"[^\W_]+", re.sub(r"['’]", "", p)) for p in re.split(r"[:–—-]", title or "")]
+    parts = [w for w in parts if w]
+    full = "".join(w[0] for words in parts for w in words).upper()
+    bare = "".join(w[0] for words in parts
+                   for w in (words[1:] if len(words) > 1 and words[0].lower() in ("the", "a", "an") else words)).upper()
+    return list(dict.fromkeys(x for x in (full, bare) if x))
+
+
+def by_initials(cache_dir: Path, letters: str, minutes: int, slack: int = 15) -> list[ImdbTitle]:
+    """Films whose title's initials are `letters` ('JDMTM') and whose length is within `slack`
+    minutes of `minutes`, most voted first; [] when the index isn't there (yet)."""
+    path = index_path(cache_dir)
+    letters = (letters or "").upper()
+    if len(letters) < 2 or not minutes or not path.is_file():
+        return []
+    try:
+        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            rows = db.execute("SELECT id, kind, title, year, minutes, votes FROM titles WHERE kind = 'movie' "
+                              "AND minutes BETWEEN ? AND ? AND substr(upper(title), 1, 1) IN (?, 'T', 'A')",
+                              (minutes - slack, minutes + slack, letters[0])).fetchall()
+        finally:
+            db.close()
+    except sqlite3.Error as exc:
+        log.debug("IMDb index unreadable: %s", exc)
+        return []
+    hits = [ImdbTitle(*r) for r in rows if letters in initials(r[2])]
+    return sorted(hits, key=lambda t: -(t.votes or 0))

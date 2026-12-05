@@ -1305,23 +1305,26 @@ class WrongShowDialog(QDialog):
     search for another name. `find(name) -> [{"id", "name", "year", "original", "poster_path",
     "overview"}]` and `image(poster_path) -> bytes` run in the background (they ask TMDB)."""
 
-    def __init__(self, guessed: str, find, image, parent=None):
+    def __init__(self, guessed: str, find, image, parent=None, kind: str = "tv"):
         from PySide6.QtCore import QSize
         from PySide6.QtWidgets import QDialogButtonBox, QLineEdit, QListWidget, QPushButton, QVBoxLayout
         super().__init__(parent)
-        self.setWindowTitle("Wrong show")
+        self.noun = "film" if kind == "movie" else "show"
+        self.setWindowTitle(f"Wrong {self.noun}")
         self.find, self.image = find, image
         self.found: list[dict] = []
         self.posters: dict = {}
         lay = QVBoxLayout(self)
         intro = QLabel(f"DiscRip guessed <b>{guessed}</b>. Pick the show this disc really is: its name, "
-                       "episode titles and files are changed to it, and the rip goes on.")
+                       "episode titles and files are changed to it, and the rip goes on." if self.noun == "show" else
+                       f"DiscRip guessed <b>{guessed}</b>. Search for the film this disc really is and pick it "
+                       "(or the name just as you typed it, at the bottom): the file and folder get its name.")
         intro.setWordWrap(True)
         lay.addWidget(intro)
         row = QHBoxLayout()
         self.search = QLineEdit(guessed.split(" (")[0])
         self.search.setPlaceholderText("A name, or an IMDb number: tt0303461")
-        self.search.setToolTip("Type another name, or paste the show's IMDb number (tt0303461) or IMDb link")
+        self.search.setToolTip(f"Type another name, or paste the {self.noun}'s IMDb number (tt0303461) or IMDb link")
         self.search.returnPressed.connect(self.look)
         go = QPushButton("Search")
         go.setAutoDefault(False)
@@ -1339,7 +1342,7 @@ class WrongShowDialog(QDialog):
         self.status.setStyleSheet("color: palette(placeholder-text);")
         lay.addWidget(self.status)
         self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        self.buttons.button(QDialogButtonBox.Ok).setText("Use this show")
+        self.buttons.button(QDialogButtonBox.Ok).setText(f"Use this {self.noun}")
         for b in self.buttons.buttons():            # Enter only searches; picking takes a click
             b.setAutoDefault(False)
             b.setDefault(False)
@@ -1386,7 +1389,7 @@ class WrongShowDialog(QDialog):
         from PySide6.QtWidgets import QListWidgetItem
         self.found = list(found or [])
         self.list.clear()
-        marks = {"now": "  ← DiscRip's guess now", "newer": "  · newer than your disc"}
+        marks = {"now": "  ← DiscRip's guess now", "newer": "  · newer than your disc", "typed": "  · as you typed it"}
         for c in self.found:
             original = f"\n{c['original']}" if c.get("original") and c["original"] != c["name"] else ""
             about = (c.get("overview") or "").split(". ")[0][:110]
@@ -1397,7 +1400,10 @@ class WrongShowDialog(QDialog):
             self.list.addItem(it)
         others = sum(1 for c in self.found if not c.get("mark"))
         newer = sum(1 for c in self.found if c.get("mark") == "newer")
-        if found is None:
+        if self.noun == "film":
+            self.status.setText(f"{others} film(s) found. Click the right one (or the typed name), then Use this film."
+                                if others else "Nothing found: use the name as you typed it, or search another")
+        elif found is None:
             self.status.setText("TMDB didn't answer: try again")
         elif not self.found:
             self.status.setText("TMDB found nothing for that: try another name or the IMDb number")
