@@ -256,7 +256,8 @@ def episode_titles(cache_dir: Path, show: str, season: int, year: int | None = N
                 rows = db.execute("SELECT episode, title, original FROM episodes WHERE show = ? AND season = ?",
                                   (hit.imdb_id, season)).fetchall()
                 if rows:
-                    return hit.title, {int(e): episode_title(t, o, style) for e, t, o in rows if e is not None}
+                    return hit.title, {int(e): episode_title(t, o, style) for e, t, o in rows
+                                       if e is not None and int(e) >= 1}   # IMDb's "episode 0": an unaired pilot
         finally:
             db.close()
     except sqlite3.Error as exc:

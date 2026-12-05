@@ -256,6 +256,16 @@ class NewViewHelperTests(unittest.TestCase):
         squares, _ = newview.box_states(session, jobs, library={1, 2, 5})
         self.assertEqual([s for _, s in squares[:6]], ["done", "done", "todo", "now", "done", "todo"])
 
+    def test_episode_0_is_not_an_extra_square(self):
+        """Heroes season 1: IMDb lists an unaired pilot as episode 0 next to episodes 1-23."""
+        from discrip import series
+        from discrip.gui import newview
+        titles = {"0": "Unaired Premiere Episode", **{str(n): f"Chapter {n}" for n in range(1, 24)}}
+        session = SimpleNamespace(show="Heroes", season=1, discs={}, episode_titles=titles, next_episode=1,
+                                  box_discs=0, episode_runtimes=[43] * 23)
+        self.assertEqual(len(newview.box_states(session, [])[0]), 23)
+        self.assertEqual(series.season_length(session), 23)
+
 
 @unittest.skipUnless(HAVE_QT, "PySide6 not installed")
 class WindowTests(unittest.TestCase):

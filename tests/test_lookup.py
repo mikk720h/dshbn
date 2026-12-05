@@ -18,6 +18,7 @@ BASICS = [
     "tt0169858\tmovie\tShin seiki Evangelion Gekijô-ban: Air/Magokoro wo, kimi ni\tThe End of Evangelion\t0\t1997\t\\N\t87\tAnimation",
     "tt0112159\ttvSeries\tNeon Genesis Evangelion\tShin seiki evangelion\t0\t1995\t1996\t24\tAnimation",
     "tt9999999\ttvEpisode\tThe Thing\tThe Thing\t0\t2001\t\\N\t44\tDrama",
+    "tt0721110\ttvEpisode\tUnaired Pilot\tUnaired Pilot\t0\t1995\t\\N\t24\tAnimation",
     "tt0721111\ttvEpisode\tAngel Attack\tShito, Shuurai\t0\t1995\t\\N\t24\tAnimation",
     "tt0721112\ttvEpisode\tEpisode #1.2\tEpisode #1.2\t0\t1995\t\\N\t24\tAnimation",
     "tt0721113\ttvEpisode\tTake care of yourself\tTake care of yourself\t0\t1995\t\\N\t24\tAnimation",
@@ -31,6 +32,7 @@ RATINGS = ["tconst\taverageRating\tnumVotes", "tt0084787\t8.2\t480000", "tt09053
            "tt0169858\t8.1\t60000", "tt0112159\t8.5\t90000", "tt5555555\t5.0\t12",
            "tt2461736\t7.3\t3100", "tt7777777\t4.0\t40"]
 EPISODES = ["tconst\tparentTconst\tseasonNumber\tepisodeNumber",
+            "tt0721110\ttt0112159\t1\t0",            # IMDb's "episode 0" (an unaired pilot): not a real episode
             "tt0721111\ttt0112159\t1\t1", "tt0721112\ttt0112159\t1\t2", "tt0721113\ttt0112159\t1\t3",
             "tt5555556\ttt5555555\t1\t1"]
 

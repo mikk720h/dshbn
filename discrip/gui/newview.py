@@ -389,7 +389,8 @@ def box_states(session, jobs, library=None) -> tuple[list[tuple[int, str]], str]
                 state.setdefault(n, "done")
             else:
                 state[n] = "failed" if j.status == FAILED else "now"
-    total = max([len(session.episode_titles), session.next_episode - 1, *ripped, *state, 0])
+    from discrip.series import titled_episodes
+    total = max([titled_episodes(session), session.next_episode - 1, *ripped, *state, 0])
     have = ripped if library is None else set(library)
     if library is not None:
         state = {n: st for n, st in state.items() if st != "done"}

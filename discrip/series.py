@@ -919,10 +919,16 @@ def library_episodes(cfg: Config, show: str, season: int) -> set[int]:
     return found
 
 
+def titled_episodes(session: Session) -> int:
+    """The highest episode number with a title. Not how many titles there are: IMDb can list an
+    "episode 0" (Heroes season 1: an unaired pilot) next to episodes 1-23."""
+    return max([int(k) for k in session.episode_titles if str(k).isdigit() and int(k) >= 1] or [0])
+
+
 def season_length(session: Session) -> int:
     """How many episodes the season has: TMDB's (or IMDb's) list, else the highest number ripped."""
     ripped = [n for d in session.discs.values() for n in d.get("episodes", [])]
-    return max([len(session.episode_titles), len(session.episode_runtimes), session.next_episode - 1, *ripped, 0])
+    return max([titled_episodes(session), len(session.episode_runtimes), session.next_episode - 1, *ripped, 0])
 
 
 def missing_episodes(cfg: Config, session: Session, on_the_way: set[int] | frozenset = frozenset()) -> list[int]:
