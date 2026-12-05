@@ -1915,6 +1915,33 @@ def film_candidates(cfg: Config, query: str, fetch=None) -> list[dict]:
     return found
 
 
+def remember_film(cfg: Config, job, choice: dict) -> None:
+    """Wrong film: the disc remembers the film picked (known_discs.json, by the job's disc), so the
+    next time it goes in it gets that name without asking: the main film's name, or a second
+    film's when the job is one."""
+    if not getattr(job, "disc_key", "") or not getattr(job, "title_key", ""):
+        return
+    known = KnownDiscs(cfg.state_dir / "known_discs.json")
+    content_hash = None if job.disc_key.startswith("label:") else job.disc_key
+    label = job.disc_key[6:] if content_hash is None else ""
+    entry = dict(known.get(content_hash, label) or {})
+    source_file, _, duration = job.title_key.rpartition("|")
+    this = {"source_file": source_file, "duration": int(duration) if duration.isdigit() else None}
+    same = lambda t: t.get("source_file", "") == this["source_file"] and t.get("duration") == this["duration"]
+    films = entry.get("films", [])
+    if any(same(f) for f in films):
+        for f in films:
+            if same(f):
+                f.update(name=choice["name"], year=choice.get("year"))
+    else:
+        if not any(same(t) for t in entry.get("titles", [])):
+            entry["titles"] = [this]
+        entry.update(name=choice["name"], year=choice.get("year"), source="wrong film")
+    entry.setdefault("films", films)
+    known.put(content_hash, entry.get("label") or label, entry)
+    log.info("  this disc is remembered as %s (%s)", choice["name"], choice.get("year") or "year unknown")
+
+
 def rename_film(cfg: Config, queue, job, old_name: str, choice: dict) -> str:
     """Wrong film: one film job of the disc gets the film picked (its folder too, with the new film's
     ids: "Jeff Dunham - Minding the Monsters (2012) [imdbid-tt2461736]"). An edition keeps its

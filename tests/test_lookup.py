@@ -210,6 +210,22 @@ class LookupTests(unittest.TestCase):
         self.assertTrue(Path(job.dst).is_file())
         self.assertFalse(old.parent.exists())                                     # the old folder is gone
 
+    def test_wrong_film_is_remembered_for_the_disc(self):
+        from types import SimpleNamespace as NS
+        from discrip import pipeline
+        from discrip.titlepick import KnownDiscs
+        known = KnownDiscs(self.cfg.state_dir / "known_discs.json")
+        job = NS(disc_key="F5321B71584177A3DF3E4FE06A110B22", title_key="|5685")
+        pipeline.remember_film(self.cfg, job, {"name": "Flagermusen", "year": 1966})
+        entry = known.get("F5321B71584177A3DF3E4FE06A110B22", "STORMVARSEL_SCN")
+        self.assertEqual((entry["name"], entry["year"], entry["titles"]),
+                         ("Flagermusen", 1966, [{"source_file": "", "duration": 5685}]))
+        known.put(None, "TWO_FILMS", {"name": "A", "year": 1990, "titles": [{"source_file": "1", "duration": 10}],
+                                      "films": [{"source_file": "2", "duration": 20, "name": "", "year": None}]})
+        pipeline.remember_film(self.cfg, NS(disc_key="label:TWO_FILMS", title_key="2|20"), {"name": "B", "year": 1991})
+        entry = known.get(None, "TWO_FILMS")
+        self.assertEqual((entry["name"], entry["films"][0]["name"], entry["label"]), ("A", "B", "TWO_FILMS"))
+
     def test_imdb_when_tmdb_knows_nothing(self):
         imdb.build_index(imdb.index_path(self.cfg.cache_dir), fake_files)
 

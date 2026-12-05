@@ -122,6 +122,7 @@ class LabelInitialsTests(unittest.TestCase):
         from discrip.naming import label_initials
         self.assertEqual(label_initials("JD_MTM_EURO"), "JDMTM")       # EURO: a region, not a word of the title
         self.assertEqual(label_initials("LOTR_FOTR_DISC1"), "LOTRFOTR")
+        self.assertEqual(clean_label("STORMVARSEL_SCN"), "Stormvarsel")   # SCN: Scandinavian
         for words in ("THE_MATRIX", "ALIEN", "HEROES", "UP", "STAR_WARS_1977", ""):
             self.assertEqual(label_initials(words), "", words)
 

@@ -1277,6 +1277,7 @@ class MainWindow(QMainWindow):
             if mine and job.kind == "movie" and job.label.startswith(safe_name(old_display)):
                 try:
                     log.info("  %s", pipeline.rename_film(self.cfg, self.queue, job, old_display, choice))
+                    pipeline.remember_film(self.cfg, job, choice)
                 except (OSError, ValueError) as exc:
                     log.warning("Wrong film: %s not renamed: %s", job.label, exc)
         if self.rip_thread is None:
