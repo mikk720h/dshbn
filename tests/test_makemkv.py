@@ -514,6 +514,16 @@ class TitlePickTests(unittest.TestCase):
             with self.assertRaises(TitlePickError):
                 self.pick(info, override=[999])
 
+    def test_known_disc_named_only_after_its_label_is_looked_up_again(self):
+        from discrip.naming import clean_label
+        with tempfile.TemporaryDirectory() as d:
+            known = KnownDiscs(Path(d) / "known_discs.json")
+            info = alien_info()
+            p = self.pick(info, ask=lambda c, w: [2])
+            remember(known, ALIEN_HASH, info.label, p, clean_label(info.label), None)   # saved by v0.8.4
+            p2 = self.pick(info, known=known, content_hash=ALIEN_HASH)
+            self.assertEqual((p2.source, p2.name), ("known", ""))      # the titles are kept, the name isn't
+
 
 def rng_perm(n, seed):
     s = list(range(n))

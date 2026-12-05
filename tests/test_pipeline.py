@@ -326,6 +326,7 @@ class MoviePipelineTests(Base):
         self.assertNotIn("app_DefaultSelectionString", conf.read_text() if conf.exists() else "")
         known = json.loads((self.cfg.state_dir / "known_discs.json").read_text())
         self.assertEqual(known["label:THE_MATRIX"]["titles"][0]["source_file"], "00800.mpls")
+        self.assertEqual(known["label:THE_MATRIX"]["name"], "")      # only the label's name: looked up again next time
 
     def test_dvd_and_bluray_get_their_own_preset(self):
         self.cfg = make_config(self.dir, handbrake={"preset_file": str(PRESET), "preset_name": "My Preset",

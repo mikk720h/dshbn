@@ -370,8 +370,11 @@ def pick_titles(info: DiscInfo, *, langs: LanguagesConfig, min_length: int, mode
                      for t in [find_by_source(info, f["source_file"], f.get("duration"))] if t]
             if chosen and len(chosen) == len(entry.get("titles", [])) and len(films) == len(entry.get("films", [])):
                 log.info("Known disc: using saved choice %s", ", ".join(t.source_file for t in chosen))
-                return Pick(chosen, "known", entry.get("name", ""), entry.get("year"), candidates=cands,
-                            films=films)
+                saved = entry.get("name", "")
+                from discrip.naming import clean_label
+                if saved and not entry.get("year") and saved == clean_label(label):
+                    saved = ""                # only the label's own name (saved before v0.8.5): the name is looked up again
+                return Pick(chosen, "known", saved, entry.get("year"), candidates=cands, films=films)
             log.warning("known_discs.json entry for this disc no longer matches its titles; ignoring it")
 
     # 2. TheDiscDB

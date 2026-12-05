@@ -1015,8 +1015,11 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
                   **(split if i == 1 else {}))
         if queue is not None and opts.encode:
             result.jobs.append(queue.add(job))
-    if pick.titles and (pick.source in ("ask", "thediscdb", "score", "override") or any(f.name for f in films)):
-        remember(KnownDiscs(cfg.state_dir / "known_discs.json"), sc.content_hash, sc.label, pick, title_name, year)
+    named_now = pick.source == "known" and bool(name) and not pick.name     # a known disc whose name was found now
+    if pick.titles and (pick.source in ("ask", "thediscdb", "score", "override") or named_now
+                        or any(f.name for f in films)):
+        known_name = title_name if (name or opts.name) else ""      # a name made from the label isn't one: guess again next time
+        remember(KnownDiscs(cfg.state_dir / "known_discs.json"), sc.content_hash, sc.label, pick, known_name, year)
     if pick.flagged:
         log.warning("FLAGGED disc '%s': %s. Ripped %d titles; check them and delete the wrong one(s).",
                     sc.label, pick.flagged, len(pick.titles))
