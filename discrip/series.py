@@ -471,6 +471,21 @@ RUNTIME_MATCH = 4 * 60      # a title within 4 minutes of a real episode's lengt
 PAIR_MATCH = 5 * 60         # ...or within 5 minutes of two episodes in a row together
 
 
+def odd_chapters(p, eps) -> str:
+    """Why `p` has the wrong number of chapters for an episode of this disc ('13 chapters; the other
+    episodes have 6'), or '' when it fits (or there are too few episodes with chapters to say). A
+    bonus feature of an episode's length (Heroes season 3: 46 min, 13 chapters) gives itself away."""
+    chapters = lambda e: getattr(e.title, "chapters", 0) or 0
+    others = sorted(chapters(e) for e in eps if e is not p and chapters(e) > 0)
+    c = chapters(p)
+    if len(others) < 3 or not c:
+        return ""
+    usual = others[len(others) // 2]
+    if abs(c - usual) <= max(3, usual * 0.5):
+        return ""
+    return f"{c} chapters; the other episodes have {usual}"
+
+
 LENGTH_MATCH = 10           # seconds: the same episode on two releases is this close (or PAL-fast)
 PAL_SPEEDUP = 25 / 23.976   # a PAL disc plays film 4% fast: a 44:00 episode is 42:12 there
 
@@ -593,13 +608,15 @@ def drop_non_episodes(plans: list[EpisodePlan], runtimes: list[int], rip_extras:
             n += 2
             continue
         usual = bool(each) and abs(d - each * max(1, len(p.numbers))) <= LENGTH_CHECK * each * max(1, len(p.numbers))
-        if not one or usual:          # no length to go by here, or an ordinary episode's length: it stays
+        chapters = odd_chapters(p, eps) if one else ""
+        if not one or (usual and not chapters):   # no length to go by, or an ordinary episode's length: it stays
             span = (p.episode_last - p.episode) if p.episode is not None and p.episode_last else 0
             p.episode, p.episode_last = n, (n + span if span else None)
             n += span + 1
             continue
         why = f"{d / 60:.0f} min; episode {n} is {one / 60:.0f} min on TMDB" + \
-            (f", episodes {n} and {n + 1} together {two / 60:.0f} min" if two else "")
+            (f", episodes {n} and {n + 1} together {two / 60:.0f} min" if two else "") + \
+            (f"; {chapters}" if chapters else "")
         to_extra(p, why)
         changed.append(p)
     return changed

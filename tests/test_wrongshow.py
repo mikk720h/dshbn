@@ -325,6 +325,22 @@ class NotAnEpisodeTests(unittest.TestCase):
                                             ("extra", None, None)])
         self.assertIn("the season has 14 episodes on TMDB and this would be episode 15", plans[2].note)
 
+    def test_bonus_feature_of_an_episodes_length_by_its_chapters(self):
+        """Heroes season 3 disc 2: five episodes of 41-43 min with 6 chapters each, then a 46-min
+        title with 13 chapters. 46 min is near the disc's usual length, but it is 4+ min off episode
+        11 on TMDB and its chapters don't fit: an extra, not episode 11."""
+        heroes_s3 = [43, 43, 43, 43, 43, 43, 41, 42, 42, 41, 42, 43, 43]
+        plans = [series.EpisodePlan(SimpleNamespace(id=i, duration=d, chapters=c), True, 3, 6 + i)
+                 for i, (d, c) in enumerate([(2597, 6), (2480, 6), (2568, 6), (2565, 6), (2498, 6), (2781, 13)])]
+        changed = series.drop_non_episodes(plans, heroes_s3)
+        self.assertEqual([p.title.id for p in changed], [5])
+        self.assertEqual([p.episode for p in plans[:5]], [6, 7, 8, 9, 10])
+        self.assertIn("13 chapters; the other episodes have 6", plans[5].note)
+        plans = [series.EpisodePlan(SimpleNamespace(id=i, duration=d, chapters=6), True, 3, 6 + i)
+                 for i, d in enumerate([2597, 2480, 2568, 2565, 2498, 2781])]
+        series.drop_non_episodes(plans, heroes_s3)
+        self.assertEqual(plans[5].episode, 11)          # the same length with an episode's chapters: still kept
+
     def test_extras_stay_extras(self):
         plans = self._plans(44, 43, 44)
         plans.insert(1, series.EpisodePlan(SimpleNamespace(id=9, duration=44 * 60), False, 1, kind="extra",
