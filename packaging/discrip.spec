@@ -15,15 +15,17 @@ ICON = ROOT / "packaging" / "discrip.ico"          # made by build.py
 icon = [str(ICON)] if ICON.exists() else None
 
 datas = [(str(ROOT / "config.example.toml"), ".")]
-# Only the Qt parts the GUI uses; keeps the build far smaller than "all of PySide6".
+# Only the Qt parts the GUI uses; keeps the build far smaller than "all of PySide6". QtMultimedia stays:
+# the XXX warning's countdown is drawn and recorded with it (it needs Qt6Network.dll too).
 gui_excludes = ["PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.Qt3DCore", "PySide6.QtQuick",
-                "PySide6.QtQml", "PySide6.QtMultimedia", "PySide6.QtCharts", "PySide6.QtDataVisualization",
+                "PySide6.QtQml", "PySide6.QtCharts", "PySide6.QtDataVisualization",
                 "PySide6.QtPdf", "PySide6.QtSql", "PySide6.QtBluetooth", "PySide6.QtPositioning"]
 
 
 # Qt files DiscRip never uses (it draws plain widgets, needs no OpenGL, QML, PDF or Qt networking;
 # its own HTTPS goes through Python's ssl, whose libcrypto/libssl stay). About 60 MB less.
-UNUSED = ("opengl32sw.dll", "qt6quick", "qt6qml", "qt6pdf", "qt6opengl", "qt6network", "qtnetwork.pyd",
+# Qt6Network.dll stays: QtMultimedia needs it.
+UNUSED = ("opengl32sw.dll", "qt6quick", "qt6qml", "qt6pdf", "qt6opengl", "qtnetwork.pyd",
           "qt6virtualkeyboard", "qdirect2d", "plugins/tls/", "plugins/networkinformation/",
           "plugins/platforminputcontexts/", "plugins/generic/", "qtiff", "qwebp", "qicns", "qtga", "qwbmp",
           "qjpeg", "qpdf", "libcrypto-3-x64", "libssl-3-x64", "pyside6/translations/")
