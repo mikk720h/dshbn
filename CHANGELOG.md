@@ -2,6 +2,20 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.9.0 — 2026-12-06
+
+### Added
+- **An XXX warning before adult films.** Pick a short warning video in Settings → Behaviour
+  (`xxx_warning_video`). A film TMDB marks "adult" gets it joined onto its start by itself after the encode;
+  **Add XXX warning** (by the film's name on the disc card, in the Encode queue and its right-click menu) adds
+  it to any film, also one that's already finished. The file becomes `Name (Year) - XXX.mkv`, with " - XXX" in
+  its own title too. Only the warning is encoded, to match the film's picture and sound; the film itself isn't
+  encoded again, and its other audio tracks and subtitles move later by the warning's length.
+- **A burning countdown on the warning.** Your video's card is held still for `xxx_warning_seconds`
+  (20 by default, at least 5) while a red ring under it burns down like a fuse, the seconds counting down in
+  its middle, then it fades out and the film starts. 0 uses your video exactly as it is. The countdown is built
+  once and kept in DiscRip's cache.
+
 ## v0.8.6 — 2026-12-06
 
 ### Added
