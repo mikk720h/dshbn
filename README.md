@@ -21,7 +21,14 @@ it rips, ejects and encodes in the background while you put in the next one.
   has several cuts (theatrical, extended).
 - **Names it correctly** with [TheDiscDB](https://thediscdb.com), TMDB and IMDb. Lengths are checked, so a
   remake is never mistaken for the original, and a name found by length alone is double-checked on IMDb.
-- **Tells movies from TV** by the disc and its name, and asks when it isn't sure.
+- **Disc labels of initials are read too**: `JD_MTM_EURO` becomes *Jeff Dunham: Minding the Monsters* (2012),
+  found by a title with those initials whose length fits. IMDb's TV specials and videos are searched as well,
+  so most stand-up and concert DVDs are found.
+- **Wrong film?** If a film got the wrong name, search TMDB/IMDb, paste an IMDb number, or type the name
+  yourself. The file and folder change to it, even while the disc rips, and the disc is remembered, so it is
+  named right the next time.
+- **Tells movies from TV** by the disc and its name, and asks when it isn't sure. A film you put in during a
+  series session is ripped as a film, not as the next episode.
 - **Double features and box-set films**: two films in one playlist come out as two properly named films.
 - **Bonus short films**: the short on many Disney, Pixar and DC discs (Paperman on *Wreck-It Ralph*, The
   Phantom Stranger on *Superman: Red Son*) is found by itself and ripped as a film of its own,
@@ -33,6 +40,12 @@ it rips, ejects and encodes in the background while you put in the next one.
   both are encoded.
 - **The IMDb and TMDB ids in the folder name** (`[imdbid-tt0078748] [tmdbid-348]`), next to the year, so Jellyfin or Plex never mix up namesakes or remakes.
 - **Posters** of the movie or show while it rips and encodes.
+- **An XXX warning before adult films**: choose a short warning video in Settings, and a film TMDB marks
+  "adult" gets it joined onto its start after the encode. The **Add XXX warning** button adds it to any film,
+  also one that's already finished. The file becomes `Name (Year) - XXX.mkv`, so Jellyfin shows it too. The
+  warning's picture is held still while **a red ring burns down like a fuse with the seconds counting down**
+  (20 seconds by default, `xxx_warning_seconds`), then it fades out and the film starts. Only the warning
+  is encoded; the film isn't encoded again.
 
 ### TV series
 - **The right show, not a namesake**: the show's name and year are checked against the disc, and a show is
@@ -47,6 +60,11 @@ it rips, ejects and encodes in the background while you put in the next one.
   same disc is just as long.
 - **Episode numbers carry on from disc to disc** in a season session; you check and edit the list before
   anything is ripped. Box sets show which discs are still to go.
+- **The season ends by itself**: once every episode of the season is in your library or waiting to be
+  encoded, the series session ends and the next disc is looked at afresh (when TMDB or IMDb knows how many
+  episodes the season has).
+- **A warning on a box set's last disc** when the season comes out short of the episodes TMDB/IMDb list, or
+  one over: a bonus feature or a double episode taken for an episode?
 - **Play-all titles are cut into episodes**, and titles holding two episodes become `S01E01-E02`.
 - **Type any episode number** in the review list (`11`, or `1-2` for two in one file) and only that row
   changes. An episode more than 20% longer or shorter than the disc's others gets a note to check it.
@@ -78,7 +96,14 @@ it rips, ejects and encodes in the background while you put in the next one.
 - **Pause and Resume** ripping and encoding at any moment, or start a rip or Watch **later** at a time you
   choose.
 - **Checks every file**: the raw rip is deleted only once the encode has the right length and tracks; a
-  suspect encode is kept as `CHECK-ME`, and the bars turn red.
+  suspect encode is kept as `CHECK-ME`, and the bars turn red. Every finished file is also played at its
+  start, middle and end with VLC, so a file with no picture is caught.
+- **Free space is checked before each title**: a title that won't fit stops with "it needs 7.6 GB and W: has
+  2.1 GB free" before MakeMKV starts.
+- **Carries on after a crash or power cut**: Watch asks "Carry on watching?" when DiscRip starts again, and
+  says yes by itself after a minute.
+- **A disc going in is noticed at once** (Windows tells DiscRip), instead of the drive being checked every
+  few seconds.
 - **Scratched discs**: a few quick re-reads first, many more only if needed; heavy read errors are flagged.
 - **Skip for now**: stuck on a bad spot? Skip that title and go on; put the disc in again later and only the
   skipped titles are ripped.
@@ -181,7 +206,7 @@ If DiscRip isn't sure which title is the movie or what the film is called, it as
 discrip series start "Matador" --season 1
 discrip rip        # disc 1 → S01E01–E04 (you check the list first)
 discrip rip        # disc 2 carries on at E05
-discrip series end
+discrip series end # or let it end by itself once the season is complete
 ```
 
 When TheDiscDB knows the box set, DiscRip finds the show and season by itself. If a disc in `watch` mode can't
@@ -198,7 +223,17 @@ be named, run `discrip series review` afterwards to name its episodes.
   them in VLC) and pick the one to keep.
 - **The encode queue**: drag to reorder, retry, rename, remove, double-click to play, or drop files on the
   window to encode them. Right-click an entry to check its subtitles, or to translate a finished file's
-  subtitles (also **File → Translate subtitles in a file…**).
+  subtitles (also **File → Translate subtitles in a file…**). Its **Length**, **Size** and **Encoded**
+  columns tell you what each file is, also after the disc is out: Size is the rip's size (remembered after
+  the raw file is deleted), Encoded counts up while the file is written.
+- **Wrong film?** and **Add XXX warning** by the film's name on the disc card (the XXX button is also in the
+  encode queue and its right-click menu).
+- **Notes…**: a little notepad for mistakes you spot, to fix later; **Note the disc** starts a line with the
+  time and the disc in the drive.
+- **Make things bigger to read**: drag a column's edge, drag the gaps between the panes, or hold Ctrl and
+  scroll (Ctrl + / Ctrl − / Ctrl 0) for bigger text. It goes back to normal when you change tab, unless
+  **Settings → Behaviour → Keep my column widths, pane sizes and text size** is on (`keep_sizes`, off by
+  default); then it's kept, also after a restart.
 - **Shut down when done** and **e-mail me when done** tick boxes, a tray icon and notifications.
 - When it can't decide, a title picker or an episode list you can reorder and edit, with notes such as
   which film names were found.
@@ -206,7 +241,8 @@ be named, run `discrip series review` afterwards to name its episodes.
 
 **The Studio window** (from v0.7.0): the buttons along the top, your drives, the encode queue, recent
 encodes and free space in the library on the left; the disc in the middle; on the right the files it will
-make, your encode settings, the season's episodes and the Shut down / E-mail me tick boxes. Beside the
+make, your encode settings (the preset the disc in the drive is encoded with: your DVD preset for a DVD,
+the series preset for a series), the season's episodes and the Shut down / E-mail me tick boxes. Beside the
 show's name the disc spins while the drive reads it, with a **ring around it that fills blue as the disc
 gets done** (ripping a title is the first half, encoding it the second) and a glowing spark at the head of
 the arc; it turns green when everything is in your library. **File → About DiscRip…** shows the version,
@@ -214,7 +250,8 @@ who made it, links to the project page, and where your settings and data are.
 
 The **Progress** box shows ripping on the left and encoding on the right, each with its own poster, and a
 row of steps (Scan › Identify › Review › Rip › Encode › Done) for the disc in the drive. The **This disc**
-tab lists every title on the disc with its own status, plus the box-set squares for a series. The **Library**
+tab lists every title on the disc with its own status, its size on the disc and, in **Encoded**, the
+finished file's size (`8.21 GB → 1.42 GB` once it's in your library), plus the box-set squares for a series. The **Library**
 tab shows the films and shows in your folders and which episodes are missing. Colours: green is only for
 finished things, blue is working, grey is waiting, red is failed or missing; the window takes a soft tint of
 the poster.

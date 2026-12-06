@@ -2,6 +2,14 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.9.0.2 — 2026-12-06
+
+### Changed
+- **The README describes everything up to now**: the XXX warning with its burning countdown, Wrong film?,
+  film names from disc labels of initials, a series session that ends by itself, the last-disc warning, the
+  Encode queue's Length/Size/Encoded columns, making things bigger to read, Notes…, the free-space and
+  playback checks, and carrying on after a crash. The project page on GitHub has a real description too.
+
 ## v0.9.0.1 — 2026-12-06
 
 Everything in v0.9.0, with the Windows program fixed.
