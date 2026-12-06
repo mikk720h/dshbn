@@ -2,6 +2,15 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.9.1 — 2026-12-06
+
+Everything in v0.9.0, with the Windows program fixed.
+
+### Fixed
+- **The XXX countdown in the Windows program.** The build left out Qt's multimedia, which draws and records the
+  countdown, so the downloaded program would have used the plain warning video. It's included now
+  (the download is a little bigger).
+
 ## v0.9.0 — 2026-12-06
 
 ### Added
