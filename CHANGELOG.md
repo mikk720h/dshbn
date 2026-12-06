@@ -2,6 +2,31 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.8.6 — 2026-12-06
+
+### Added
+- **A series session ends by itself** once every episode of the season is in your library or waiting to be
+  encoded; the window goes back to *Detect*, so the next disc is looked at afresh. Only when TMDB or IMDb
+  knows how many episodes the season has, and not while titles were skipped for now or names wait for review.
+- **A small warning on a box set's last disc** (TheDiscDB's disc 6 of 6) when the season ends short of the
+  episodes TMDB/IMDb list, or runs one (or more) over: a bonus feature or a double episode taken for one?
+- **Make things bigger to read**: drag a column's edge in its header, drag the gaps between the studio window's
+  panes, or hold Ctrl and scroll (Ctrl + / Ctrl − / Ctrl 0) for bigger text on a tab. It goes back to normal
+  on another tab, unless Settings → Behaviour "Keep my column widths, pane sizes and text size"
+  (`keep_sizes`, off by default) is on: then it's kept, also after a restart.
+- **Encode queue: Length, Size and Encoded columns.** Size is the rip's size, remembered after the raw file is
+  deleted; Encoded counts up while the file is written (hover: how much of the rip it came to).
+
+### Fixed
+- **A film during a series session was taken for the series.** A feature-length title on a disc whose label
+  isn't one of the show's discs is now ripped as a movie.
+- **Encode settings showed the Blu-ray preset for a DVD.** The card now shows the preset the disc in the drive
+  is encoded with (your DVD preset for a DVD, the series preset for a series), and names the others under it.
+- **A bonus feature of an episode's length was taken for an episode** when no episode of the season has its
+  length.
+- **Films TMDB marks "adult" weren't found** (*I Jomfruens tegn* became *Danish Pastries*): they are searched
+  too, and a film in one of your languages keeps its own title.
+
 ## v0.8.5 — 2026-12-05
 
 ### Added
