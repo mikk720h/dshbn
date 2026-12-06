@@ -2,7 +2,7 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
-## v0.9.1 — 2026-12-06
+## v0.9.0.1 — 2026-12-06
 
 Everything in v0.9.0, with the Windows program fixed.
 
