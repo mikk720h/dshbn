@@ -112,6 +112,8 @@ class RipResult:
     flagged: str = ""
     skipped: str = ""               # reason the disc was not ripped
     note: str = ""                  # e.g. "disc 2 of 6"
+    season_done: str = ""           # "Heroes season 3": every episode is in, so the session was ended
+    warning: str = ""               # a small heads-up, not a red flag (the last disc ends short of the season)
 
 
 def _raw_dir(cfg: Config, label: str) -> Path:
@@ -784,7 +786,7 @@ def _rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipO
     retry_with = None
     with _rip_slot(queue, cfg), makemkv.language_rule(cfg, tools.makemkvcon) as extra:
         sc = identify.scan(cfg, tools.makemkvcon, source, extra, db_client, on_progress=ui.rip_progress)
-        ui.disc_details({"format": disc_format(sc), "titles": list(sc.info.titles), "langs": cfg.languages})
+        ui.disc_details({"format": disc_format(sc), "disc_kind": sc.kind, "titles": list(sc.info.titles), "langs": cfg.languages})
         if opts.skip_title is not None:
             opts.skip_title.take()                     # a Skip pressed while the disc was scanned: not for a title
             sc.stats["skip"] = opts.skip_title
@@ -820,7 +822,9 @@ def _rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipO
                     if kind:
                         break
         guess = series.detect_mode(sc.info, sc.db, cfg.series, opts.mode, session_active=session is not None,
-                                   name_kind=kind, name_reason=why)
+                                   name_kind=kind, name_reason=why,
+                                   session_labels=[d.get("label", "") for d in session.discs.values()] if session else (),
+                                   show=session.show if session else "")
         mode = guess.mode
         if guess.confirm:
             other = "movie" if mode == "series" else "series"
@@ -1575,6 +1579,10 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
         log.info("%s: %s", session.show, progress)
     if sc.db and sc.db.disc_index and sc.db.disc_count:
         result.note = f"disc {sc.db.disc_index} of {sc.db.disc_count}"
+    if not skipped_plans and sc.db and sc.db.disc_count >= 2 and sc.db.disc_index == sc.db.disc_count:  # the box's last disc
+        result.warning = series.last_disc_warning(session)
+        if result.warning:
+            log.warning("'%s': %s", sc.label, result.warning)
     if hold:
         session.pending_review.append(pending_entry)
         result.flagged = "episode naming waits for review"
@@ -1590,6 +1598,12 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
                                                     "episodes": episodes})
     store.save(session)
     log.info("%s season %d: next disc starts at episode %d", session.show, session.season, session.next_episode)
+    if not skipped_plans and not session.pending_review \
+            and series.season_complete(cfg, session, _on_the_way(queue, session)):
+        store.end()                    # the next disc is detected afresh, not taken for this season
+        result.season_done = f"{session.show} season {session.season}"
+        log.info("%s season %d: all %d episodes are collected; the series session is ended", session.show,
+                 session.season, series.season_length(session))
     if odd and not any(p.include for p in odd) and not result.flagged:
         result.flagged = (f"{len(odd)} title{'s' if len(odd) != 1 else ''} as long as an episode "
                           f"{'were' if len(odd) != 1 else 'was'} left out: check the disc")

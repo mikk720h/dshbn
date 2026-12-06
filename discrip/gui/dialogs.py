@@ -1051,6 +1051,8 @@ class SettingsDialog(QDialog):
             ("Keep the PC awake while ripping/encoding", check("behavior", "keep_awake", True)),
             ("Check each encode plays (start, middle, end; needs VLC)", check("behavior", "check_playback", True)),
             ("Look for tool updates once a week", check("behavior", "check_updates", True)),
+            ("Keep my column widths, pane sizes and text size (Ctrl + scroll); off: they go back to "
+             "normal when you switch tab", check("behavior", "keep_sizes", False)),
             ("Rip bonus short films as films of their own (e.g. Paperman on Wreck-It Ralph; needs TMDB)",
              check("behavior", "find_short_films", True)),
             ("Portable (settings and data next to the program)", self._portable_box()),

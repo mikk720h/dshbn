@@ -401,16 +401,16 @@ class MainWindow(QMainWindow):
         # queue tab
         qw = QWidget()
         ql = QVBoxLayout(qw)
-        self.queue_table = QueueTable(0, 4)
+        self.queue_table = QueueTable(0, len(self.QUEUE_COLUMNS))
         self.queue_table.moved.connect(self._move_jobs)
-        self.queue_table.setHorizontalHeaderLabels(["Status", "Name", "Destination", "Info"])
+        self.queue_table.setHorizontalHeaderLabels(self.QUEUE_COLUMNS)
         self.queue_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.queue_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.queue_table.verticalHeader().hide()
         hh = self.queue_table.horizontalHeader()
-        hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        hh.setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        hh.setSectionResizeMode(2, QHeaderView.Stretch)
+        for c in range(5):                     # Status, Name, Length, Size, Encoded fit their text
+            hh.setSectionResizeMode(c, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(5, QHeaderView.Stretch)      # Destination takes the rest
         ql.addWidget(self.queue_table)
         qb = QHBoxLayout()
         self.add_files_btn = QPushButton("Add files…")
@@ -482,6 +482,7 @@ class MainWindow(QMainWindow):
         if self.studio:
             self._fill_studio_panes()
         self.setCentralWidget(central)
+        self._make_resizable()
         self._let_shrink = _LetTextShrink(self)
         QApplication.instance().installEventFilter(self._let_shrink)
         # The window keeps the size the user gave it: what's inside never makes it grow by itself.
@@ -703,20 +704,24 @@ class MainWindow(QMainWindow):
         self._studio_header = QHBoxLayout(bar)
         self._studio_header.setContentsMargins(14, 8, 14, 8)
         outer.addWidget(bar)
-        body = QHBoxLayout()
+        from PySide6.QtWidgets import QSplitter
+        body = QSplitter(Qt.Horizontal)               # drag the gaps to make a pane wider
         body.setContentsMargins(10, 10, 10, 10)
-        body.setSpacing(12)
+        body.setHandleWidth(12)
+        body.setChildrenCollapsible(False)
         panes = []
         for width in (250, 0, 300):
             w = QWidget()
             lay = QVBoxLayout(w)
             lay.setContentsMargins(0, 0, 0, 0)
             if width:
-                w.setFixedWidth(width)
-            body.addWidget(w, 0 if width else 1)
+                w.setMinimumWidth(width)
+            body.addWidget(w)
+            body.setStretchFactor(body.count() - 1, 0 if width else 1)
             panes.append(lay)
         self._studio_left, root, self._studio_right = panes
-        outer.addLayout(body, 1)
+        self.studio_splitter = body
+        outer.addWidget(body, 1)
         self.log_tail = QLabel("")                  # the log's last three lines; click: the Log tab
         self.log_tail.setObjectName("logTail")
         self.log_tail.setTextFormat(Qt.RichText)
@@ -727,6 +732,16 @@ class MainWindow(QMainWindow):
         outer.addWidget(self.log_tail)
         central.setStyleSheet(STUDIO_STYLE)
         return root
+
+    def _make_resizable(self):
+        """Drag columns wider, drag the panes, Ctrl + scroll (or Ctrl +/-/0) for bigger text: back to
+        normal on another tab, unless Settings keeps the sizes."""
+        from PySide6.QtGui import QKeySequence, QShortcut
+        from discrip.gui.resizing import Resizer
+        self.resizer = Resizer(self, self.tabs, lambda: self.cfg.behavior.keep_sizes,
+                               self.cfg.state_dir / "layout.json", getattr(self, "studio_splitter", None))
+        for keys, step in (("Ctrl++", 1), ("Ctrl+=", 1), ("Ctrl+-", -1), ("Ctrl+0", 0)):
+            QShortcut(QKeySequence(keys), self, activated=lambda s=step: self.resizer.step(None, s))
 
     def _build_studio_disc(self):
         """The disc card: the live disc with its progress ring, the show's name, then the controls.
@@ -1096,16 +1111,19 @@ class MainWindow(QMainWindow):
         from discrip import handbrake
         from discrip.config import handbrake_gui_presets
         hb = self.cfg.handbrake
-        path = hb.preset_file or handbrake_gui_presets()
+        disc_kind = getattr(self, "_disc_details", {}).get("disc_kind") if self._disc else None
+        series = (self._disc or {}).get("kind") == "tv"
+        pf, name = hb.series_preset(disc_kind) if series else hb.movie_preset(disc_kind)
+        path = pf or handbrake_gui_presets()
         try:
-            seen = (str(path), hb.preset_name, Path(path).stat().st_mtime)
+            seen = (str(path), name, disc_kind, series, Path(path).stat().st_mtime)
         except (OSError, TypeError):
-            seen = (str(path), hb.preset_name, None)
+            seen = (str(path), name, disc_kind, series, None)
         if seen == self._preset_seen:
             return
         self._preset_seen = seen
         try:
-            rows = handbrake.describe_preset(handbrake.load_preset(path, hb.preset_name))
+            rows = handbrake.describe_preset(handbrake.load_preset(path, name))
         except Exception:  # noqa: BLE001 - a missing preset is shown, not raised
             rows = [("Preset", "not found: check Settings → HandBrake")]
         grid = self.studio_preset_grid
@@ -1121,14 +1139,15 @@ class MainWindow(QMainWindow):
             grid.addWidget(key, r, 0, Qt.AlignTop)
             grid.addWidget(val, r, 1)
         grid.setColumnStretch(1, 1)
-        chip = hb.preset_name or "HandBrake preset"
+        chip = name or "HandBrake preset"
         self.studio_preset_chip.setText(self.studio_preset_chip.fontMetrics().elidedText(chip, Qt.ElideRight, 88))
         self.studio_preset_chip.setToolTip(f"{chip}\n{path}")    # the whole name, if the chip cut it short
-        more = []
-        if hb.dvd_preset_name:
-            more.append(f"DVDs: {hb.dvd_preset_name}")
-        if hb.series_preset_name:
-            more.append(f"Series: {hb.series_preset_name}")
+        # The card shows the preset this disc is encoded with; the others are named underneath.
+        more = [f"{what}: {other}" for what, other in (("Blu-ray", hb.preset_name), ("DVDs", hb.dvd_preset_name),
+                                                     ("Series", hb.series_preset_name))
+                if other and other != name]
+        if disc_kind in ("dvd", "bluray"):
+            more.insert(0, "for this " + ("DVD" if disc_kind == "dvd" else "Blu-ray") + (" series" if series else ""))
         self.studio_preset.setText(" · ".join(more))
         self.studio_preset.setVisible(bool(more))
 
@@ -1390,6 +1409,7 @@ class MainWindow(QMainWindow):
             self.refresh_queue()
         QTimer.singleShot(200, poll)
 
+    QUEUE_COLUMNS = ["Status", "Name", "Length", "Size", "Encoded", "Destination", "Info"]
     DISC_COLUMNS = ["Rip", "Title", "Becomes", "Length", "Size", "Encoded", "Chapters", "Audio", "Status"]
 
     def _build_new_tabs(self):
@@ -2046,7 +2066,8 @@ class MainWindow(QMainWindow):
         self.rip_bar.setValue(1000)
         self._rip_suspect = f"Check this disc: {result.flagged}" if result.flagged else ""
         self._mark_done(self.rip_bar, bool(result.ripped))
-        self.rip_label.setText(f"Ripped {len(result.ripped)} title(s) from {result.label}")
+        self.rip_label.setText(f"Ripped {len(result.ripped)} title(s) from {result.label}"
+                               + (f" — note: {result.warning}" if getattr(result, "warning", "") else ""))
         self._on_disc_ripped(result)
         if result.ripped:
             sounds.disc_done(self.cfg)
@@ -2056,7 +2077,8 @@ class MainWindow(QMainWindow):
             self.set_extra_languages([])           # one time: the next disc uses Settings again
         if self.subtitle_pick and result.ripped:
             self.set_subtitle_pick([])
-        msg = "Rip done — insert the next disc." + (f" Flagged: {result.flagged}" if result.flagged else "")
+        msg = ("Rip done — insert the next disc." + (f" Flagged: {result.flagged}" if result.flagged else "")
+               + (f" Note: {result.warning}" if getattr(result, "warning", "") else ""))
         self.notify("DiscRip", msg)
 
     def toggle_watch(self, on: bool):
@@ -2081,7 +2103,8 @@ class MainWindow(QMainWindow):
                 elif result and not result.skipped:
                     bridge.disc_ripped.emit(result)
                     bridge.notify.emit("DiscRip", "Rip done — insert the next disc."
-                                       + (f" Flagged: {result.flagged}" if result.flagged else ""))
+                                       + (f" Flagged: {result.flagged}" if result.flagged else "")
+                                       + (f" Note: {result.warning}" if result.warning else ""))
 
             def run():
                 try:
@@ -2422,6 +2445,11 @@ class MainWindow(QMainWindow):
         self._disc = {"label": name + (f" ({note})" if note else ""), "name": name, "note": note,
                       "stage": "encode", "jobs": [j.id for j in result.jobs]}
         self._show_timeline()
+        done = getattr(result, "season_done", "")
+        if done:                                       # the pipeline ended the session: back to Detect
+            self.mode_group.button(0).setChecked(True)
+            self.refresh_session()
+            self.notify("Season complete", f"{done}: every episode is in. The series session is ended.")
 
     def _on_details(self, details: dict):
         """The disc's format, how it was found and its language: the boxes on the studio Disc card."""
@@ -2429,6 +2457,8 @@ class MainWindow(QMainWindow):
             self._disc_details = {}
         self._disc_details.update({k: v for k, v in (details or {}).items() if v})
         self._show_disc_boxes()
+        if self.studio:
+            self._show_preset()                        # the DVD preset for a DVD, the main one for a Blu-ray
 
     def _show_disc_boxes(self):
         """Studio Disc card: Found by · On the disc · Original language · Format, and what it becomes."""
@@ -3115,21 +3145,50 @@ class MainWindow(QMainWindow):
             log.info("Removed %s from the queue (files are left as they are).", job.label)
         self.refresh_queue()
 
+    def _job_sizes(self, j) -> tuple[int, int]:
+        """(rip size, encoded size) of a queued encode. A finished file's size is looked up once (the
+        library may be on a network drive); the one being written is read again each time."""
+        from discrip.gui import newview
+        raw = j.raw_size
+        if not raw:
+            try:
+                raw = Path(j.src).stat().st_size
+            except OSError:
+                raw = 0
+        cache = self.__dict__.setdefault("_done_sizes", {})
+        if j.status == DONE:
+            if j.id not in cache:
+                cache[j.id] = newview.encoded_size(j)
+            return raw, cache[j.id]
+        cache.pop(j.id, None)
+        return raw, newview.encoded_size(j)
+
     def clear_failed(self):
         n = self.queue.clear_failed()
         log.info("Removed %d failed encode(s) from the list.", n)
         self.refresh_queue()
 
     def refresh_queue(self):
+        from discrip.gui import newview
         jobs = list(self.queue.jobs)
         self.queue_table.setRowCount(len(jobs))
         for r, j in enumerate(jobs):
             info = j.error if j.status == FAILED else (j.flag or ("naming waits for review" if j.review else ""))
-            for c, v in enumerate((j.status, j.label, j.dst, info)):
+            raw, enc = self._job_sizes(j)
+            length = newview.fmt_length(j.expected_duration) if j.expected_duration else ""
+            encoded = newview.fmt_size(enc) + ("…" if enc and j.status == RUNNING else "")
+            for c, v in enumerate((j.status, j.label, length, newview.fmt_size(raw), encoded, j.dst, info)):
                 it = QTableWidgetItem(v)
                 if c == 0:
                     it.setForeground(QColor(STATUS_COLORS.get(j.status, "#000")))
                     it.setData(Qt.UserRole, j.id)
+                if c in (2, 3, 4):
+                    it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                if c == 4 and enc and raw:
+                    it.setToolTip(f"{enc / raw * 100:.0f}% of the {newview.fmt_size(raw)} rip"
+                                  + (" (written so far)" if j.status == RUNNING else ""))
+                if c in (1, 5, 6) and v:
+                    it.setToolTip(v)                      # the whole text, when the column cuts it short
                 self.queue_table.setItem(r, c, it)
         if not self.classic:                              # "Encode queue · 4": what is still to encode
             left = sum(j.status in (PENDING, RUNNING) for j in jobs)
@@ -3394,6 +3453,7 @@ class MainWindow(QMainWindow):
         theme.apply(QApplication.instance(), cfg.behavior.theme)
         self._retint()
         self.set_poster_size(cfg.behavior.poster_size)
+        self.resizer.keep_changed()                 # Keep my sizes switched on (store) or off (forget)
         self.set_extra_languages([c for c in self.extra_languages if c.partition("/")[0] not in cfg.languages.audio])
         if self.worker:
             self.worker.cfg, self.worker.tools = cfg, self.tools   # used from the next job on

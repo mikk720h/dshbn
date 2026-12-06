@@ -395,6 +395,95 @@ eject_when_done = false
         self.assertIsNone(win.disc_spin.progress)                       # no disc: no ring
         win.grab()
 
+    def test_bigger_text_and_wider_columns_snap_back_on_another_tab(self):
+        from PySide6.QtWidgets import QHeaderView
+        win = self._open()
+        r = win.resizer
+        win.tabs.setCurrentWidget(win.log_view)
+        page = win.log_view
+        normal = page.font().pointSizeF()
+        from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+        from PySide6.QtGui import QWheelEvent
+        from PySide6.QtWidgets import QApplication
+        for _ in range(2):                                      # Ctrl + scroll up twice: 120 %
+            QApplication.sendEvent(page.viewport(), QWheelEvent(
+                QPointF(5, 5), QPointF(5, 5), QPoint(0, 0), QPoint(0, 120), Qt.NoButton, Qt.ControlModifier,
+                Qt.NoScrollPhase, False))
+        self.assertAlmostEqual(page.font().pointSizeF(), normal * 1.2, places=1)
+        h = win.queue_table.horizontalHeader()
+        QApplication.sendEvent(h, QEvent(QEvent.Enter))         # the mouse is over the column headers
+        rec = r._header(h)
+        self.assertEqual(h.sectionResizeMode(0), QHeaderView.Interactive)
+        rec.pressed = True
+        h.resizeSection(1, 400)                                 # dragged wider
+        rec.pressed = False
+        self.assertTrue(rec.changed)
+        win.tabs.setCurrentIndex(0)                             # another tab: back to normal
+        self.assertAlmostEqual(page.font().pointSizeF(), normal, places=1)
+        self.assertEqual(h.sectionResizeMode(1), QHeaderView.ResizeToContents)
+        if win.studio:
+            sizes = win.studio_splitter.sizes()
+            win.studio_splitter.setSizes([sizes[0] + 100, sizes[1] - 100, sizes[2]])
+            win.tabs.setCurrentWidget(win.log_view)
+            self.assertEqual(win.studio_splitter.sizes(), sizes)
+
+    def test_kept_sizes_stay_and_come_back_after_a_restart(self):
+        self.cfg.behavior.keep_sizes = True
+        win = self._open()
+        win.tabs.setCurrentWidget(win.log_view)
+        normal = win.log_view.font().pointSizeF()
+        win.resizer.step(None, 1)
+        win.tabs.setCurrentIndex(0)                             # kept: stays bigger
+        self.assertAlmostEqual(win.log_view.font().pointSizeF(), normal * 1.1, places=1)
+        win.resizer.save()
+        self.assertTrue((self.cfg.state_dir / "layout.json").exists())
+        again = self._open()
+        again.resizer.restore()
+        self.assertAlmostEqual(again.log_view.font().pointSizeF(), normal * 1.1, places=1)
+        self.cfg.behavior.keep_sizes = False                    # Settings: switched off
+        again.resizer.keep_changed()
+        self.assertFalse((self.cfg.state_dir / "layout.json").exists())
+        self.assertAlmostEqual(again.log_view.font().pointSizeF(), normal, places=1)
+
+    def test_encode_queue_shows_length_and_sizes(self):
+        from discrip.jobqueue import DONE, Job
+        win = self._open()
+        raw = self.dir / "rips" / "title.mkv"
+        raw.parent.mkdir(parents=True, exist_ok=True)
+        raw.write_bytes(b"x" * 4 * 1024 ** 2)
+        dst = self.dir / "movies" / "Flagermusen (1966)" / "Flagermusen (1966).mkv"
+        dst.parent.mkdir(parents=True)
+        dst.write_bytes(b"x" * 1024 ** 2)
+        job = win.queue.add(Job(str(raw), str(dst), "", "My Preset", expected_duration=5520,
+                                label="Flagermusen (1966)"))
+        self.assertEqual(job.raw_size, 4 * 1024 ** 2)            # kept for when the raw file is deleted
+        raw.unlink()
+        job.status = DONE
+        win.refresh_queue()
+        cols = win.QUEUE_COLUMNS
+        r = win.queue_table.rowCount() - 1
+        cell = {c: win.queue_table.item(r, i).text() for i, c in enumerate(cols)}
+        self.assertEqual(cell["Length"], "1:32:00")
+        self.assertEqual(cell["Size"], "4 MB")
+        self.assertEqual(cell["Encoded"], "1 MB")
+        self.assertIn("25% of the 4 MB rip", win.queue_table.item(r, cols.index("Encoded")).toolTip())
+
+    def test_encode_settings_follow_the_disc_in_the_drive(self):
+        """A DVD in the drive: the Encode settings card shows the DVD preset, not the Blu-ray one."""
+        hb = self.cfg.handbrake
+        hb.dvd_preset_file, hb.dvd_preset_name = hb.preset_file, "Bad Preset"
+        win = self._open()
+        if not win.studio:
+            self.skipTest("the studio window is off")
+        win._disc = {"label": "STORMVARSEL_SCN", "stage": "rip", "jobs": []}
+        win._on_details({"format": "DVD · PAL 576", "disc_kind": "dvd"})
+        self.assertTrue(win.studio_preset_chip.toolTip().startswith("Bad Preset\n"))
+        self.assertIn("for this DVD", win.studio_preset.text())
+        self.assertIn("Blu-ray: My Preset", win.studio_preset.text())
+        win._on_details({"format": "Blu-ray · 1080p", "disc_kind": "bluray"})
+        self.assertTrue(win.studio_preset_chip.toolTip().startswith("My Preset\n"))
+        self.assertIn("DVDs: Bad Preset", win.studio_preset.text())
+
     def test_this_disc_titles_and_tracks(self):
         from tests.helpers import make_title
         from discrip.robot import AP_CHANNEL_LAYOUT, AP_NAME

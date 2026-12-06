@@ -240,6 +240,10 @@ More in the window:
   (beside Watch, or Disc → This is the last disc): Watch stops once that disc is ripped (or the next one you
   put in, if none is in the drive), the encodes carry on, and when they are done the PC shuts down. Press it
   again if it wasn't the last disc after all.
+* **Too small to read?** Drag a column's edge in its header, drag the gaps between the panes, or hold
+  Ctrl and scroll (Ctrl + / Ctrl − / Ctrl 0) for bigger text on a tab. It goes back to normal when you
+  switch tab, unless Settings → Behaviour "Keep my column widths, pane sizes and text size"
+  (`keep_sizes`) is on: then it's kept, also after a restart.
 * **File → Check for tool updates…** (also weekly by itself, `check_updates`) looks for new versions of
   MakeMKV, HandBrake and MKVToolNix.
 

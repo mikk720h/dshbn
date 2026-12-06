@@ -232,6 +232,8 @@ class BehaviorConfig:
     keep_awake: bool = True              # the PC doesn't go to sleep while ripping or encoding
     check_playback: bool = True          # play a moment at the start, middle and end of each encode (VLC)
     check_updates: bool = True           # look for new MakeMKV / HandBrake / MKVToolNix once a week
+    keep_sizes: bool = False             # columns dragged wider, panes moved, bigger text (Ctrl + scroll):
+                                         # kept, also after a restart (off: back to normal on another tab)
     # The film's IMDb and TMDB ids in its folder name, so Jellyfin/Plex can't mix it up with a namesake
     # or a remake: "jellyfin" -> "Alien (1979) [imdbid-tt0078748] [tmdbid-348]",
     # "plex" -> "Alien (1979) {imdb-tt0078748} {tmdb-348}", "none"
@@ -554,6 +556,7 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         keep_awake=s.bool("keep_awake", True),
         check_playback=s.bool("check_playback", True),
         check_updates=s.bool("check_updates", True),
+        keep_sizes=s.bool("keep_sizes", False),
         find_short_films=s.bool("find_short_films", True),
         folder_ids=s.choice("folder_ids", "jellyfin", ("jellyfin", "plex", "none")),
     )

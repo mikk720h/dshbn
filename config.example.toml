@@ -137,6 +137,8 @@ keep_awake = true                  # the PC doesn't go to sleep while ripping or
 check_playback = true              # VLC plays a moment at the start, middle and end of each encode before
                                    # the raw rip is deleted; one that won't play is kept as .CHECK-ME
 check_updates = true               # look for new MakeMKV / HandBrake / MKVToolNix once a week
+keep_sizes = false                 # columns dragged wider, panes moved, bigger text (Ctrl + scroll) are kept;
+                                   # false: they go back to normal when you switch tab
 # The film's IMDb and TMDB ids in its folder name, so Jellyfin/Plex never mix it up with a remake or namesake:
 # "jellyfin" -> Movies/Alien (1979) [imdbid-tt0078748] [tmdbid-348]/Alien (1979).mkv,
 # "plex" -> {imdb-tt0078748} {tmdb-348}, "none"

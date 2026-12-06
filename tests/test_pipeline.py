@@ -835,6 +835,29 @@ class SeriesPipelineTests(Base):
         self.run_worker()
         self.assertEqual(len(list((self.dir / "tv" / "Matador").glob("*.mkv"))), 8)
 
+    def test_session_ends_when_the_season_is_collected(self):
+        s = self.store.start("Matador", 1)
+        s.episode_titles = {str(n): f"Episode {n}" for n in range(1, 5)}     # TMDB: the season has 4
+        self.store.save(s)
+        res = self.rip(ScriptedUI(review=True))
+        self.assertEqual(len(res.jobs), 4)
+        self.assertEqual(res.season_done, "Matador season 1")
+        self.assertIsNone(self.store.active())                  # the next disc is detected afresh
+
+    def test_session_stays_while_episodes_are_missing(self):
+        s = self.store.start("Matador", 1)
+        s.episode_titles = {str(n): f"Episode {n}" for n in range(1, 9)}     # 8 episodes, 4 on this disc
+        self.store.save(s)
+        res = self.rip(ScriptedUI(review=True))
+        self.assertEqual(res.season_done, "")
+        self.assertIsNotNone(self.store.active())
+
+    def test_session_stays_when_the_season_length_is_unknown(self):
+        self.store.start("Matador", 1)                          # no TMDB list: the discs can't say it's the end
+        res = self.rip(ScriptedUI(review=True))
+        self.assertEqual(res.season_done, "")
+        self.assertIsNotNone(self.store.active())
+
     def test_active_session_is_confirmed_and_can_be_replaced(self):
         self.store.start("Southpark17", 17)
         ui = ScriptedUI(keep_session=False, text={"Show name": "South Park", "Season number": "17",
@@ -923,7 +946,7 @@ class SeriesPipelineTests(Base):
         def fill(session, cfg, fetch=None):
             if session.show == "Matador":
                 session.episode_titles = {"1": "Den gode gamle tid", "2": "Komme fremmed", "3": "Pengene",
-                                          "4": "Fødselsdag"}
+                                          "4": "Fødselsdag", "5": "Fars ord"}   # one left: the session stays
             return True
         ui = ScriptedUI(review=True)
         with mock.patch.object(pipeline, "_rip_and_verify", rip_and_click), \

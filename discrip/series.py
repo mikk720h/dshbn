@@ -42,9 +42,37 @@ def episode_candidates(info: DiscInfo, sc: SeriesConfig) -> list[Title]:
     return [t for t in in_range if t.id not in play_all and t.id not in dups]
 
 
+# a label that names a season or a disc of a set: 'ONE_PIECE_S1_P1_D1', 'G51_48332D1', 'SHOW_DISC_2'
+DISC_OF_A_SET_RE = re.compile(r"(?i)(?:^|[\W_])(?:S\d{1,2}|SEASON|SERIES)(?=[\W_]|$)|(?:D|DISC|DISK)[\W_]?\d{1,2}(?=[\W_.]|$)")
+ALL_IN_ONE_MIN = 150 * 60      # one title this long (and nothing else of episode length) could be every episode
+
+
+def same_box(label: str, session_labels=(), show: str = "") -> bool:
+    """Is a disc with this label one of the active series' discs? Its label starts like one of
+    theirs ('G51_52495D2' after 'G51_52495D1': five letters or more alike) or holds the show's
+    name ('KyleXY_S2_D2' for Kyle XY). 'JD_MTM_EURO' during Heroes is not."""
+    import re as _re
+    norm = lambda s: _re.sub(r"[\W_]+", "", (s or "").lower())
+    me = norm(label)
+    if not me:
+        return False
+    if show and len(norm(show)) >= 3 and norm(show) in me:
+        return True
+    for other in session_labels or ():
+        o = norm(other)
+        n = 0
+        while n < min(len(me), len(o)) and me[n] == o[n]:
+            n += 1
+        if n >= 5:
+            return True
+    return False
+
+
 def detect_mode(info: DiscInfo, db: DbDisc | None, sc: SeriesConfig, requested: str = "auto",
-                session_active: bool = False, name_kind: str = "", name_reason: str = "") -> ModeGuess:
-    """name_kind: what the disc's name says ("tv", "movie" or ""): see name_kind()."""
+                session_active: bool = False, name_kind: str = "", name_reason: str = "",
+                session_labels=(), show: str = "") -> ModeGuess:
+    """name_kind: what the disc's name says ("tv", "movie" or ""): see name_kind().
+    session_labels / show: the active series' disc labels and name (same_box)."""
     if requested in ("movie", "series"):
         return ModeGuess(requested, False, f"--mode {requested}")
     if db and db.media_type:
@@ -60,7 +88,18 @@ def detect_mode(info: DiscInfo, db: DbDisc | None, sc: SeriesConfig, requested: 
                              f"{len(eps)} titles of similar length ({min(lengths) // 60}-{max(lengths) // 60} min)"
                              + (f"; {name_reason}" if name_kind == "tv" else ""))
     if session_active:
-        return ModeGuess("series", True, "a series session is active")
+        longest = max(info.titles, key=lambda t: t.duration, default=None)
+        others = [t for t in eps if t is not longest]
+        if longest is not None and longest.duration >= FEATURE_MIN and len(others) < 2 \
+                and not same_box(info.label, session_labels, show) and not DISC_OF_A_SET_RE.search(info.label or ""):
+            # an hour or more in one title, at most one other of episode length, and a label that is
+            # none of the series' discs (nor names a season or disc number): a film. A very long title
+            # alone could still be a disc of all episodes in one title: asked then, a film suggested
+            return ModeGuess("movie", not others and longest.duration >= ALL_IN_ONE_MIN,
+                             f"title {longest.id} ({longest.duration // 60} min) is feature length and "
+                             f"'{info.label}' isn't one of {show or 'the series'}' discs")
+        return ModeGuess("series", True, f"{show} is the series being ripped" if show
+                         else "a series session is active")
     if name_kind == "tv" and eps:
         # the label itself names a season ("..._S1_..."): sure enough not to ask. TMDB alone is
         # not: many movies share a name with a show (Fargo, Westworld, Snowpiercer)
@@ -953,6 +992,33 @@ def missing_episodes(cfg: Config, session: Session, on_the_way: set[int] | froze
     and waiting to be encoded). Empty when the season's length isn't known."""
     have = library_episodes(cfg, session.show, session.season) | set(on_the_way)
     return [n for n in range(1, season_length(session) + 1) if n not in have]
+
+
+def season_complete(cfg: Config, session: Session, on_the_way: set[int] | frozenset = frozenset()) -> bool:
+    """Every episode of the season is in your library or on its way. Only when TMDB or IMDb says how
+    long the season is: counted from the discs alone, the last disc ripped would always look like the end."""
+    if not (titled_episodes(session) or session.episode_runtimes):
+        return False
+    return not missing_episodes(cfg, session, on_the_way)
+
+
+def last_disc_warning(session: Session) -> str:
+    """The box set's last disc is in: does the season end where TMDB/IMDb says? '' when it does,
+    or when the season's length isn't known."""
+    known = max(titled_episodes(session), len(session.episode_runtimes))
+    if not known:
+        return ""
+    last = max([n for d in session.discs.values() for n in d.get("episodes", [])] or [0])
+    if last < known:
+        left = known - last
+        return (f"this is the last disc, but it ends at episode {last} and {session.show} season "
+                f"{session.season} has {known}: {left} episode{'s' if left != 1 else ''} short")
+    if last > known:
+        over = last - known
+        return (f"this is the last disc, but it ends at episode {last} and {session.show} season "
+                f"{session.season} has {known}: {'one episode' if over == 1 else f'{over} episodes'} too many "
+                "(a bonus feature or a double episode taken for one?)")
+    return ""
 
 
 def episode_label(session: Session, n: int) -> str:

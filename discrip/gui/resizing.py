@@ -1,0 +1,242 @@
+"""Make things bigger for a moment: drag a column wider, drag the side panes, Ctrl + scroll for
+bigger text. It all snaps back when you switch tab, unless Settings → Behaviour "Keep my column
+widths, pane sizes and text size" is on: then the sizes are kept, also after a restart
+(layout.json in DiscRip's folder).
+
+Columns that fit themselves (to their contents, or to the window's width) keep doing that until the
+mouse is over the column headers: then every column can be dragged."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer
+from PySide6.QtWidgets import QApplication, QHeaderView, QSplitter, QWidget
+
+ZOOM_STEP = 0.1
+ZOOM_MIN, ZOOM_MAX = 0.8, 2.5
+
+
+class _Header:
+    """One table's column headers: how its columns size themselves, and what was changed."""
+
+    def __init__(self, header: QHeaderView):
+        self.header = header
+        self.modes = [header.sectionResizeMode(i) for i in range(header.count())]
+        self.widths: list[int] = []         # the Interactive columns' first widths, to go back to
+        self.frozen = False                 # every column draggable right now
+        self.changed = False                # the user dragged a column
+        self.pressed = False
+
+    def freeze(self):
+        """Every column draggable, at the width it has now."""
+        h = self.header
+        if self.frozen or h.count() != len(self.modes):
+            return
+        if not self.widths:
+            self.widths = [h.sectionSize(i) for i in range(h.count())]
+        now = [h.sectionSize(i) for i in range(h.count())]
+        last = h.count() - 1
+        for i, w in enumerate(now):
+            if i == last and h.stretchLastSection():
+                continue
+            h.setSectionResizeMode(i, QHeaderView.Interactive)
+            h.resizeSection(i, w)
+        self.frozen = True
+
+    def reset(self):
+        """Back to how the columns sized themselves at the start."""
+        h = self.header
+        if h.count() != len(self.modes):
+            return
+        for i, mode in enumerate(self.modes):
+            h.setSectionResizeMode(i, mode)
+            if mode == QHeaderView.Interactive and i < len(self.widths):
+                h.resizeSection(i, self.widths[i])
+        self.frozen = self.changed = False
+
+    def sizes(self) -> list[int]:
+        return [self.header.sectionSize(i) for i in range(self.header.count())]
+
+    def apply(self, sizes: list[int]):
+        """Widths kept from last time."""
+        if len(sizes) != self.header.count():
+            return
+        self.freeze()
+        for i, w in enumerate(sizes):
+            if not (i == len(sizes) - 1 and self.header.stretchLastSection()):
+                self.header.resizeSection(i, int(w))
+        self.changed = True
+
+
+class Resizer(QObject):
+    """Watches a window's tabs (and its side-pane splitter): drag, zoom, snap back on tab change."""
+
+    def __init__(self, window: QWidget, tabs, keep, path: Path | None, splitter: QSplitter | None = None):
+        super().__init__(window)
+        self.window, self.tabs, self.keep, self.path, self.splitter = window, tabs, keep, path, splitter
+        self.headers: dict[str, _Header] = {}
+        self.zoom: dict[str, float] = {}
+        self.fonts: dict[str, float] = {}           # each page's own text size at 100%
+        self.split_default = splitter.sizes() if splitter is not None else []
+        self.saved = self._load()
+        self._save_soon = QTimer(self, singleShot=True, interval=500, timeout=self.save)
+        tabs.currentChanged.connect(lambda _: self.snap_back())
+        if splitter is not None:
+            splitter.splitterMoved.connect(lambda *_: self._changed())
+        QApplication.instance().installEventFilter(self)
+        if self.keep():
+            QTimer.singleShot(0, self.restore)
+
+    # ------------------------------------------------------------------ where a widget is
+    def _place(self, w: QWidget) -> tuple[str, QWidget] | None:
+        """('tab:Library', the tab's page) / ('pane:0', a side pane) for a widget of the window."""
+        for i in range(self.tabs.count()):
+            page = self.tabs.widget(i)
+            if page is w or page.isAncestorOf(w):
+                return f"tab:{self.tabs.tabText(i)}", page
+        if self.splitter is not None:
+            for i in range(self.splitter.count()):
+                pane = self.splitter.widget(i)
+                if pane.isAncestorOf(w) and not pane.isAncestorOf(self.tabs):
+                    return f"pane:{i}", pane
+        return None
+
+    def _header(self, h: QHeaderView) -> _Header | None:
+        if h.orientation() != Qt.Horizontal or not self.window.isAncestorOf(h):
+            return None
+        place = self._place(h)
+        if place is None:
+            return None
+        where, root = place
+        mine = [x for x in root.findChildren(QHeaderView) if x.orientation() == Qt.Horizontal]
+        key = f"{where}#{mine.index(h) if h in mine else 0}"
+        if key not in self.headers or self.headers[key].header is not h:
+            self.headers[key] = _Header(h)
+            h.sectionResized.connect(lambda *_, k=key: self._dragged(k))
+            if self.keep() and key in self.saved.get("headers", {}):
+                self.headers[key].apply(self.saved["headers"][key])
+        return self.headers[key]
+
+    # ------------------------------------------------------------------ events
+    def eventFilter(self, obj, event):
+        t = event.type()
+        if t in (QEvent.Enter, QEvent.Leave) and isinstance(obj, QHeaderView):
+            rec = self._header(obj)
+            if rec is not None:
+                if t == QEvent.Enter:
+                    rec.freeze()
+                elif not rec.changed and not rec.pressed:
+                    rec.reset()                     # only looked: the columns fit themselves again
+        elif t in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease) \
+                and isinstance(obj, QWidget) and isinstance(obj.parent(), QHeaderView):
+            rec = self._header(obj.parent())
+            if rec is not None:
+                rec.pressed = t == QEvent.MouseButtonPress
+        elif t == QEvent.Wheel and event.modifiers() & Qt.ControlModifier and isinstance(obj, QWidget):
+            place = self._place(obj)
+            if place is not None and place[0].startswith("tab:"):
+                self.step(place[0], 1 if event.angleDelta().y() > 0 else -1)
+                return True
+        return False
+
+    def _dragged(self, key: str):
+        rec = self.headers.get(key)
+        if rec is not None and rec.pressed:
+            rec.changed = True
+            self._changed()
+
+    def _changed(self):
+        if self.keep():
+            self._save_soon.start()
+
+    # ------------------------------------------------------------------ text size
+    def current_tab(self) -> str:
+        return f"tab:{self.tabs.tabText(self.tabs.currentIndex())}"
+
+    def _page(self, key: str) -> QWidget | None:
+        for i in range(self.tabs.count()):
+            if f"tab:{self.tabs.tabText(i)}" == key:
+                return self.tabs.widget(i)
+        return None
+
+    def step(self, key: str | None = None, direction: int = 1):
+        """Bigger (1), smaller (-1) or back to normal (0) text on a tab (the shown one by default)."""
+        key = key or self.current_tab()
+        z = 1.0 if direction == 0 else self.zoom.get(key, 1.0) + direction * ZOOM_STEP
+        self.set_zoom(key, round(min(max(z, ZOOM_MIN), ZOOM_MAX), 2))
+        self._changed()
+
+    def set_zoom(self, key: str, z: float):
+        page = self._page(key)
+        if page is None:
+            return
+        base = self.fonts.setdefault(key, page.font().pointSizeF())
+        f = page.font()
+        f.setPointSizeF(base * z)
+        page.setFont(f)
+        if z == 1.0:
+            self.zoom.pop(key, None)
+        else:
+            self.zoom[key] = z
+
+    # ------------------------------------------------------------------ snap back / keep
+    def snap_back(self):
+        """Switched tab: everything back to its normal size (not when the sizes are to be kept)."""
+        if self.keep():
+            return
+        self.reset()
+
+    def reset(self):
+        for rec in self.headers.values():
+            if rec.frozen:
+                rec.reset()
+        for key in list(self.zoom):
+            self.set_zoom(key, 1.0)
+        if self.splitter is not None and self.split_default:
+            self.splitter.setSizes(self.split_default)
+
+    def state(self) -> dict:
+        return {"headers": {k: r.sizes() for k, r in self.headers.items() if r.changed},
+                "zoom": dict(self.zoom),
+                "panes": self.splitter.sizes() if self.splitter is not None else []}
+
+    def save(self):
+        if self.path is None or not self.keep():
+            return
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(json.dumps(self.state(), indent=1), encoding="utf-8")
+        except OSError:
+            pass
+
+    def _load(self) -> dict:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8")) if self.path else {}
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def restore(self):
+        """The sizes kept from last time (Keep my sizes is on)."""
+        for key, z in (self.saved.get("zoom") or {}).items():
+            if isinstance(z, (int, float)):
+                self.set_zoom(key, float(z))
+        panes = self.saved.get("panes") or []
+        if self.splitter is not None and len(panes) == self.splitter.count() and all(p > 0 for p in panes):
+            self.splitter.setSizes([int(p) for p in panes])
+        for page in [self.tabs.widget(i) for i in range(self.tabs.count())] + \
+                ([self.splitter.widget(i) for i in range(self.splitter.count())] if self.splitter else []):
+            for h in page.findChildren(QHeaderView):
+                self._header(h)                     # registering applies its kept widths
+
+    def keep_changed(self):
+        """Settings saved: keeping switched on stores the sizes now; switched off forgets them."""
+        if self.keep():
+            self.save()
+        else:
+            if self.path is not None:
+                self.path.unlink(missing_ok=True)
+            self.saved = {}
+            self.reset()

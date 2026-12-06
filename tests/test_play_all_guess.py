@@ -181,3 +181,39 @@ def test_dvd_rip_length_may_be_off_a_little():
     assert pipeline.rip_tolerance("dvd", 300) == 10.0
     assert pipeline.rip_tolerance("bluray", 6447) == 6447 * 0.005
     assert pipeline.rip_tolerance(None, 0) == 5.0
+
+
+import unittest  # noqa: E402
+
+
+def _disc(label, minutes):
+    return make_disc([make_title(i, m * 60) for i, m in enumerate(minutes)], label)
+
+
+HEROES = dict(session_active=True, session_labels=["G51_52495D1", "G51_52495D2"], show="heroes")
+
+
+class FilmWhileASeriesIsActiveTests(unittest.TestCase):
+    def test_film_disc_while_a_series_is_active_is_a_film(self):
+        """Ripping Heroes, then a film: no "rip it as a series?" for a disc that isn't one of its discs."""
+        for label, minutes in (("JD_MTM_EURO", [80, 26, 13, 8, 5]),        # the film (80 min) and a 26-min extra
+                               ("STORMVARSEL_SCN", [95, 6, 5]),
+                               ("I_JOMFRUENS_TEGN", [88, 3])):
+            g = series.detect_mode(_disc(label, minutes), None, CFG.series, **HEROES)
+            self.assertEqual((g.mode, g.confirm), ("movie", False), (label, g))
+
+    def test_discs_of_the_series_stay_series(self):
+        g = series.detect_mode(_disc("G51_52495D3", [86, 43, 5]), None, CFG.series, **HEROES)    # its box's label
+        self.assertEqual((g.mode, g.confirm), ("series", True))
+        for label, minutes in (("ONE_PIECE_S1_P1_D1", [171, 24]), ("FIREFLYUS_D1", [86, 43])):   # names a disc
+            self.assertEqual(series.detect_mode(_disc(label, minutes), None, CFG.series, **HEROES).mode, "series")
+
+    def test_one_very_long_title_alone_is_asked(self):
+        """Nothing but a 3-hour title: maybe every episode in one; a film is suggested, but asked."""
+        g = series.detect_mode(_disc("SOMETHING", [180, 4]), None, CFG.series, **HEROES)
+        self.assertEqual((g.mode, g.confirm), ("movie", True))
+
+    def test_same_box(self):
+        self.assertTrue(series.same_box("G51_52495D2", ["G51_52495D1"]))
+        self.assertTrue(series.same_box("KyleXY_S2_D2_GBR_DES", [], "Kyle XY"))
+        self.assertFalse(series.same_box("JD_MTM_EURO", ["G51_52495D1"], "heroes"))

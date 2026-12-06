@@ -51,6 +51,7 @@ class Job:
     whole: str = ""               # the joined file the parts become (filmlength.join_when_complete)
     move_to: str = ""             # renamed while encoding: the file goes here once it's done
     move_levels: int = 1
+    raw_size: int = 0             # the ripped file's size, kept after the raw file is deleted
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     status: str = PENDING
     error: str = ""
@@ -108,6 +109,11 @@ class EncodeQueue:
             return n
 
     def add(self, job: Job) -> Job:
+        if not job.raw_size:
+            try:
+                job.raw_size = Path(job.src).stat().st_size
+            except OSError:
+                pass
         with self._lock:
             self.jobs.append(job)
             self.save()
