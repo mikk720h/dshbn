@@ -52,6 +52,7 @@ class Job:
     move_to: str = ""             # renamed while encoding: the file goes here once it's done
     move_levels: int = 1
     raw_size: int = 0             # the ripped file's size, kept after the raw file is deleted
+    xxx: str = ""                 # "wanted": the XXX warning is joined on after the encode; "done"
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     status: str = PENDING
     error: str = ""
@@ -523,6 +524,12 @@ class EncodeWorker(threading.Thread):
                         log.warning("Could not move %s to %s: %s", out, job.move_to, exc)
                     self.queue.update(job, move_to="")
                 remove_raw_folder(self.queue, self.cfg, job)
+                if job.xxx == "wanted" and not job.part:     # the XXX warning before the film
+                    try:
+                        from discrip import xxx
+                        xxx.add_warning(self.cfg, self.tools, self.queue, job)
+                    except Exception as exc:  # noqa: BLE001 - the film stays as it is
+                        log.warning("Adding the XXX warning to %s failed: %s", job.label, exc)
                 if job.part:                         # a film on two discs: one file once both are encoded
                     try:
                         from discrip import filmlength

@@ -1051,6 +1051,10 @@ class SettingsDialog(QDialog):
             ("Keep the PC awake while ripping/encoding", check("behavior", "keep_awake", True)),
             ("Check each encode plays (start, middle, end; needs VLC)", check("behavior", "check_playback", True)),
             ("Look for tool updates once a week", check("behavior", "check_updates", True)),
+            ("XXX warning video (joined onto the start of adult films and films you mark XXX)",
+             line("behavior", "xxx_warning_video", browse="file", filt="Videos (*.mp4 *.mkv *.m4v *.mov)")),
+            ("XXX warning length in seconds, with a burning countdown (5 or more; 0 = your video as it is)",
+             spin("behavior", "xxx_warning_seconds", 20, 0, 120)),
             ("Keep my column widths, pane sizes and text size (Ctrl + scroll); off: they go back to "
              "normal when you switch tab", check("behavior", "keep_sizes", False)),
             ("Rip bonus short films as films of their own (e.g. Paperman on Wreck-It Ralph; needs TMDB)",

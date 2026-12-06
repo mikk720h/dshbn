@@ -1108,7 +1108,17 @@ def tmdb_info(api_key: str, kind: str, query: str, year: int | None = None,
     lang = (info.get("original_language") or "").lower()
     title = info.get("original_name" if kind == "tv" else "original_title") or ""
     found_id = info.get("id")
+    if found_id and kind == "movie":
+        _ADULT[int(found_id)] = bool(info.get("adult"))
     return LANG_1_TO_2.get(lang, lang), title, int(found_id) if found_id else None
+
+
+_ADULT: dict[int, bool] = {}       # TMDB id -> marked "adult" (pornographic), as tmdb_info saw it
+
+
+def is_adult(tmdb_id: int | None) -> bool:
+    """TMDB marks the film "adult" (known once tmdb_info has looked it up)."""
+    return bool(tmdb_id) and _ADULT.get(int(tmdb_id), False)
 
 
 TMDB_IMAGES = "https://image.tmdb.org/t/p/w154"     # small: the Wrong show list

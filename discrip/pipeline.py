@@ -963,8 +963,13 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
         tag = f"{display} — {original_title}" if differs(original_title, title_name) else ""
         folder_tag = id_tag(cfg.behavior.folder_ids, found_id,
                             film_imdb_id(cfg, title_name, year, found_id)) if title_name else ""
+        from discrip import xxx
+        adult = series.is_adult(found_id) and xxx.warning_video(cfg) is not None
+        if adult:
+            log.info("TMDB marks %s \"adult\": the XXX warning is joined onto its start after the encode",
+                     title_name)
         return [dict(title=t, dst=dst, display=display, name=title_name, year=year, original=original,
-                     title_tag=tag, flag=flag, note=note)
+                     title_tag=tag, flag=flag, note=note, xxx=xxx.WANTED if adult else "")
                 for t, dst in plan_movie_outputs(base or cfg.paths.output_dir, display, ext, titles, editions,
                                                  folder_tag)]
 
@@ -1016,7 +1021,7 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
                   preset_name=preset_name, expected_duration=title.duration,
                   delete_raw=cfg.behavior.delete_raw_after_encode, label=dst.stem, kind="movie",
                   flag=o["flag"], extra_languages=list(opts.extra_languages), **_track_fields(choice),
-                  **(split if i == 1 else {}))
+                  xxx=o.get("xxx", ""), **(split if i == 1 else {}))
         if queue is not None and opts.encode:
             result.jobs.append(queue.add(job))
     named_now = pick.source == "known" and bool(name) and not pick.name     # a known disc whose name was found now

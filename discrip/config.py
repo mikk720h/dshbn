@@ -232,6 +232,10 @@ class BehaviorConfig:
     keep_awake: bool = True              # the PC doesn't go to sleep while ripping or encoding
     check_playback: bool = True          # play a moment at the start, middle and end of each encode (VLC)
     check_updates: bool = True           # look for new MakeMKV / HandBrake / MKVToolNix once a week
+    xxx_warning_video: str = ""         # a short warning video joined onto the start of an XXX film
+                                         # (TMDB's "adult" films, and any film you press XXX warning for)
+    xxx_warning_seconds: int = 20        # the card held still with a burning countdown this long
+                                         # (at least 5; 0 = the warning video as it is)
     keep_sizes: bool = False             # columns dragged wider, panes moved, bigger text (Ctrl + scroll):
                                          # kept, also after a restart (off: back to normal on another tab)
     # The film's IMDb and TMDB ids in its folder name, so Jellyfin/Plex can't mix it up with a namesake
@@ -557,6 +561,8 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         check_playback=s.bool("check_playback", True),
         check_updates=s.bool("check_updates", True),
         keep_sizes=s.bool("keep_sizes", False),
+        xxx_warning_video=s.str("xxx_warning_video"),
+        xxx_warning_seconds=max(0, s.int("xxx_warning_seconds", 20)),
         find_short_films=s.bool("find_short_films", True),
         folder_ids=s.choice("folder_ids", "jellyfin", ("jellyfin", "plex", "none")),
     )

@@ -240,6 +240,12 @@ More in the window:
   (beside Watch, or Disc → This is the last disc): Watch stops once that disc is ripped (or the next one you
   put in, if none is in the drive), the encodes carry on, and when they are done the PC shuts down. Press it
   again if it wasn't the last disc after all.
+* **XXX warning**: pick a short warning video in Settings → Behaviour (`xxx_warning_video`). A film
+  TMDB marks "adult" gets it joined onto its start by itself; **Add XXX warning** (by the film's name on the
+  disc card, in the Encode queue and its right-click menu) adds it to any film. The file becomes
+  `Name (Year) - XXX.mkv`; the warning is encoded to match the film, the film itself isn't encoded again.
+  Your video's card is held still for `xxx_warning_seconds` (20; at least 5) with a red ring burning down
+  under it and the seconds counting down, then fades out; 0 uses your video exactly as it is.
 * **Too small to read?** Drag a column's edge in its header, drag the gaps between the panes, or hold
   Ctrl and scroll (Ctrl + / Ctrl − / Ctrl 0) for bigger text on a tab. It goes back to normal when you
   switch tab, unless Settings → Behaviour "Keep my column widths, pane sizes and text size"

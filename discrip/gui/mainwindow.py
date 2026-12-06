@@ -423,9 +423,14 @@ class MainWindow(QMainWindow):
         self.clear_btn = QPushButton("Clear finished")
         self.rename_job_btn = QPushButton("Rename…")
         self.rename_job_btn.setToolTip("Change the file name of the selected encode")
+        self.xxx_job_btn = QPushButton("Add XXX warning")
+        self.xxx_job_btn.setToolTip("Join your XXX warning video onto the start of the selected film(s), and "
+                                    "put \" - XXX\" after the name (right after the encode, or now if it's done)")
+        self.xxx_job_btn.clicked.connect(lambda: self.add_xxx(self.selected_jobs()))
         self.remove_job_btn = QPushButton("Remove")
         self.remove_job_btn.setToolTip("Remove the selected encode from the list (no files are deleted)")
-        for b in (self.add_files_btn, self.retry_btn, self.clear_failed_btn, self.clear_btn, self.rename_job_btn, self.remove_job_btn):
+        for b in (self.add_files_btn, self.retry_btn, self.clear_failed_btn, self.clear_btn, self.rename_job_btn,
+                  self.xxx_job_btn, self.remove_job_btn):
             qb.addWidget(b)
         self.queue_table.setContextMenuPolicy(Qt.CustomContextMenu)
         qb.addStretch()
@@ -483,6 +488,7 @@ class MainWindow(QMainWindow):
             self._fill_studio_panes()
         self.setCentralWidget(central)
         self._make_resizable()
+        QTimer.singleShot(2000, self._prepare_xxx_card)
         self._let_shrink = _LetTextShrink(self)
         QApplication.instance().installEventFilter(self._let_shrink)
         # The window keeps the size the user gave it: what's inside never makes it grow by itself.
@@ -781,6 +787,12 @@ class MainWindow(QMainWindow):
         self.studio_wrong_btn.clicked.connect(self.wrong_show)
         self.studio_wrong_btn.setVisible(False)
         head.addWidget(self.studio_wrong_btn, 0, Qt.AlignTop)
+        self.studio_xxx_btn = QPushButton("Add XXX warning")
+        self.studio_xxx_btn.setToolTip("Join your XXX warning video onto the start of this film, and put "
+                                       "\" - XXX\" after its name (Settings → Behaviour: the video)")
+        self.studio_xxx_btn.clicked.connect(self.xxx_this_disc)
+        self.studio_xxx_btn.setVisible(False)
+        head.addWidget(self.studio_xxx_btn, 0, Qt.AlignTop)
         right.addLayout(head)
         right.addWidget(self.disc_note)
         boxes = QHBoxLayout()                    # Found by · Episodes on disc · Original language · Format
@@ -2354,6 +2366,16 @@ class MainWindow(QMainWindow):
         item = self.queue_table.item(rows.pop(), 0)
         return self.queue.get(item.data(Qt.UserRole)) if item else None
 
+    def selected_jobs(self) -> list:
+        """Every job selected in the Encode queue list."""
+        out = []
+        for r in sorted({i.row() for i in self.queue_table.selectedIndexes()}):
+            item = self.queue_table.item(r, 0)
+            job = self.queue.get(item.data(Qt.UserRole)) if item else None
+            if job is not None:
+                out.append(job)
+        return out
+
     def _move_jobs(self, job_ids, row):
         """Dragged in the list: that's the new encode order."""
         if self.queue.move(job_ids, row):
@@ -2419,6 +2441,8 @@ class MainWindow(QMainWindow):
         subs.setEnabled(job.status != RUNNING and (Path(job.src).is_file() or Path(job.dst).is_file()))
         trans = menu.addAction("Translate subtitles…")
         trans.setEnabled(job.status == DONE and Path(job.dst).is_file())
+        xxx_act = menu.addAction("Add XXX warning")
+        xxx_act.setEnabled(job.kind == "movie" and not job.xxx and job.status != FAILED)
         for a in (ren, rem):
             a.setEnabled(job.status != RUNNING)
         chosen = menu.exec(self.queue_table.viewport().mapToGlobal(pos))
@@ -2430,6 +2454,8 @@ class MainWindow(QMainWindow):
             self.check_subtitles(job)
         elif chosen is trans:
             self.translate_subtitles(Path(job.dst))
+        elif chosen is xxx_act:
+            self.add_xxx([job])
         elif chosen is play:
             self.play_file(Path(job.dst))
         elif chosen is folder:
@@ -2442,8 +2468,14 @@ class MainWindow(QMainWindow):
     def _on_disc_ripped(self, result):
         name = (self._disc or {}).get("name") or result.label or "Disc"
         note = getattr(result, "note", "") or (self._disc or {}).get("note", "")
+        xxx_wanted = (self._disc or {}).get("xxx")
         self._disc = {"label": name + (f" ({note})" if note else ""), "name": name, "note": note,
-                      "stage": "encode", "jobs": [j.id for j in result.jobs]}
+                      "stage": "encode", "jobs": [j.id for j in result.jobs], "xxx": xxx_wanted,
+                      "film": any(j.kind == "movie" for j in result.jobs)}
+        if xxx_wanted:                                 # Add XXX warning pressed while the disc ripped
+            for j in result.jobs:
+                if j.kind == "movie" and not j.xxx:
+                    self.queue.update(j, xxx="wanted")
         self._show_timeline()
         done = getattr(result, "season_done", "")
         if done:                                       # the pipeline ended the session: back to Detect
@@ -2484,6 +2516,9 @@ class MainWindow(QMainWindow):
         kind = d.get("kind") or ""
         self.studio_wrong_btn.setVisible(kind in ("tv", "movie") and bool(name))
         self.studio_wrong_btn.setText("Wrong film?" if kind == "movie" else "Wrong show?")
+        self.studio_xxx_btn.setVisible((kind == "movie" or bool(d.get("film"))) and bool(name))
+        self.studio_xxx_btn.setEnabled(not d.get("xxx"))
+        self.studio_xxx_btn.setText("XXX warning: added" if d.get("xxx") else "Add XXX warning")
         becomes = ""
         if name and kind == "tv":
             s = self._store().active()
@@ -3145,6 +3180,54 @@ class MainWindow(QMainWindow):
             log.info("Removed %s from the queue (files are left as they are).", job.label)
         self.refresh_queue()
 
+    def _prepare_xxx_card(self):
+        """The XXX warning's card, taken from your video in this (the window's) thread: the encode
+        thread draws the countdown on it but can't play the video itself."""
+        from discrip import xxx
+        try:
+            xxx.prepare_card(self.cfg)
+        except Exception as exc:  # noqa: BLE001 - only the countdown needs it
+            log.warning("XXX warning card: %s", exc)
+
+    def xxx_this_disc(self):
+        """Add XXX warning on the disc card: the disc's films, also the ones still to be queued."""
+        if self._disc is None:
+            return
+        if not self.add_xxx([j for j in self._disc_jobs(list(self.queue.jobs)) if j.kind == "movie"], quiet=True):
+            return
+        self._disc["xxx"] = True                   # titles queued later in this rip get it too (_on_disc_ripped)
+        self._show_disc_boxes()
+
+    def add_xxx(self, jobs, quiet: bool = False) -> bool:
+        """The XXX warning for these films: joined on right after the encode, or now if it's done."""
+        from discrip import xxx
+        if xxx.warning_video(self.cfg) is None:
+            QMessageBox.information(self, "XXX warning", "Pick your XXX warning video first: Settings → "
+                                    "Behaviour → XXX warning video.")
+            return False
+        films = [j for j in jobs if j.kind == "movie" and not j.xxx and j.status != FAILED]
+        if not films and not quiet:
+            QMessageBox.information(self, "XXX warning", "Select a film in the list (it gets the warning once).")
+        for j in films:
+            if j.status == DONE:
+                self.queue.update(j, xxx=xxx.WANTED)
+                cfg, tools, queue, bridge = self.cfg, self.tools, self.queue, self.bridge
+
+                def run(job=j):
+                    try:
+                        xxx.add_warning(cfg, tools, queue, job)
+                    except Exception as exc:  # noqa: BLE001 - the film stays as it is
+                        log.warning("Adding the XXX warning to %s failed: %s", job.label, exc)
+                    if job.xxx != xxx.DONE:
+                        queue.update(job, xxx="")         # failed: the button can be pressed again
+                    bridge.queue_changed.emit()
+                threading.Thread(target=run, daemon=True, name="xxx-warning").start()
+            else:
+                self.queue.update(j, xxx=xxx.WANTED)
+                log.info("%s: the XXX warning is joined on after the encode", j.label)
+        self.refresh_queue()
+        return True
+
     def _job_sizes(self, j) -> tuple[int, int]:
         """(rip size, encoded size) of a queued encode. A finished file's size is looked up once (the
         library may be on a network drive); the one being written is read again each time."""
@@ -3174,6 +3257,8 @@ class MainWindow(QMainWindow):
         self.queue_table.setRowCount(len(jobs))
         for r, j in enumerate(jobs):
             info = j.error if j.status == FAILED else (j.flag or ("naming waits for review" if j.review else ""))
+            if j.xxx == "wanted" and j.status != FAILED:
+                info = "; ".join(x for x in (info, "XXX warning is added after the encode") if x)
             raw, enc = self._job_sizes(j)
             length = newview.fmt_length(j.expected_duration) if j.expected_duration else ""
             encoded = newview.fmt_size(enc) + ("…" if enc and j.status == RUNNING else "")
@@ -3454,6 +3539,7 @@ class MainWindow(QMainWindow):
         self._retint()
         self.set_poster_size(cfg.behavior.poster_size)
         self.resizer.keep_changed()                 # Keep my sizes switched on (store) or off (forget)
+        self._prepare_xxx_card()                    # a new XXX warning video: its card, taken here
         self.set_extra_languages([c for c in self.extra_languages if c.partition("/")[0] not in cfg.languages.audio])
         if self.worker:
             self.worker.cfg, self.worker.tools = cfg, self.tools   # used from the next job on
