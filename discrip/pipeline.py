@@ -1898,11 +1898,12 @@ def film_candidates(cfg: Config, query: str, fetch=None) -> list[dict]:
     query = (query or "").strip()
     if not query:
         return []
+    from discrip.lookup import _langs
     m = series.IMDB_ID_RE.search(query)
     if m:
-        found = series.tmdb_by_imdb(cfg.tmdb.api_key, "movie", query, fetch)
+        found = series.tmdb_by_imdb(cfg.tmdb.api_key, "movie", query, fetch, langs=_langs(cfg))
     else:
-        found = series.tmdb_candidates(cfg.tmdb.api_key, "movie", query, fetch, limit=8)
+        found = series.tmdb_candidates(cfg.tmdb.api_key, "movie", query, fetch, limit=8, langs=_langs(cfg))
     if not found and cfg.imdb.enabled:
         hits = [t for t in imdb.search(cfg.cache_dir, query, "movie")][:8] if not m else []
         found = [{"id": None, "name": t.title, "year": t.year, "original": "", "poster_path": "",

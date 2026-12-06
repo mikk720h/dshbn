@@ -53,15 +53,22 @@ def best(found: list[Found], duration: int | None) -> Found | None:
     return by_pop[0]
 
 
-def _tmdb_movies(api_key: str, query: str, fetch=None, exact: bool = True) -> list[Found]:
-    """TMDB's films called `query` (exact=False: every film the search returns, each with its length)."""
+def _tmdb_movies(api_key: str, query: str, fetch=None, exact: bool = True, langs=()) -> list[Found]:
+    """TMDB's films called `query` (exact=False: every film the search returns, each with its length).
+    A film TMDB marks "adult" is searched for when nothing else is found. A film whose original
+    language is one of `langs` goes by its original title (series.local_name)."""
+    from discrip.series import local_name
     from discrip.series import TMDB_API, _tmdb_auth
     from discrip.thediscdb import _urllib_fetch
     fetch = fetch or _urllib_fetch
     headers, key_param = _tmdb_auth(api_key)
-    q = urllib.parse.urlencode({**key_param, "query": query})
+    results = []
     try:
-        results = json.loads(fetch(f"{TMDB_API}/search/movie?{q}", None, headers, 10)).get("results") or []
+        for adult in (False, True):
+            q = urllib.parse.urlencode({**key_param, "query": query, **({"include_adult": "true"} if adult else {})})
+            results = json.loads(fetch(f"{TMDB_API}/search/movie?{q}", None, headers, 10)).get("results") or []
+            if results:
+                break
     except Exception as exc:  # noqa: BLE001 - optional, never fatal
         log.info("TMDB movie search failed: %s", exc)
         return []
@@ -79,7 +86,8 @@ def _tmdb_movies(api_key: str, query: str, fetch=None, exact: bool = True) -> li
                 minutes = detail.get("runtime") or None
             except Exception as exc:  # noqa: BLE001
                 log.debug("TMDB movie details failed: %s", exc)
-        out.append(Found(r.get("title") or query, int(year) if year.isdigit() else None, "movie", minutes, "TMDB",
+        name = local_name(r.get("title") or query, r.get("original_title") or "", r.get("original_language") or "", langs)
+        out.append(Found(name, int(year) if year.isdigit() else None, "movie", minutes, "TMDB",
                          float(r.get("popularity") or 0)))
     return out
 
@@ -89,12 +97,18 @@ def _imdb_movies(cache_dir, query: str) -> list[Found]:
             for t in imdb.search(cache_dir, query, "movie")]
 
 
+def _langs(cfg) -> list[str]:
+    """Your languages (audio and subtitles): a film in one of them goes by its original title."""
+    lc = getattr(cfg, "languages", None)
+    return list(dict.fromkeys([*(getattr(lc, "audio", None) or []), *(getattr(lc, "subtitles", None) or [])]))
+
+
 def find_movie(cfg, query: str, duration: int | None = None, fetch=None) -> Found | None:
     """The film called `query` whose length fits `duration` (seconds): TMDB, then IMDb."""
     if not query:
         return None
     if cfg.tmdb.api_key:
-        found = best(_tmdb_movies(cfg.tmdb.api_key, query, fetch), duration)
+        found = best(_tmdb_movies(cfg.tmdb.api_key, query, fetch, langs=_langs(cfg)), duration)
         if found:
             return found
     if cfg.imdb.enabled:

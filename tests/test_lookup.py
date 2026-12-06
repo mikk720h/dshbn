@@ -228,6 +228,26 @@ class LookupTests(unittest.TestCase):
         entry = known.get(None, "TWO_FILMS")
         self.assertEqual((entry["name"], entry["films"][0]["name"], entry["label"]), ("A", "B", "TWO_FILMS"))
 
+    def test_danish_adult_film_by_its_danish_name(self):
+        """I_JOMFRUENS_TEGN: TMDB marks the film "adult" (left out of a normal search) and calls it
+        'Danish Pastries'; it is found anyway and named by its Danish original title."""
+        from discrip import series
+        film = {"id": 24937, "title": "Danish Pastries", "original_title": "I Jomfruens tegn",
+                "original_language": "da", "release_date": "1973-07-23", "adult": True, "popularity": 1}
+
+        def fetch(url, data, headers, timeout):
+            if "/search/movie" in url:
+                return json.dumps({"results": [film] if "include_adult=true" in url else []}).encode()
+            return json.dumps({"runtime": 92}).encode()
+        cfg = replace(self.cfg, tmdb=replace(self.cfg.tmdb, api_key="k"))
+        found = lookup.find_movie(cfg, "I Jomfruens Tegn", 88 * 60, fetch)
+        self.assertEqual((found.name, found.year), ("I Jomfruens tegn", 1973))
+        listed = series.tmdb_candidates("k", "movie", "I Jomfruens tegn", fetch, langs=["dan", "eng"])
+        self.assertEqual((listed[0]["name"], listed[0]["original"]), ("I Jomfruens tegn", "Danish Pastries"))
+        self.assertEqual(series.tmdb_search("k", "movie", "I Jomfruens tegn", 1973, fetch)["id"], 24937)
+        self.assertEqual(series.local_name("Akira", "アキラ", "ja", ["dan", "eng"]), "Akira")
+        self.assertEqual(series.local_name("Danish Pastries", "I Jomfruens tegn", "da", []), "Danish Pastries")
+
     def test_imdb_when_tmdb_knows_nothing(self):
         imdb.build_index(imdb.index_path(self.cfg.cache_dir), fake_files)
 

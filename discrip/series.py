@@ -1112,9 +1112,14 @@ def tmdb_search(api_key: str, kind: str, query: str, year: int | None = None, fe
     names = ("name", "original_name") if kind == "tv" else ("title", "original_title")
 
     def search(with_year: bool) -> list[dict]:
-        q = urllib.parse.urlencode({**key_param, "query": query, "language": "en-US",
-                                    **({year_key: year} if year and with_year else {})})
-        found = json.loads(fetch(f"{TMDB_API}/search/{kind}?{q}", None, headers, 10)).get("results") or []
+        found = []
+        for adult in (False, True) if kind == "movie" else (False,):
+            q = urllib.parse.urlencode({**key_param, "query": query, "language": "en-US",
+                                        **({year_key: year} if year and with_year else {}),
+                                        **({"include_adult": "true"} if adult else {})})
+            found = json.loads(fetch(f"{TMDB_API}/search/{kind}?{q}", None, headers, 10)).get("results") or []
+            if found:            # an "adult" film (a 1970s Danish sex comedy) only when nothing else is found
+                break
         return [r for r in found if r.get("poster_path") or not need_poster]
 
     def year_ok(r: dict) -> bool:
@@ -1140,8 +1145,16 @@ def tmdb_search(api_key: str, kind: str, query: str, year: int | None = None, fe
     return None
 
 
+def local_name(title: str, original: str, original_language: str, langs=()) -> str:
+    """The name a film goes by here: its original title when that is in one of your languages
+    (`langs`, ISO 639-2: 'I Jomfruens tegn', not TMDB's English 'Danish Pastries'), else the
+    English one (Akira stays 'Akira', not 'アキラ')."""
+    lang = LANG_1_TO_2.get((original_language or "").lower(), (original_language or "").lower())
+    return original if original and lang and lang in set(langs or ()) else (title or original)
+
+
 def tmdb_candidates(api_key: str, kind: str, query: str, fetch: Callable | None = None,
-                    limit: int = 5) -> list[dict]:
+                    limit: int = 5, langs=()) -> list[dict]:
     """Every "movie" or "tv" show TMDB finds for `query`, most voted for first, for picking the right
     one by its poster: [{"id", "name", "year", "original", "poster_path", "overview"}]. [] when
     there's no key or no answer. Never raises."""
@@ -1151,8 +1164,13 @@ def tmdb_candidates(api_key: str, kind: str, query: str, fetch: Callable | None 
     headers, key_param = _tmdb_auth(api_key)
     names = ("name", "original_name", "first_air_date") if kind == "tv" else ("title", "original_title", "release_date")
     try:
-        q = urllib.parse.urlencode({**key_param, "query": query.strip(), "language": "en-US"})
-        found = json.loads(fetch(f"{TMDB_API}/search/{kind}?{q}", None, headers, 10)).get("results") or []
+        found = []
+        for adult in (False, True) if kind == "movie" else (False,):     # "adult" films only when nothing else
+            q = urllib.parse.urlencode({**key_param, "query": query.strip(), "language": "en-US",
+                                        **({"include_adult": "true"} if adult else {})})
+            found = json.loads(fetch(f"{TMDB_API}/search/{kind}?{q}", None, headers, 10)).get("results") or []
+            if found:
+                break
     except Exception as exc:  # noqa: BLE001 - the picker just shows nothing
         log.info("TMDB search failed: %s", exc)
         return []
@@ -1160,8 +1178,10 @@ def tmdb_candidates(api_key: str, kind: str, query: str, fetch: Callable | None 
     out = []
     for r in found[:limit]:
         y = (r.get(names[2]) or "")[:4]
-        out.append({"id": int(r["id"]), "name": r.get(names[0]) or r.get(names[1]) or "",
-                    "year": int(y) if y.isdigit() else None, "original": r.get(names[1]) or "",
+        title, original = r.get(names[0]) or r.get(names[1]) or "", r.get(names[1]) or ""
+        name = local_name(title, original, r.get("original_language") or "", langs)
+        out.append({"id": int(r["id"]), "name": name,
+                    "year": int(y) if y.isdigit() else None, "original": title if name == original else original,
                     "poster_path": r.get("poster_path") or "", "overview": r.get("overview") or ""})
     return out
 
@@ -1169,7 +1189,7 @@ def tmdb_candidates(api_key: str, kind: str, query: str, fetch: Callable | None 
 IMDB_ID_RE = re.compile(r"\b(tt\d{6,10})\b")
 
 
-def tmdb_by_imdb(api_key: str, kind: str, imdb_id: str, fetch: Callable | None = None) -> list[dict]:
+def tmdb_by_imdb(api_key: str, kind: str, imdb_id: str, fetch: Callable | None = None, langs=()) -> list[dict]:
     """The show (or film) with that IMDb number ("tt0303461", or an IMDb link), as tmdb_candidates
     gives it; [] when TMDB doesn't know it. Never raises."""
     m = IMDB_ID_RE.search(imdb_id or "")
@@ -1187,8 +1207,10 @@ def tmdb_by_imdb(api_key: str, kind: str, imdb_id: str, fetch: Callable | None =
     out = []
     for r in data.get("tv_results" if kind == "tv" else "movie_results") or []:
         y = (r.get(names[2]) or "")[:4]
-        out.append({"id": int(r["id"]), "name": r.get(names[0]) or r.get(names[1]) or "",
-                    "year": int(y) if y.isdigit() else None, "original": r.get(names[1]) or "",
+        title, original = r.get(names[0]) or r.get(names[1]) or "", r.get(names[1]) or ""
+        name = local_name(title, original, r.get("original_language") or "", langs)
+        out.append({"id": int(r["id"]), "name": name,
+                    "year": int(y) if y.isdigit() else None, "original": title if name == original else original,
                     "poster_path": r.get("poster_path") or "", "overview": r.get("overview") or "",
                     "imdb": m.group(1)})
     return out
