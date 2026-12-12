@@ -2,6 +2,14 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.10.1 — 2026-12-12
+
+### Added
+- **A slow scan says where its time went.** The log line after a scan now lists MakeMKV's own steps and how
+  long each took (`Disc scanned in 08:39; MakeMKV's steps: Opening DVD disc 00:03 · Scanning contents …`),
+  and every MakeMKV message says when in the scan it came. Some DVDs take MakeMKV many minutes to scan;
+  this shows whether it is the drive, the disc or MakeMKV.
+
 ## v0.10.0 — 2026-12-12
 
 ### Added

@@ -43,19 +43,28 @@ def disc_info(tool: Tool, source: str, min_length: int, extra: list[str] | None 
     lines: list[str] = []
     state = ProgressState()
     started = time.monotonic()
+    steps: list[list] = []            # [MakeMKV's step, when it began] - which part of a slow scan is slow
+    said: list[float] = []            # when each MSG line came, so the log can say it
 
     def on_line(line: str) -> None:
+        now = time.monotonic() - started
         if state.feed(line):
+            step = state.current_task or state.current_title
+            if step and (not steps or steps[-1][0] != step):
+                steps.append([step, now])
             if on_progress:
                 on_progress(state.total, f"Scanning: {state.current_task}")
             return
+        if line.startswith("MSG:"):
+            said.append(now)
         lines.append(line)
     cmd = tool.cmd("-r", "--progress=-same", *(extra or []), f"--minlength={min_length}", "info", source)
     proc.stream(cmd, on_line, check=False)
-    log.info("Disc scanned in %s", fmt_duration(time.monotonic() - started))
+    took = time.monotonic() - started
+    log.info("Disc scanned in %s%s", fmt_duration(took), scan_steps(steps, took))
     info = parse_info(lines)
-    for m in info.messages:
-        _log_message(m.text)
+    for i, m in enumerate(info.messages):
+        _log_message(m.text, said[i] if i < len(said) else None)
     rejected = check_makemkv_messages([m.text for m in info.messages])
     if rejected:
         raise MakeMKVError("MakeMKV rejected the track selection rule:\n    " + "\n    ".join(rejected)
@@ -94,11 +103,24 @@ def _important(text: str) -> bool:
     return any(w in t for w in _IMPORTANT_MSG_WORDS)
 
 
-def _log_message(text: str) -> None:
+def scan_steps(steps: list, took: float) -> str:
+    """'; MakeMKV's steps: Opening DVD disc 0:03 · Processing titles 8:31 · ...' for the log line of a
+    scan (empty when MakeMKV named none). A step met again (MakeMKV goes back and forth) is added up."""
+    spent: dict[str, float] = {}
+    for i, (name, began) in enumerate(steps):
+        end = steps[i + 1][1] if i + 1 < len(steps) else took
+        spent[name] = spent.get(name, 0.0) + max(0.0, end - began)
+    if not spent:
+        return ""
+    return "; MakeMKV's steps: " + " · ".join(f"{name} {fmt_duration(t)}" for name, t in spent.items())
+
+
+def _log_message(text: str, at: float | None = None) -> None:
+    when = f" (at {fmt_duration(at)})" if at is not None else ""
     if _important(text):
-        log.warning("MakeMKV: %s", text)
+        log.warning("MakeMKV%s: %s", when, text)
     else:
-        log.debug("MakeMKV: %s", text)
+        log.debug("MakeMKV%s: %s", when, text)
 
 
 def log_track_plan(title: Title, cfg: Config) -> None:

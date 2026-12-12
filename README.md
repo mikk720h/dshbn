@@ -320,6 +320,9 @@ settings, or `--classic` on an old shortcut, is simply ignored.
 - **The wrong show (another show of the same name):** click **Wrong poster?** and pick the right one; if
   you picked wrong, **File → Undo last show change…**.
 - **A tool isn't found:** `discrip check` shows what's missing. Set its path in `config.toml` under `[paths]`.
+- **The scan takes minutes:** that is MakeMKV's own step (some DVDs take it 5 to 10 minutes). The log line
+  "Disc scanned in …" lists MakeMKV's steps and how long each took; a disc that went in before isn't scanned
+  again.
 - **The log:** `discrip.log` in `%APPDATA%\discrip\` (Windows) or `~/.config/discrip/` (Linux).
 
 ## Learn more
