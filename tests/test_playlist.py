@@ -322,6 +322,11 @@ class ChapterTests(unittest.TestCase):
         self.assertIsNone(playlist.chapter_cuts([0, 300, 1700, 3100], 5600, 4, 900, 5400))     # too far off
         self.assertIsNone(playlist.chapter_cuts([0, 1400, 2800, 4200], 5600, 4, 1500, 5400))   # too short
 
+    def test_a_chapter_per_episode_is_cut_at_every_mark_however_uneven(self):
+        # Murder Drones: 8 chapters, 8 episodes of 19-29 min; the 29-min pilot is far from 172/8
+        starts = [0, 1740, 2880, 4140, 5520, 6840, 8220, 9900]
+        self.assertEqual(playlist.chapter_cuts(starts, 11220, 8, 900, 5400), starts[1:])
+
     def test_chapter_parts_are_estimates(self):
         parts = playlist.chapter_parts(title(2, 5600, "1.mpls", ""), 4)
         self.assertEqual([(p.id, p.start, p.end, p.by_chapters) for p in parts][:2],

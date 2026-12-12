@@ -1369,7 +1369,9 @@ class WrongShowDialog(QDialog):
 
     def _can_pick(self, *_):
         from PySide6.QtWidgets import QDialogButtonBox
-        self.buttons.button(QDialogButtonBox.Ok).setEnabled(self.list.currentRow() >= 0)
+        row = self.list.currentRow()
+        self.buttons.button(QDialogButtonBox.Ok).setEnabled(
+            row >= 0 and not (row < len(getattr(self, "found", [])) and self.found[row].get("mark") == "tv"))
 
     def _run(self, work, done):
         """work() in the background, then done(result) here."""
@@ -1396,7 +1398,8 @@ class WrongShowDialog(QDialog):
         from PySide6.QtWidgets import QListWidgetItem
         self.found = list(found or [])
         self.list.clear()
-        marks = {"now": "  ← DiscRip's guess now", "newer": "  · newer than your disc", "typed": "  · as you typed it"}
+        marks = {"now": "  ← DiscRip's guess now", "newer": "  · newer than your disc", "typed": "  · as you typed it",
+                 "tv": "  · a TV series, not a film"}
         for c in self.found:
             original = f"\n{c['original']}" if c.get("original") and c["original"] != c["name"] else ""
             about = (c.get("overview") or "").split(". ")[0][:110]
@@ -1407,7 +1410,11 @@ class WrongShowDialog(QDialog):
             self.list.addItem(it)
         others = sum(1 for c in self.found if not c.get("mark"))
         newer = sum(1 for c in self.found if c.get("mark") == "newer")
-        if self.noun == "film":
+        tv = [c for c in self.found if c.get("mark") == "tv"]
+        if self.noun == "film" and tv:
+            self.status.setText(f"That IMDb number is the TV series {tv[0]['name']}, not a film: rip the disc "
+                                f"again and answer that it is a series")
+        elif self.noun == "film":
             self.status.setText(f"{others} film(s) found. Click the right one (or the typed name), then Use this film."
                                 if others else "Nothing found: use the name as you typed it, or search another")
         elif found is None:

@@ -66,6 +66,29 @@ def disc_info(tool: Tool, source: str, min_length: int, extra: list[str] | None 
     return info
 
 
+def backup_disc(tool: Tool, source: str, dest: Path, on_progress: ProgressCallback | None = None) -> Path | None:
+    """A decrypted copy of a DVD (`makemkvcon backup --decrypt`) in `dest`; returns its VIDEO_TS
+    folder, or the disc image MakeMKV wrote instead (as name.iso), None when it made neither."""
+    state = ProgressState()
+
+    def on_line(line: str) -> None:
+        if state.feed(line) and on_progress:
+            on_progress(state.total, "Copying the disc")
+    dest = long_path(dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+    proc.stream(tool.cmd("-r", "--progress=-same", "--decrypt", "--noscan", "backup", source, str(dest)),
+                on_line, check=False)
+    found = next((d for d in dest.rglob("VIDEO_TS") if d.is_dir()), None)
+    if found is None:                                  # some MakeMKV setups write one image file
+        files = sorted((f for f in dest.rglob("*") if f.is_file()), key=lambda f: f.stat().st_size)
+        if files and files[-1].stat().st_size > 100 * 1024 ** 2:
+            found = files[-1] if files[-1].suffix.lower() == ".iso" else files[-1].rename(
+                files[-1].with_name(files[-1].name + ".iso"))
+    log.info("Disc copied in %s to %s", fmt_duration(time.monotonic() - started), found or dest)
+    return found
+
+
 def _important(text: str) -> bool:
     t = text.lower()
     return any(w in t for w in _IMPORTANT_MSG_WORDS)

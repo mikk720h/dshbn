@@ -51,10 +51,32 @@ it rips, ejects and encodes in the background while you put in the next one.
 - **The right show, not a namesake**: the show's name and year are checked against the disc, and a show is
   never newer than its disc (*Firefly*, 2002, is never mistaken for *Firefly Wedding*, 2025). If the poster
   still shows the wrong one, click **Wrong poster?** and pick the right show.
+- **A disc label of the show's initials gets the real name**: `HIMYM_S1_D1` files its episodes under
+  `TV/How I Met Your Mother/`, not `TV/Himym/`, and the next `HIMYM_S1_D2` carries on the same season
+  without asking, even when its scan finds only a few titles.
 - **Episodes are checked against the season's real episode list** on TMDB (DVD order when there is one):
   a title within 4 minutes of the episode at that place is that episode, two in a row within 5 minutes
   become a double episode (`S01E01-E02`), and anything else is an extra, noted as a *possible episode*
   when it might be one. Extras never become episodes, and a double episode is never taken for a film.
+- **Which episode is it really? The subtitles are read and checked.** Right after a disc is ripped, each
+  episode's subtitles are read as text and held up against TMDB's summary of every episode (Danish and
+  English): *Halloween* said seven times is *The Slutty Pumpkin*. Two titles that hold each other's
+  episodes swap names by themselves (the *How I Met Your Mother* DVDs have *The Duel* before
+  *Matchmaker*), and the disc remembers it. When the subtitles don't clearly say, the name stays.
+  Right-click finished episodes → **Check episodes…** checks the files you already have and lists what to
+  fix, with a **Fix the names** button; three or more episodes in a ring are put right too. A swap is only
+  trusted when it fits the disc order (episode 10 isn't on disc 1) and TMDB's lengths. Needs Tesseract,
+  which Subtitle Edit brings.
+- **Episodes MakeMKV cuts short are ripped whole.** Some DVDs (*How I Met Your Mother* season 4) hold an
+  episode in two parts that MakeMKV reads only the first of: 5 minutes of a 20-minute episode. DiscRip reads
+  the disc's own index, sees it, and rips the whole episode from a copy of the disc whose index it mends.
+  It only does this when the index shows a part is missing; on a normal disc nothing is copied.
+- **The episode count you type is kept**: say a disc has 8 episodes and DiscRip won't rip 7. When only a
+  "play all" title is on the disc, it is cut into that many episodes at its chapters, also when the
+  episodes are of uneven length (*Murder Drones*); a disc named for a show with one long title is taken as
+  a series.
+- **One episode?** in the review: select two titles you think are one episode between them, and DiscRip
+  tells you by their lengths and where they are on the disc.
 - **The show's films** (Serenity on a Firefly box, The End of Evangelion on an Evangelion box) are found
   through the films linked to the show on Wikidata and named as films, even when a double episode on the
   same disc is just as long.
@@ -226,6 +248,10 @@ be named, run `discrip series review` afterwards to name its episodes.
   subtitles (also **File → Translate subtitles in a file…**). Its **Length**, **Size** and **Encoded**
   columns tell you what each file is, also after the disc is out: Size is the rip's size (remembered after
   the raw file is deleted), Encoded counts up while the file is written.
+- **Check episodes…** (right-click finished episodes): which episode each file really is, by its
+  subtitles, with a **Fix the names** button.
+- **Forget this disc…** (right-click an encode): DiscRip forgets it ripped that disc, so you can rip it
+  again with other choices.
 - **Wrong film?** and **Add XXX warning** by the film's name on the disc card (the XXX button is also in the
   encode queue and its right-click menu).
 - **Notes…**: a little notepad for mistakes you spot, to fix later; **Note the disc** starts a line with the
@@ -274,6 +300,10 @@ v0.6 window) or *classic* (as up to v0.5.0; `[behavior] window = "classic"`). St
 
 - **A file ends in `.CHECK-ME.mkv`:** the encode didn't pass the length or track check. The raw rip is
   kept, so nothing is lost. Look at the file, then retry with `discrip queue --retry`.
+- **DiscRip won't rip a disc again** ("already ripped"): right-click one of its encodes → **Forget this
+  disc…**, then rip it.
+- **An episode is missing from a disc:** type the disc's episode count next to the mode before ripping.
+  DiscRip then keeps that many and tells you if it can't find them all.
 - **Wrong name or no name:** run `discrip scan` to see where the name came from, then rip with
   `--name "Title (Year)"`, or use **Rename…** in the desktop app afterwards.
 - **The wrong show (another show of the same name):** click **Wrong poster?** and pick the right one; if

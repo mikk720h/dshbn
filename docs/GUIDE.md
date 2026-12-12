@@ -393,6 +393,20 @@ are noted in the review ("or the film …? check it"), so you can swap them.
   near the end (`check_playback`, Settings → *Check each encode plays*; about 6 seconds a file). A file with
   no picture at one of them is renamed `.CHECK-ME`, the encode is marked failed and the ripped file is kept,
   so you can encode it again.
+* **Which episode is it really?** Right after a series disc is ripped (while the encodes run), the ripped
+  episodes' subtitles are read as text (DVD and Blu-ray subtitles are pictures: Tesseract reads them; Subtitle Edit brings one) and held up
+  against TMDB's summary of every episode of the season, in Danish and English (`check_episodes`, Settings →
+  *Check which episode each file is*; about 10 seconds a file). A word counts when an episode's subtitles
+  say it at least twice and clearly more than the show's other episodes do: *Halloween* for *The Slutty
+  Pumpkin*, *Philadelphia* for *Sweet Taste of Liberty*. To be sure it needs two such words, or one said
+  three times or more, and a clear lead over every other episode. **Two titles that hold each other's
+  episodes get each other's names by themselves** (the DVD of *How I Met Your Mother* has *The Duel*
+  before *Matchmaker*): one still to be encoded simply comes out with the right name, one already
+  encoded is renamed, and the disc remembers it for next time; the log says so. An episode that fits
+  another one's summary better without a partner gets "Its subtitles look like E8 The Duel" in the
+  queue's Info. Right-click finished episodes → **Check episodes…** checks files you already have (the
+  whole season in that folder when you pick one) and offers to swap names. Without subtitles, or when
+  the summary is too vague (a pilot), the answer is "can't tell" and the name stays.
 * **Watch after a crash or power cut:** if DiscRip was watching for discs when it stopped without you
   ending Watch, it asks when it starts again "Carry on watching?" and says yes by itself after a minute.
 * **The time left of encodes still waiting** is learned: DiscRip remembers how fast each preset encoded the

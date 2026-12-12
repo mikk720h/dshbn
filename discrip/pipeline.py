@@ -14,7 +14,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from discrip import handbrake, identify, makemkv, playlist, proc, rawdir, series, subcheck, tracks
+from discrip import dvdifo, handbrake, identify, makemkv, playlist, proc, rawdir, series, subcheck, tracks
 from discrip.config import Config, describe_extra
 from discrip.jobqueue import DONE, FAILED, HELD, PENDING, EncodeQueue, Job, move_output, move_output_later
 from discrip.logsetup import log
@@ -470,8 +470,75 @@ def _own_retries(cfg: Config) -> int:
         return 0
 
 
+WHOLE_COPY = ".whole-episode copy"  # the disc's copy to rip a cut-short episode from, in the rip folder
+COPY_ROOM = 10 * 1024 ** 3          # room a DVD's copy needs (a dual-layer disc is ~8 GB)
+
+
+def _rip_whole(cfg: Config, tools: Toolset, sc, title, raw_dir: Path, extra: list[str], ui: UI) -> Path | None:
+    """MakeMKV reads only the first part of this episode (dvdifo): copy the disc, join the
+    episode's parts into one in the copy's index, and rip the whole episode from the copy, the
+    way you would by hand. None when that can't be done: then the part MakeMKV reads is ripped."""
+    import shutil
+    from discrip.robot import AP_DISK_SIZE_BYTES, AP_DURATION
+    vts, pgc = dvdifo.title_sources(sc.info).get(title.id, (0, 0))
+    if not vts:
+        return None
+    copy = Path(raw_dir) / WHOLE_COPY
+    try:
+        Path(raw_dir).mkdir(parents=True, exist_ok=True)
+        if shutil.disk_usage(raw_dir).free < COPY_ROOM + title.size_bytes:
+            log.warning("Title %d: no room to copy the disc for the whole episode (it needs ~10 GB): "
+                        "ripping the part MakeMKV reads", title.id)
+            return None
+        log.info("Title %d: MakeMKV reads only %s of this %s episode: copying the disc to rip all of it",
+                 title.id, fmt_duration(title.duration), fmt_duration(dvdifo.full_length(title)))
+        made = makemkv.backup_disc(tools.makemkvcon, sc.source, copy,
+                                   on_progress=lambda f, s: ui.rip_progress(f, "Copying the disc for the "
+                                                                               "whole episode"))
+        check_cancel(ui)
+        if made is not None and made.is_dir():           # a VIDEO_TS folder
+            mended, source = dvdifo.mend_copy(made, vts, pgc), f"file:{made.parent}"
+        elif made is not None:                           # a disc image: its index found and mended in it
+            mount = getattr(sc, "mount", None)
+            try:
+                ifo = (Path(mount) / "VIDEO_TS" / f"VTS_{vts:02d}_0.IFO").read_bytes() if mount else b""
+            except OSError:
+                ifo = b""
+            mended, source = dvdifo.mend_image(made, ifo, pgc), f"iso:{made}"
+        else:
+            mended, source = False, ""
+        if not mended:
+            log.warning("Title %d: the disc's copy couldn't be mended: ripping the part MakeMKV reads", title.id)
+            return None
+        info = makemkv.disc_info(tools.makemkvcon, source, 0, extra)
+        tid = next((t for t, src in dvdifo.title_sources(info).items() if src == (vts, pgc)), None)
+        whole = info.title(tid) if tid is not None else None
+        if whole is None or abs(whole.duration - dvdifo.full_length(title)) > 10:
+            log.warning("Title %d: the mended copy doesn't hold the whole episode either: ripping the part "
+                        "MakeMKV reads", title.id)
+            return None
+        raw = makemkv.rip_title(tools.makemkvcon, source, whole, raw_dir, 0, extra,
+                                on_progress=ui.rip_progress, stats=sc.stats, on_eta=getattr(ui, "rip_eta", None))
+        title.attrs[AP_DURATION] = whole.attrs.get(AP_DURATION, title.attrs.get(AP_DURATION))
+        title.attrs[AP_DISK_SIZE_BYTES] = whole.attrs.get(AP_DISK_SIZE_BYTES, title.attrs.get(AP_DISK_SIZE_BYTES))
+        title.attrs.pop(dvdifo.FULL_LENGTH, None)          # whole now: no flag, the right expected length
+        log.info("Title %d: ripped whole (%s) from the mended copy of the disc", title.id,
+                 fmt_duration(whole.duration))
+        return raw
+    except (OSError, makemkv.MakeMKVError) as e:
+        log.warning("Title %d: ripping the whole episode from a copy of the disc failed (%s): ripping the part "
+                    "MakeMKV reads", title.id, e)
+        return None
+    finally:
+        shutil.rmtree(copy, ignore_errors=True)
+
+
 def _rip_once(cfg: Config, tools: Toolset, sc, title, raw_dir: Path, extra: list[str], ui: UI) -> Path:
     """One makemkvcon rip of a title, with the time left (drive pauses left out of the speed)."""
+    if dvdifo.cut_short(title) and str(sc.source).startswith("disc:"):
+        raw = _rip_whole(cfg, tools, sc, title, raw_dir, extra, ui)
+        if raw is not None:
+            return raw
     return makemkv.rip_title(tools.makemkvcon, sc.source, title, raw_dir, 0, extra, on_progress=ui.rip_progress,
                              stats=sc.stats, on_eta=getattr(ui, "rip_eta", None))
 
@@ -1186,26 +1253,33 @@ def play_all_parts(cfg: Config, sc, count: int) -> tuple[int, list] | None:
 
 
 PLAY_ALL_FIT = 0.15      # the play-all may be off by 15% of one episode from a whole number of them
+TMDB_FIT = 0.3           # ... by 30% when the episode length is TMDB's
 
 
-def guess_play_all_count(cfg: Config, sc, plans: list) -> int:
+def guess_play_all_count(cfg: Config, sc, plans: list, runtimes: list[int] = ()) -> int:
     """How many episodes the play-all title holds, when it clearly holds more than the separate
     episode titles found (a DVD with a 7-episode play-all and just one lone episode title); else 0.
 
-    The episode length is taken from the episode titles found; the longest title must be a whole
-    number of those long and have a chapter mark for each."""
+    The episode length is taken from the episode titles found, or when there are none (Murder
+    Drones: one 2:52 title of 8 chapters) from TMDB's episode lengths (`runtimes`, minutes); the
+    longest title must be a whole number of those long and have a chapter mark for each."""
     se = cfg.series
     found = [p for p in plans if p.include and p.kind == "episode"]
     lengths = sorted(p.title.duration for p in found if se.min_episode_seconds <= p.title.duration <= se.max_episode_seconds)
-    if not lengths:
-        return 0
+    from_tmdb = not lengths
+    if from_tmdb:
+        lengths = sorted(m * 60 for m in runtimes if m)
+        if not lengths:
+            return 0
     each = lengths[len(lengths) // 2]
     longest = max(sc.info.titles, key=lambda t: (t.duration, -t.id))
     count = round(longest.duration / each)
     have = len(series.covered(found))
-    if count <= max(1, have) or abs(longest.duration - count * each) > PLAY_ALL_FIT * each:
+    # TMDB's lengths are whole minutes (with or without credits): more slack, but then a chapter
+    # mark per episode and no more
+    if count <= max(1, have) or abs(longest.duration - count * each) > (TMDB_FIT if from_tmdb else PLAY_ALL_FIT) * each:
         return 0
-    if longest.chapters < count:
+    if longest.chapters < count or (from_tmdb and longest.chapters != count):
         return 0
     log.info("Title %d (%s) is about %d episodes long (%s each) but only %d separate episode title(s) were "
              "found: it is cut into %d", longest.id, fmt_duration(longest.duration), count, fmt_duration(each),
@@ -1290,13 +1364,49 @@ def _on_the_way(queue, session) -> set[int]:
     return out
 
 
+def forget_disc(cfg: Config, queue: EncodeQueue | None, disc_key: str) -> list[str]:
+    """Forget this disc: what DiscRip remembers of it (known_discs.json: its titles and names; the
+    series session: its episodes; the queue: which titles were ripped, for resuming) is dropped, so
+    the next time it goes in it is planned afresh, as a new disc (a series disc numbered from where
+    it started before). The files already made stay. Returns what was forgotten, for the user."""
+    from discrip.series import SessionStore
+    done = []
+    path = cfg.state_dir / "known_discs.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    if disc_key in data:
+        label = data.pop(disc_key).get("label") or disc_key
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+        done.append(f"which titles of '{label}' were ripped and how they were named")
+    store = SessionStore(cfg.state_dir)
+    for session in store.all():
+        if session.has_disc(disc_key):
+            first = session.forget_disc(disc_key)
+            store.save(session)
+            done.append(f"its place in {session.show} season {session.season}"
+                        + (f" (next time it is numbered from E{first:02d} again)" if first else ""))
+    if queue is not None:
+        jobs = [j for j in queue.jobs if j.disc_key == disc_key]
+        for j in jobs:
+            queue.update(j, disc_key="", title_key="")
+        if jobs:
+            done.append(f"which of its titles are in the queue ({len(jobs)}), so nothing is skipped as already ripped")
+    log.info("Forgot disc %s: %s", disc_key, "; ".join(done) or "nothing was remembered of it")
+    return done
+
+
 def _rip_again(ui, sc, episodes, result) -> bool:
     """A disc ripped before in this session: rip it all again? (No = skipped.)"""
     again = ui.confirm(f"'{sc.label}' was already ripped in this session "
                        f"({', '.join(f'E{e:02d}' for e in episodes) or 'no episodes'}). Rip it again?", default=False)
     if not again:
         result.skipped = "already ripped in this session"
-        log.warning("Skipping '%s': %s.", sc.label, result.skipped)
+        log.warning("Skipping '%s': %s. (To plan it afresh, e.g. to tick a title left out last time: right-click "
+                    "one of its files in the queue -> Forget this disc, then put it in again.)", sc.label, result.skipped)
     return bool(again)
 
 
@@ -1365,6 +1475,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
         # TheDiscDB knows which disc of the set this is: number from there, not from the session
         # (right even when disc 3 is ripped before disc 2)
         first = identify.first_episode_from_db(cfg, sc, db_client) or (min(had_eps) if gaps and had_eps else
+                                                                          session.forgotten_first(key) or
                                                                           session.next_episode)
         plans, source = series.plan_episodes(sc.info, cfg.series, session.season, first, sc.db, parts=parts)
         have = len(series.covered([p for p in plans if p.include and p.kind == "episode"]))
@@ -1379,7 +1490,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
             log.info("This disc has %d episodes (you said), and %d separate titles were found: nothing to cut",
                      opts.episodes, have)
         elif source == "heuristic" and not parts:
-            count = guess_play_all_count(cfg, sc, plans)
+            count = guess_play_all_count(cfg, sc, plans, series.season_runtimes(session, cfg.tmdb.api_key))
             split = _split_into(cfg, sc, plans, count, session.season, first, "guessed from the play-all length") \
                 if count else None
             if split is not None:
@@ -1413,6 +1524,8 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
         # a title of no episode's length (nor two together) is an extra, not an episode
         runtimes = series.season_runtimes(session, cfg.tmdb.api_key)
         changed = series.drop_non_episodes(plans, runtimes, cfg.series.rip_extras)   # numbers the episodes too
+        if opts.episodes and series.keep_count(plans, opts.episodes, changed):      # your count wins
+            series.renumber(plans, series.first_number(plans, first))
         if _known_films(cfg, session.show, plans, runtimes, session.tmdb_id):    # a film of the show that fits: that film
             series.renumber(plans, series.first_number(plans, first))
     series.apply_known_titles(plans, session)
@@ -1556,7 +1669,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
                   expected_duration=plan.title.duration, delete_raw=cfg.behavior.delete_raw_after_encode,
                   label=f"{session.show} {plan.code}" + (f" {plan.episode_title}" if plan.episode_title else ""),
                   kind=plan.kind, review=key if hold else "", extra_languages=list(opts.extra_languages),
-                  **_track_fields(choice))
+                  flag=dvdifo.flag(plan.title), **_track_fields(choice))
         if queue is not None and opts.encode:
             queue.add(job)
             result.jobs.append(job)
@@ -1603,6 +1716,16 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
                                                     "episodes": episodes})
     store.save(session)
     log.info("%s season %d: next disc starts at episode %d", session.show, session.season, session.next_episode)
+    if not hold:                                     # which episode is each title really? (its subtitles)
+        import threading
+        from discrip import epcheck
+
+        def check_episodes(key=_disc_key(sc)):
+            try:
+                epcheck.after_rip(cfg, tools, queue, key)
+            except Exception as exc:  # noqa: BLE001 - only a check
+                log.info("The episode check failed: %s", exc)
+        threading.Thread(target=check_episodes, daemon=True, name="episode-check").start()
     if not skipped_plans and not session.pending_review \
             and series.season_complete(cfg, session, _on_the_way(queue, session)):
         store.end()                    # the next disc is detected afresh, not taken for this season
@@ -1921,6 +2044,14 @@ def film_candidates(cfg: Config, query: str, fetch=None) -> list[dict]:
     m = series.IMDB_ID_RE.search(query)
     if m:
         found = series.tmdb_by_imdb(cfg.tmdb.api_key, "movie", query, fetch, langs=_langs(cfg))
+        if not found:            # the number of a TV series (Murder Drones): say so, it's no film
+            shows = series.tmdb_by_imdb(cfg.tmdb.api_key, "tv", query, fetch, langs=_langs(cfg))
+            for c in shows:
+                log.info("Wrong film: %s is the TV series %s (%s), not a film", m.group(1), c["name"], c["year"])
+                c.update(id=None, mark="tv", overview="A TV series, not a film: rip the disc again and answer "
+                                                      "that it is a series (or pick Series in Mode)")
+            if shows:
+                return shows
     else:
         found = series.tmdb_candidates(cfg.tmdb.api_key, "movie", query, fetch, limit=8, langs=_langs(cfg))
     if not found and cfg.imdb.enabled:

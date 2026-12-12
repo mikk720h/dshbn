@@ -37,6 +37,23 @@ class GluedRegionTests(unittest.TestCase):
             return json.dumps({"results": [{"name": q}] if q == "Venus" else []}).encode()
         self.assertEqual(series.known_show("VENUS", "k" * 32, fetch=fetch), "Venus")
 
+    def test_a_label_of_initials_gets_the_shows_real_name(self):
+        def fetch(url, data, headers, timeout):
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["query"][0]
+            hit = [{"name": "How I Met Your Mother", "original_name": "How I Met Your Mother"}]
+            return json.dumps({"results": hit if q == "Himym" else []}).encode()
+        self.assertEqual(series.known_show("HIMYM_S1_D1", "k" * 32, fetch=fetch), "How I Met Your Mother")
+
+    def test_next_disc_of_initials_is_the_same_show(self):
+        self.assertTrue(series.same_show("Himym", "How I Met Your Mother"))
+        self.assertTrue(series.same_show("How I Met Your Mother", "Himym"))
+        self.assertFalse(series.same_show("Himy", "How I Met Your Mother"))
+        self.assertFalse(series.same_show("Heroes", "How I Met Your Mother"))
+
+    def test_initials_that_dont_fit_keep_the_label(self):
+        fetch = lambda *a: b'{"results": [{"name": "Hello Kitty"}]}'      # noqa: E731
+        self.assertEqual(series.known_show("HIMYM_S1_D1", "k" * 32, fetch=fetch), "Himym")
+
     def test_nothing_known_keeps_the_label(self):
         fetch = lambda *a: b'{"results": []}'      # noqa: E731
         self.assertEqual(series.known_show("FIREFLYUS_D1", "k" * 32, fetch=fetch), "Fireflyus")

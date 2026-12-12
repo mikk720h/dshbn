@@ -173,6 +173,7 @@ def chapter_parts(title: Title, count: int) -> list[TitlePart]:
                       AP_SEGMENTS_COUNT: "1", AP_CHAPTER_COUNT: "0",
                       AP_DISK_SIZE_BYTES: str(int(title.size_bytes / count))})
         attrs.pop(AP_SEGMENTS_MAP, None)
+        attrs.pop(10_001, None)         # dvdifo.FULL_LENGTH: the parent's, not the piece's
         parts.append(TitlePart(PART_ID_BASE + title.id * 100 + i, attrs, title.streams, parent_id=title.id, index=i,
                                start=i * each, end=None if i == count - 1 else (i + 1) * each,
                                clip=f"ep{i + 1}", by_chapters=True))
@@ -342,6 +343,13 @@ def subtitle_fixes(subs: list[SubTrack], own: list[str], hours: float, wanted: l
 def chapter_cuts(chapters: list[float], total: float, count: int, min_episode: int, max_episode: int)         -> list[float] | None:
     """The chapter marks to cut at for `count` episodes, or None when they don't line up."""
     each = total / count
+    # a chapter mark per episode and no more (Murder Drones: 8 chapters, 8 episodes of 19-29 min):
+    # every mark is a cut, however uneven the episodes
+    marks = sorted(c for c in chapters if min_episode * 0.5 < c < total - min_episode * 0.5)
+    if len(marks) == count - 1:
+        lengths = [b - a for a, b in zip([0.0] + marks, marks + [total])]
+        if all(min_episode <= n <= max_episode for n in lengths):
+            return marks
     cuts, prev = [], 0.0
     for k in range(1, count):
         target = k * each

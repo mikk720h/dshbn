@@ -214,7 +214,7 @@ class EpisodeReviewDialog(QDialog):
         self.tree.setHeaderLabels(["Rip", "Episode", "Episode title", "File name", "Length", "Playlist", "Note"])
         self.tree.setRootIsDecorated(False)
         self.tree.setDragDropMode(QAbstractItemView.InternalMove)
-        self.tree.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.tree.itemChanged.connect(self._item_changed)
         lay.addWidget(self.tree)
         row = QHBoxLayout()
@@ -226,6 +226,14 @@ class EpisodeReviewDialog(QDialog):
         btn = QPushButton("Renumber in list order")
         btn.clicked.connect(self._renumber)
         row.addWidget(btn)
+        self.one_btn = QPushButton("One episode?")
+        self.one_btn.setToolTip("Select two rows (Ctrl+click): are they one episode between them? By their lengths "
+                                "against the disc's other episodes and TMDB's, and where they are on the disc")
+        self.one_btn.clicked.connect(self._one_episode)
+        self.one_btn.setEnabled(False)
+        self.tree.itemSelectionChanged.connect(
+            lambda: self.one_btn.setEnabled(len(self.tree.selectedItems()) == 2))
+        row.addWidget(self.one_btn)
         row.addStretch()
         self.problems = QLabel()
         self.problems.setStyleSheet("color: #c0392b")
@@ -297,6 +305,15 @@ class EpisodeReviewDialog(QDialog):
                 p.kind, p.note = "episode", "added by you"
         self._read_back()
         self._refresh_names()
+
+    def _one_episode(self):
+        items = sorted(self.tree.selectedItems(), key=self.tree.indexOfTopLevelItem)
+        if len(items) != 2:
+            return
+        a, b = (it.data(0, Qt.UserRole) for it in items)
+        runtimes = list(getattr(self.session, "episode_runtimes", None) or [])
+        verdict, why = series.one_episode(a, b, self.plans, runtimes)
+        QMessageBox.information(self, "One episode?", why)
 
     def _renumber(self):
         self._read_back()
@@ -1050,6 +1067,8 @@ class SettingsDialog(QDialog):
             ("Watch: check the drive every (s)", spin("behavior", "poll_interval_seconds", 5, 1, 600)),
             ("Keep the PC awake while ripping/encoding", check("behavior", "keep_awake", True)),
             ("Check each encode plays (start, middle, end; needs VLC)", check("behavior", "check_playback", True)),
+            ("Check which episode each file is (reads its subtitles; needs Tesseract)",
+             check("behavior", "check_episodes", True)),
             ("Look for tool updates once a week", check("behavior", "check_updates", True)),
             ("XXX warning video (joined onto the start of adult films and films you mark XXX)",
              line("behavior", "xxx_warning_video", browse="file", filt="Videos (*.mp4 *.mkv *.m4v *.mov)")),

@@ -20,6 +20,7 @@ from discrip.naming import safe_name
 from discrip.robot import DiscInfo, Title
 from discrip.thediscdb import USER_AGENT, DbDisc, _urllib_fetch
 from discrip.titlepick import FEATURE_MIN, duplicates, find_play_all, match_db_titles
+from discrip.dvdifo import cut_short, full_length
 
 SIMILAR_LENGTH_RATIO = 1.6   # longest/shortest episode candidate for the "looks like a series" guess
 DOUBLE_LENGTH = (1.8, 2.2)   # a title this many times the usual episode length holds two episodes
@@ -37,7 +38,7 @@ class ModeGuess:
 
 def episode_candidates(info: DiscInfo, sc: SeriesConfig) -> list[Title]:
     play_all = find_play_all(info.titles)
-    in_range = [t for t in info.titles if sc.min_episode_seconds <= t.duration <= sc.max_episode_seconds]
+    in_range = [t for t in info.titles if sc.min_episode_seconds <= full_length(t) <= sc.max_episode_seconds]
     dups = duplicates(in_range)
     return [t for t in in_range if t.id not in play_all and t.id not in dups]
 
@@ -98,8 +99,11 @@ def detect_mode(info: DiscInfo, db: DbDisc | None, sc: SeriesConfig, requested: 
             return ModeGuess("movie", not others and longest.duration >= ALL_IN_ONE_MIN,
                              f"title {longest.id} ({longest.duration // 60} min) is feature length and "
                              f"'{info.label}' isn't one of {show or 'the series'}' discs")
-        return ModeGuess("series", True, f"{show} is the series being ripped" if show
-                         else "a series session is active")
+        # a disc of the same box (HIMYM_S1_D3 after HIMYM_S1_D1 and D2) with nothing of feature length
+        # is the series, however few titles the scan found (one cut short may see only a few): not asked
+        sure = same_box(info.label, session_labels, show) and (longest is None or longest.duration < FEATURE_MIN)
+        return ModeGuess("series", not sure,
+                         f"{show} is the series being ripped" if show else "a series session is active")
     if name_kind == "tv" and eps:
         # the label itself names a season ("..._S1_..."): sure enough not to ask. TMDB alone is
         # not: many movies share a name with a show (Fargo, Westworld, Snowpiercer)
@@ -113,6 +117,13 @@ def detect_mode(info: DiscInfo, db: DbDisc | None, sc: SeriesConfig, requested: 
             # one episode-length title and nothing holding more: a short film (early One Piece films run 55 min)
             return ModeGuess("movie", True, f"{name_reason}, but the disc holds just one title of episode length")
         return ModeGuess("series", True, name_reason or "the name is a TV show")
+    if name_kind == "tv" and not eps:
+        # a TV show's disc of one very long title with chapters (Murder Drones: 2:52, 8 chapters):
+        # likely every episode in one title, cut apart at the chapters. Asked: it could be a long film
+        longest = max(info.titles, key=lambda t: t.duration, default=None)
+        if longest is not None and longest.duration >= ALL_IN_ONE_MIN and longest.chapters >= 2:
+            return ModeGuess("series", True, f"{name_reason}; title {longest.id} ({longest.duration // 60} min, "
+                                             f"{longest.chapters} chapters) may hold every episode")
     if name_kind == "movie":
         return ModeGuess("movie", False, name_reason or "the name is a movie")
     if name_kind == "tv" and "names a season" in name_reason:   # season in the label, no episode title: ask
@@ -214,6 +225,28 @@ def _tmdb_show_match(api_key: str, show: str, fetch: Callable | None = None) -> 
     return ""
 
 
+def _tmdb_initials_match(api_key: str, show: str, fetch: Callable | None = None) -> str:
+    """TMDB's name of the show whose initials `show` is ('Himym' -> 'How I Met Your Mother'), '' when
+    none of its top TV results has them. Only for one word of 4 or more letters."""
+    from discrip.imdb import initials
+    letters = show.replace(" ", "").upper() if show else ""
+    if not api_key or len(letters) < 4 or not letters.isalpha() or " " in show.strip():
+        return ""
+    fetch = fetch or _urllib_fetch
+    headers, key_param = _tmdb_auth(api_key)
+    try:
+        q = urllib.parse.urlencode({**key_param, "query": show})
+        results = json.loads(fetch(f"{TMDB_API}/search/tv?{q}", None, headers, 10)).get("results") or []
+    except Exception as exc:  # noqa: BLE001 - optional, never fatal
+        log.info("TMDB show lookup failed: %s", exc)
+        return ""
+    for r in results[:5]:
+        for name in (r.get("name") or "", r.get("original_name") or ""):
+            if name and letters in initials(name):
+                return name
+    return ""
+
+
 # a region code glued to the name, with no space or underscore: 'FIREFLYUS' -> 'FIREFLY'
 _GLUED_REGION_RE = re.compile(r"^(?P<name>[^\W\d_]{3,}?)(?:USA|US|UK|DK|EU|WW|NORDIC|SCANDINAVIAN|SCAN|GBR|GER|DEU"
                               r"|FRA|ESP|ITA|NLD|SWE|NOR|DAN|AUS)$", re.IGNORECASE)
@@ -242,6 +275,11 @@ def known_show(label: str, api_key: str = "", cfg=None, fetch: Callable | None =
             if v != variants[0]:
                 log.info("The disc name %r is the show %r (TMDB)", label, found)
             return found
+    for v in variants:                  # a label of initials: 'HIMYM' is How I Met Your Mother
+        found = _tmdb_initials_match(api_key, v, fetch)
+        if found:
+            log.info("The disc name %r is the show %r (its initials, TMDB)", label, found)
+            return found
     if cfg is not None and getattr(cfg, "imdb", None) and cfg.imdb.enabled:
         from discrip import imdb
         for v in variants:
@@ -254,10 +292,20 @@ def known_show(label: str, api_key: str = "", cfg=None, fetch: Callable | None =
 
 
 def same_show(a: str, b: str) -> bool:
-    """'Kyle XY' and 'KyleXY' (labels differ from disc to disc) are the same show."""
+    """'Kyle XY' and 'KyleXY' (labels differ from disc to disc) are the same show, and so are 'Himym'
+    and 'How I Met Your Mother' (a label of the show's initials, 4 letters or more)."""
     def key(s):
         return re.sub(r"[\W_]+", "", s or "").lower()
-    return bool(key(a)) and key(a) == key(b)
+    if not key(a):
+        return False
+    if key(a) == key(b):
+        return True
+    from discrip.imdb import initials
+    for short, long in ((a, b), (b, a)):
+        letters = (short or "").strip().upper()
+        if len(letters) >= 4 and letters.isalpha() and " " in (long or "").strip() and letters in initials(long):
+            return True
+    return False
 
 
 def tmdb_kind(api_key: str, query: str, fetch: Callable | None = None) -> str:
@@ -340,7 +388,24 @@ class Session:
         return f"{safe_name(self.show)}-S{self.season:02d}.json"
 
     def has_disc(self, key: str) -> bool:
-        return key in self.discs
+        return key in self.discs and not self.discs[key].get("forgotten")
+
+    def forget_disc(self, key: str) -> int | None:
+        """Forget what was ripped from this disc (Forget this disc): the next time it goes in it is
+        planned afresh, numbered from where it started before. Returns that first episode (or None)."""
+        disc = self.discs.get(key)
+        if disc is None or disc.get("forgotten"):
+            return None
+        eps = disc.get("episodes") or []
+        first = min(eps) if eps else None
+        self.discs[key] = {"label": disc.get("label", ""), "forgotten": True, "first": first,
+                           "when": time.strftime("%Y-%m-%d %H:%M")}
+        return first
+
+    def forgotten_first(self, key: str) -> int | None:
+        """The episode a forgotten disc started at, to number it from there again."""
+        disc = self.discs.get(key) or {}
+        return disc.get("first") if disc.get("forgotten") else None
 
     def record_disc(self, key: str, label: str, episodes: list[int], disc_index: int = 0) -> None:
         self.discs[key] = {"label": label, "episodes": sorted(episodes), "when": time.strftime("%Y-%m-%d %H:%M")}
@@ -474,7 +539,7 @@ LENGTH_CHECK = 0.20          # an episode this much longer/shorter than the disc
 def usual_length(plans: list[EpisodePlan]) -> int:
     """The usual length of one episode on the disc (the middle one of the single episodes), 0 when
     there are fewer than three to go by."""
-    singles = sorted(p.title.duration for p in plans
+    singles = sorted(full_length(p.title) for p in plans
                      if p.include and p.kind == "episode" and len(p.numbers) <= 1)
     return singles[len(singles) // 2] if len(singles) >= 3 else 0
 
@@ -492,12 +557,12 @@ def check_lengths(plans: list[EpisodePlan]) -> list[EpisodePlan]:
             continue
         count = max(1, len(p.numbers))
         want = each * count
-        off = (p.title.duration - want) / want
+        off = (full_length(p.title) - want) / want
         if abs(off) > LENGTH_CHECK:
             what = "longer" if off > 0 else "shorter"
-            text = (f"check: {p.title.duration / 60:.0f} min, {abs(off):.0%} {what} than "
+            text = (f"check: {full_length(p.title) / 60:.0f} min, {abs(off):.0%} {what} than "
                     f"{'two episodes' if count == 2 else 'the others'} (~{want / 60:.0f} min)")
-            if count == 1 and DOUBLE_LENGTH[0] * each <= p.title.duration <= DOUBLE_LENGTH[1] * each:
+            if count == 1 and DOUBLE_LENGTH[0] * each <= full_length(p.title) <= DOUBLE_LENGTH[1] * each:
                 text += "; two episodes? type 1-2"
             p.note = f"{p.note}; {text}" if p.note else text
             odd.append(p)
@@ -547,7 +612,7 @@ def first_by_lengths(plans: list[EpisodePlan], lengths: dict, season: int) -> in
         return None
     fits = []
     for start in range(1, max(numbers) + 2 - len(eps)):
-        if all(any(same_episode_length(p.title.duration, x) for x in lengths.get((season, start + i), []))
+        if all(any(same_episode_length(full_length(p.title), x) for x in lengths.get((season, start + i), []))
                for i, p in enumerate(eps)):
             fits.append(start)
     return fits[0] if len(fits) == 1 else None
@@ -569,7 +634,7 @@ def left_out_episodes(plans: list[EpisodePlan], runtimes: list[int]) -> list[Epi
         note = p.note or ""
         if p.include or "play all" in note or "play-all" in note or note.startswith("possible episode"):
             continue
-        d = p.title.duration
+        d = full_length(p.title)
         if not any(abs(d - k) <= RUNTIME_MATCH for k in known):
             continue
         if note.startswith("skipped: duplicate") and any(same_video(p.title, k) for k in kept):
@@ -578,6 +643,67 @@ def left_out_episodes(plans: list[EpisodePlan], runtimes: list[int]) -> list[Epi
                                                   f"tick it if it is one")
         out.append(p)
     return out
+
+
+def keep_count(plans: list[EpisodePlan], count: int, dropped: list[EpisodePlan]) -> list[EpisodePlan]:
+    """You said the disc has `count` episodes: when the length check left fewer, the titles it
+    dropped that come closest to an episode's length go back in (the length check can be wrong;
+    your count wins). Returns the titles put back; renumber after."""
+    eps = [p for p in plans if p.include and p.kind == "episode"]
+    short = count - len(covered(eps))
+    if short <= 0:
+        return []
+    each = usual_length(plans)
+    out = [p for p in dropped if p.kind == "extra" and (p.note or "").startswith("possible episode")]
+    out = sorted(out, key=lambda p: abs(full_length(p.title) - each) if each else -full_length(p.title))[:short]
+    for p in out:
+        p.kind, p.include = "episode", True
+        p.note = f"you said {count} episodes: kept, though the length check had left it out ({p.note})"
+        log.info("Title %d: kept as an episode, because you said the disc has %d", p.title.id, count)
+    if len(out) < short:
+        log.warning("You said the disc has %d episodes, but only %d were found: no other title on it can be the "
+                    "missing one (look at the disc in the review, or rip it in another program)",
+                    count, count - short + len(out))
+    return out
+
+
+def one_episode(a: EpisodePlan, b: EpisodePlan, plans: list[EpisodePlan], runtimes: list[int] = ()) \
+        -> tuple[bool | None, str]:
+    """Are these two titles one episode between them? (yes / no / None = can't tell, and why), from
+    their lengths against the disc's usual episode and TMDB's, and where on the disc they are."""
+    from discrip.dvdifo import title_set
+    clock = lambda s: f"{s // 60}:{s % 60:02d}"                                   # noqa: E731
+    da, db = full_length(a.title), full_length(b.title)
+    both = da + db
+    others = sorted(full_length(p.title) for p in plans if p.include and p.kind == "episode" and len(p.numbers) <= 1
+                    and p is not a and p is not b)
+    usual = others[len(others) // 2] if others else 0
+    n = a.episode or b.episode
+    tmdb = int(runtimes[n - 1]) * 60 if n and 0 < n <= len(runtimes) and runtimes[n - 1] else 0
+    ref = usual or tmdb
+    said = f"title {a.title.id} ({clock(da)}) and title {b.title.id} ({clock(db)}) are {clock(both)} together"
+    yardstick = (f"the disc's other episodes run about {clock(usual)}" if usual else "") + \
+                ("; " if usual and tmdb else "") + (f"episode {n} runs {tmdb // 60} min on TMDB" if tmdb else "")
+    if cut_short(a.title) or cut_short(b.title):
+        c = a if cut_short(a.title) else b
+        return False, (f"No: title {c.title.id} is already a whole episode of {clock(full_length(c.title))} on the "
+                       f"disc, of which MakeMKV reads only the first {clock(c.title.duration)}; the other title "
+                       f"isn't its rest")
+    sa, sb = title_set(a.title), title_set(b.title)
+    if sa is not None and sb is not None and sa != sb:
+        far = f"; and they are in different parts of the disc (title sets {sa} and {sb}): an extra often has its own"
+    else:
+        far = ""
+    if not ref:
+        return None, f"Can't tell: {said}, and there's no episode length to hold that against{far}"
+    if any(abs(d - ref) <= 0.15 * ref for d in (da, db)):
+        whole = a if abs(da - ref) <= 0.15 * ref else b
+        return False, f"No: title {whole.title.id} alone is an episode's length ({yardstick}){far}"
+    if abs(both - ref) <= 0.12 * ref and not far:
+        return True, f"Likely one episode: {said}, and {yardstick}"
+    if abs(both - ref) <= 0.12 * ref:
+        return None, f"Maybe: {said}, which fits ({yardstick}){far}"
+    return False, f"No: {said}, but {yardstick}{far}"
 
 
 def drop_non_episodes(plans: list[EpisodePlan], runtimes: list[int], rip_extras: bool = False) -> list[EpisodePlan]:
@@ -612,8 +738,8 @@ def drop_non_episodes(plans: list[EpisodePlan], runtimes: list[int], rip_extras:
     changed = []
     if not any(known):
         for p in eps:
-            if each and p.title_from != "user" and (p.title.duration - each) / each < -NOT_EPISODE:
-                to_extra(p, f"{p.title.duration / 60:.0f} min, {(each - p.title.duration) / each:.0%} shorter "
+            if each and p.title_from != "user" and (full_length(p.title) - each) / each < -NOT_EPISODE:
+                to_extra(p, f"{full_length(p.title) / 60:.0f} min, {(each - full_length(p.title)) / each:.0%} shorter "
                             f"than the other episodes (~{each / 60:.0f} min)")
                 changed.append(p)
         return changed
@@ -622,7 +748,7 @@ def drop_non_episodes(plans: list[EpisodePlan], runtimes: list[int], rip_extras:
         if p.title_from == "user" and p.episode is not None:       # typed by you: kept, the walk goes on
             n = (p.episode_last or p.episode) + 1
             continue
-        d = p.title.duration
+        d = full_length(p.title)
         if n > len(known):            # the season has no more episodes: a documentary, not episode 15
             to_extra(p, f"{d / 60:.0f} min; the season has {len(known)} episodes on TMDB and this would be "
                         f"episode {n}")
@@ -754,11 +880,11 @@ def _plan_titles(info: DiscInfo, sc: SeriesConfig, season: int, first_episode: i
         log.warning("TheDiscDB knows this disc but no episode playlists match; using heuristics")
 
     play_all = find_play_all(info.titles)
-    in_range = [t for t in info.titles if sc.min_episode_seconds <= t.duration <= sc.max_episode_seconds]
+    in_range = [t for t in info.titles if sc.min_episode_seconds <= full_length(t) <= sc.max_episode_seconds]
     dups = duplicates(in_range)
     plans = []
     number = first_episode
-    normal = sorted(t.duration for t in in_range if t.id not in play_all and t.id not in dups)
+    normal = sorted(full_length(t) for t in in_range if t.id not in play_all and t.id not in dups)
     typical = normal[len(normal) // 2] if len(normal) >= 3 else 0
     too_long = [t for t in info.titles if t.duration > sc.max_episode_seconds and t.id not in play_all]
     for t in sorted(info.titles, key=_playlist_order):
@@ -778,8 +904,10 @@ def _plan_titles(info: DiscInfo, sc: SeriesConfig, season: int, first_episode: i
             number += 1
         elif t.duration > sc.max_episode_seconds:
             plans.append(EpisodePlan(t, False, season, kind="extra", note="skipped: too long (play all?)"))
-        elif t.duration >= sc.min_episode_seconds:
-            plans.append(EpisodePlan(t, True, season, number, note="guess: disc order"))
+        elif full_length(t) >= sc.min_episode_seconds:
+            # MakeMKV may read only the start of an episode (dvdifo): it still holds its number
+            plans.append(EpisodePlan(t, True, season, number, note="guess: disc order" + (
+                f"; MakeMKV reads only {t.duration // 60} of its {full_length(t) // 60} min" if cut_short(t) else "")))
             number += 1
         elif t.duration >= MIN_EXTRA_SECONDS:
             plans.append(EpisodePlan(t, sc.rip_extras, season, kind="extra", note="extra (short)"))

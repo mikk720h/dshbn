@@ -2443,6 +2443,13 @@ class MainWindow(QMainWindow):
         trans.setEnabled(job.status == DONE and Path(job.dst).is_file())
         xxx_act = menu.addAction("Add XXX warning")
         xxx_act.setEnabled(job.kind == "movie" and not job.xxx and job.status != FAILED)
+        epi = menu.addAction("Check episodes…")
+        epi.setToolTip("Read the subtitles and hold them up against TMDB's episode summaries")
+        epi.setEnabled(job.kind == "episode" and job.status == DONE and Path(job.dst).is_file())
+        forget = menu.addAction("Forget this disc…")
+        forget.setToolTip("DiscRip forgets what it ripped from this file's disc and how: the next time the disc "
+                          "goes in, it is planned afresh (your files stay)")
+        forget.setEnabled(bool(job.disc_key))
         for a in (ren, rem):
             a.setEnabled(job.status != RUNNING)
         chosen = menu.exec(self.queue_table.viewport().mapToGlobal(pos))
@@ -2456,6 +2463,11 @@ class MainWindow(QMainWindow):
             self.translate_subtitles(Path(job.dst))
         elif chosen is xxx_act:
             self.add_xxx([job])
+        elif chosen is epi:
+            self.check_episodes([j for j in self.selected_jobs() if j.kind == "episode" and j.status == DONE]
+                                or [job])
+        elif chosen is forget:
+            self.forget_disc(job)
         elif chosen is play:
             self.play_file(Path(job.dst))
         elif chosen is folder:
@@ -3227,6 +3239,87 @@ class MainWindow(QMainWindow):
                 log.info("%s: the XXX warning is joined on after the encode", j.label)
         self.refresh_queue()
         return True
+
+    def forget_disc(self, job) -> None:
+        """Right-click → Forget this disc…: rip it again from scratch next time (an episode left out by
+        mistake can then be ticked)."""
+        from PySide6.QtWidgets import QMessageBox
+        label = next((j.label for j in self.queue.jobs if j.disc_key == job.disc_key), job.label)
+        n = sum(1 for j in self.queue.jobs if j.disc_key == job.disc_key)
+        if QMessageBox.question(
+                self, "Forget this disc",
+                f"Forget the disc that {label} came from ({n} file(s) in the queue)?\n\n"
+                "DiscRip forgets which titles it ripped from it and how it named them. The next time the disc "
+                "goes in, it is planned afresh, as if new, and you can tick what was left out. "
+                "The files already made stay.") != QMessageBox.Yes:
+            return
+        done = pipeline.forget_disc(self.cfg, self.queue, job.disc_key)
+        self.refresh_queue()
+        QMessageBox.information(self, "Disc forgotten", "Forgotten:\n• " + "\n• ".join(done) if done
+                                else "DiscRip remembered nothing of that disc.")
+
+    def check_episodes(self, jobs) -> None:
+        """Right-click → Check episodes…: which episode each file really is, by its subtitles. One file
+        picked: every episode of its season in that folder."""
+        from discrip import epcheck
+        files = [Path(j.dst) for j in jobs if Path(j.dst).is_file()]
+        if len(files) == 1:
+            se = epcheck.episode_of(files[0])
+            files = epcheck.season_files(files[0].parent, se[0]) if se else files
+        if not files:
+            return
+        log.info("Checking which episodes %d file(s) are, by their subtitles (about 10 seconds a file)…", len(files))
+        self.statusBar().showMessage(f"Checking episodes: reading the subtitles of {len(files)} file(s)…")
+        result: dict = {}
+        cfg, tools = self.cfg, self.tools
+
+        def work():
+            try:
+                result["out"] = epcheck.check(cfg, tools, files)
+            except Exception as exc:  # noqa: BLE001 - shown to you
+                result["error"] = str(exc)
+        t = threading.Thread(target=work, daemon=True, name="episode-check")
+        t.start()
+
+        def poll():
+            if t.is_alive():
+                QTimer.singleShot(400, poll)
+                return
+            self.statusBar().clearMessage()
+            if "error" in result:
+                QMessageBox.information(self, "Check episodes", f"Couldn't check the episodes: {result['error']}")
+                return
+            self._show_episode_check(*result["out"])
+        QTimer.singleShot(400, poll)
+
+    def _show_episode_check(self, verdicts, titles) -> None:
+        from discrip import epcheck
+        marks = {epcheck.CONFIRMED: "✔", epcheck.OTHER: "✖", epcheck.UNSURE: "?", epcheck.UNREAD: "–"}
+        lines = [f"{marks[v.result]}  {v.text(titles)}" for v in verdicts]
+        for v in verdicts:
+            log.info("Episode check: %s", v.text(titles))
+        rings = epcheck.fixes(verdicts)
+        text = "\n".join(lines)
+        if rings:
+            text += "\n\nTo fix:\n" + "\n".join(
+                "  " + ", ".join(f"{v.file.name} → E{v.best}" for v in ring) for ring in rings)
+        box = QMessageBox(self)
+        box.setWindowTitle("Check episodes")
+        box.setText("What the subtitles say, held up against TMDB's episode summaries:")
+        box.setInformativeText(text)
+        fix = box.addButton("Fix the names", QMessageBox.AcceptRole) if rings else None
+        box.addButton(QMessageBox.Close)
+        box.exec()
+        if fix is not None and box.clickedButton() is fix:
+            for ring in rings:
+                try:
+                    for a, b in zip(ring, ring[1:]):      # one swap after another moves the names round
+                        epcheck.swap_names(self.queue, a.file, b.file, self.cfg.state_dir)
+                        a.file, b.file = b.file, a.file
+                    log.info("Fixed the names of %s", ", ".join(v.file.name for v in ring))
+                except OSError as exc:
+                    QMessageBox.warning(self, "Check episodes", f"Couldn't fix the names: {exc}")
+            self.refresh_queue()
 
     def _job_sizes(self, j) -> tuple[int, int]:
         """(rip size, encoded size) of a queued encode. A finished file's size is looked up once (the

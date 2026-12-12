@@ -2,6 +2,64 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.9.2 — 2026-12-12
+
+### Added
+- **Episodes MakeMKV cuts short are ripped whole.** Some DVDs hold an episode in two parts that MakeMKV
+  reads only the first of (*How I Met Your Mother* season 4: 5 minutes of a 20-minute episode, twice).
+  DiscRip reads the disc's own index while scanning and sees it. When such an episode is to be ripped, it
+  makes a copy of the disc, joins the episode's parts into one in the copy's index, rips the whole episode
+  from the copy, and deletes the copy. Only then: a normal disc is never copied. Without room (~10 GB) or
+  when the parts aren't one after the other on the disc, the part MakeMKV reads is ripped and marked.
+- **The episode count you type is kept.** Say a disc has 8 episodes and the length check would leave 7:
+  the titles it dropped that come closest to an episode go back in, and when no title can be the missing
+  one, the log says so.
+- **A "play all" title is cut at every chapter** when it has one chapter an episode, also when the
+  episodes are of uneven length (*Murder Drones*: 17 to 27 minutes). TMDB's episode lengths help count
+  them, and a disc named for a show with one long title of chapters is taken as a series.
+- **One episode?** in the episode review: select two titles (Ctrl+click) and DiscRip says whether they are
+  one episode between them, by their lengths against the disc's other episodes and TMDB's, and where they
+  are on the disc.
+- **Forget this disc…** (right-click an encode): DiscRip forgets it ripped that disc, also in the season's
+  session, so it can be ripped again with other choices.
+- **Check episodes… lists what to fix and has a Fix the names button**; three or more episodes in a ring
+  are put right too, also by themselves after a rip.
+- **Wrong film? takes a TV series' IMDb number** and says it is a series, not a film (*Murder Drones*).
+
+### Fixed
+- **An episode was left out as "too short"** when MakeMKV read only its first part: the length checks now go
+  by the episode's full length on the disc.
+- **The episode check swapped names across discs**: a swap is now only trusted when the episode belongs
+  near that disc's episodes and its length fits TMDB's.
+
+### Earlier, not released as v0.9.1
+
+### Added
+- **Which episode is it really? DiscRip reads the subtitles and checks.** Right after a series disc is
+  ripped (while the encodes run), the episodes' subtitles are read as text and held up against TMDB's
+  summary of every episode of the season, in Danish and English. A word counts when an episode says it at
+  least twice and clearly more than the show's other episodes: *Halloween* for *The Slutty Pumpkin*,
+  *Philadelphia* for *Sweet Taste of Liberty*. To be sure it needs two such words, or one said three times
+  or more, and a clear lead over every other episode; otherwise it says "can't tell" and the name stays.
+- **Two titles holding each other's episodes swap names by themselves.** The *How I Met Your Mother* DVDs
+  have *The Duel* before *Matchmaker* and *The Pineapple Incident* before *Belly Full of Turkey*; DiscRip
+  now names them right. One still to be encoded comes out with the right name, one already encoded is
+  renamed, and the disc remembers it for next time. An episode that fits another one better without a
+  partner gets a note in the Encode queue's Info.
+- **Right-click finished episodes → Check episodes…** checks files you already have (the whole season in
+  that folder when you pick one) and offers to swap names.
+- Settings → Behaviour → **Check which episode each file is** (`check_episodes`, on). DVD and Blu-ray
+  subtitles are pictures: DiscRip decodes them itself and reads them with Tesseract, which Subtitle Edit
+  brings (Subtitle Edit itself can hang when run from a command line). About 10 seconds an episode.
+
+### Fixed
+- **A show named in initials on the disc kept the initials as its name**: `HIMYM_S1_D1` was filed under
+  `TV/Himym/`. The show now gets TMDB's name (*How I Met Your Mother*) when the label is its initials, and a
+  later disc with the initials carries on the same season.
+- **The next disc of a box set was asked about** ("rip it as a series? no = movie") when its scan found only
+  a few titles, e.g. after DiscRip was closed in the middle of a scan. A disc labelled like the season's
+  other discs (`HIMYM_S1_D3` after `D1` and `D2`) with nothing of film length is now the series, not asked.
+
 ## v0.9.0.2 — 2026-12-06
 
 ### Changed

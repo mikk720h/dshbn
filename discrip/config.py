@@ -230,6 +230,7 @@ class BehaviorConfig:
     window: str = "studio"
     poster_size: int = 150               # the new window's posters: width in pixels (80-400; height x1.5)
     keep_awake: bool = True              # the PC doesn't go to sleep while ripping or encoding
+    check_episodes: bool = True          # read each disc's episode subtitles and hold them up against TMDB
     check_playback: bool = True          # play a moment at the start, middle and end of each encode (VLC)
     check_updates: bool = True           # look for new MakeMKV / HandBrake / MKVToolNix once a week
     xxx_warning_video: str = ""         # a short warning video joined onto the start of an XXX film
@@ -558,6 +559,7 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         window=s.choice("window", "studio", WINDOWS),
         poster_size=min(max(s.int("poster_size", 150), POSTER_MIN), POSTER_MAX),
         keep_awake=s.bool("keep_awake", True),
+        check_episodes=s.bool("check_episodes", True),
         check_playback=s.bool("check_playback", True),
         check_updates=s.bool("check_updates", True),
         keep_sizes=s.bool("keep_sizes", False),

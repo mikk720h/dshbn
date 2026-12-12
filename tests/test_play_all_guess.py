@@ -208,6 +208,13 @@ class FilmWhileASeriesIsActiveTests(unittest.TestCase):
         for label, minutes in (("ONE_PIECE_S1_P1_D1", [171, 24]), ("FIREFLYUS_D1", [86, 43])):   # names a disc
             self.assertEqual(series.detect_mode(_disc(label, minutes), None, CFG.series, **HEROES).mode, "series")
 
+    def test_next_disc_of_the_box_with_few_titles_isnt_asked(self):
+        """HIMYM_S1_D3 after D1 and D2, scanned while the drive wasn't ready (3 of its 14 titles): still
+        the series, not "rip it as a series? (no = movie)"."""
+        g = series.detect_mode(_disc("HIMYM_S1_D3", [21, 1]), None, CFG.series, session_active=True,
+                               session_labels=["HIMYM_S1_D1", "HIMYM_S1_D2"], show="How I Met Your Mother")
+        self.assertEqual((g.mode, g.confirm), ("series", False))
+
     def test_one_very_long_title_alone_is_asked(self):
         """Nothing but a 3-hour title: maybe every episode in one; a film is suggested, but asked."""
         g = series.detect_mode(_disc("SOMETHING", [180, 4]), None, CFG.series, **HEROES)
@@ -217,3 +224,57 @@ class FilmWhileASeriesIsActiveTests(unittest.TestCase):
         self.assertTrue(series.same_box("G51_52495D2", ["G51_52495D1"]))
         self.assertTrue(series.same_box("KyleXY_S2_D2_GBR_DES", [], "Kyle XY"))
         self.assertFalse(series.same_box("JD_MTM_EURO", ["G51_52495D1"], "heroes"))
+
+
+# --------------------------------------------------------------------------- every episode in one long title
+
+def test_a_tv_shows_disc_of_one_long_title_is_asked_as_a_series():
+    # Murder Drones: one 2:52 title of 8 chapters; TMDB says TV show
+    info = make_disc([make_title(0, 10321, chapters=8), make_title(1, 60), make_title(2, 30)],
+                     label="MURDER_DRONES_DISC_1")
+    guess = series.detect_mode(info, None, CFG.series, name_kind="tv", name_reason="TMDB: 'Murder Drones' is a TV show")
+    assert (guess.mode, guess.confirm) == ("series", True)
+    assert "may hold every episode" in guess.reason
+
+
+def test_a_tv_name_on_a_long_title_without_chapters_stays_a_film():
+    info = make_disc([make_title(0, 10321, chapters=1)], label="MURDER_DRONES")
+    assert series.detect_mode(info, None, CFG.series, name_kind="tv", name_reason="TMDB").mode == "movie"
+
+
+def test_one_long_title_is_cut_by_tmdbs_episode_lengths():
+    info = make_disc([make_title(0, 10321, chapters=8), make_title(1, 60)])
+    sc = SimpleNamespace(info=info, kind="bluray", mount=None, db=None)
+    plans, _ = series.plan_episodes(info, CFG.series, 1, 1, None)
+    assert pipeline.guess_play_all_count(CFG, sc, plans) == 0                  # nothing to measure by
+    assert pipeline.guess_play_all_count(CFG, sc, plans, [22, 21, 22, 21, 22, 21, 22, 23]) == 8
+    new, _ = pipeline._split_into(CFG, sc, plans, 8, 1, 1, "guess")
+    assert [p.episode for p in new if p.include and p.kind == "episode"] == list(range(1, 9))
+
+
+def test_tmdb_lengths_that_dont_fit_cut_nothing():
+    info = make_disc([make_title(0, 10321, chapters=8)])
+    sc = SimpleNamespace(info=info, kind="bluray", mount=None, db=None)
+    plans, _ = series.plan_episodes(info, CFG.series, 1, 1, None)
+    assert pipeline.guess_play_all_count(CFG, sc, plans, [44] * 8) == 0       # 4 of 44 min, but 8 chapters
+
+
+def test_a_tv_series_imdb_number_in_wrong_film_says_it_is_a_series():
+    def fetch(url, data, headers, timeout):
+        assert "/find/tt11834052" in url
+        return json.dumps({"movie_results": [], "tv_results": [
+            {"id": 114410, "name": "Murder Drones", "original_name": "Murder Drones", "first_air_date": "2021-10-29",
+             "original_language": "en"}]}).encode()
+    cfg = make_config(Path(tempfile.mkdtemp()))
+    cfg.tmdb.api_key = "k"
+    found = pipeline.film_candidates(cfg, "https://www.imdb.com/title/tt11834052/", fetch)
+    assert [(c["name"], c["year"], c["mark"]) for c in found] == [("Murder Drones", 2021, "tv")]
+
+
+def load_tests(loader, tests, pattern):
+    """unittest runs the plain test_ functions here too (not only pytest)."""
+    import unittest
+    for name, fn in sorted(globals().items()):
+        if name.startswith("test_") and callable(fn) and not isinstance(fn, type):
+            tests.addTest(unittest.FunctionTestCase(fn))
+    return tests

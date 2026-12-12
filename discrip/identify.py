@@ -129,6 +129,9 @@ def scan(cfg: Config, tool: Tool, source: str, extra: list[str], db_client: TheD
         sc.content_hash, sc.kind = discid.hash_mounted_disc(sc.mount)
     if not sc.kind:
         sc.kind = kind_from_info(info)
+    if sc.kind == "dvd" and sc.mount:
+        from discrip import dvdifo
+        dvdifo.mark_cut_short(info, sc.mount)       # an episode MakeMKV reads only the start of
     if sc.content_hash:
         log.info("ContentHash %s (%s, %s)", sc.content_hash, sc.kind, sc.mount)
     else:

@@ -43,3 +43,12 @@ def test_done_is_zero():
     e.update(0.0)
     c.t += 10
     assert e.update(1.0) == 0.0
+
+
+def load_tests(loader, tests, pattern):
+    """unittest runs the plain test_ functions here too (not only pytest)."""
+    import unittest
+    for name, fn in sorted(globals().items()):
+        if name.startswith("test_") and callable(fn) and not isinstance(fn, type):
+            tests.addTest(unittest.FunctionTestCase(fn))
+    return tests

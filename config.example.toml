@@ -136,6 +136,9 @@ theme = "auto"                     # window look: "auto" (like Windows), "light"
 keep_awake = true                  # the PC doesn't go to sleep while ripping or encoding
 check_playback = true              # VLC plays a moment at the start, middle and end of each encode before
                                    # the raw rip is deleted; one that won't play is kept as .CHECK-ME
+check_episodes = true              # right after a series disc is ripped, its episodes' subtitles are read
+                                   # (Tesseract) and held up against TMDB's episode summaries; two titles
+                                   # holding each other's episodes get each other's names
 check_updates = true               # look for new MakeMKV / HandBrake / MKVToolNix once a week
 xxx_warning_video = ""             # a short warning video joined onto the start of a film TMDB marks "adult"
                                    # (and any film you press XXX warning for); " - XXX" goes after its name
