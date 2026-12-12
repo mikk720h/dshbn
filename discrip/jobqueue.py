@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import queue as _queue_mod
 import shutil
 import threading
 import time
@@ -20,7 +21,7 @@ from pathlib import Path
 from discrip import handbrake, tracknames, verify
 from discrip.config import Config
 from discrip.logsetup import log
-from discrip.naming import unique_path
+from discrip.naming import long_path, unique_path
 from discrip.tools import Toolset
 
 PENDING, RUNNING, DONE, FAILED, HELD = "pending", "running", "done", "failed", "held"
@@ -53,6 +54,8 @@ class Job:
     move_levels: int = 1
     raw_size: int = 0             # the ripped file's size, kept after the raw file is deleted
     xxx: str = ""                 # "wanted": the XXX warning is joined on after the encode; "done"
+    work: str = ""                # where the encode is written and checked, in rip_dir, before the library
+    stage: str = ""               # "encoded" (the encode is done, its checks wait), "checking", "moving"
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     status: str = PENDING
     error: str = ""
@@ -281,16 +284,53 @@ def _remove_empty_dirs(path: Path, levels: int) -> None:
 EncodeProgressFn = Callable[[Job, float, str, float | None], None]
 
 
-def run_job(job: Job, cfg: Config, tools: Toolset, on_progress: EncodeProgressFn | None = None,
-            shared: Callable[[Job], bool] | None = None) -> Path:
-    """Encode + verify + move into place + delete the raw file (not when `shared(job)` says another
-    waiting encode uses the same raw file). Raises on failure."""
-    src, dst = Path(job.src), Path(job.dst)
+WORK_FOLDER = ".encoding"      # in rip_dir: encodes are written and checked here, then moved to the library
+
+
+def work_path(cfg: Config, job: Job) -> Path:
+    """Where the encode is written and checked before it goes into the library: a folder of its own in
+    rip_dir (the PC's own drive), so Jellyfin never sees a file that is half made or not checked yet,
+    and a short break in the connection to the library can't spoil an encode that takes an hour."""
+    ext = Path(job.dst).suffix or f".{cfg.handbrake.output_ext}"
+    return long_path(Path(cfg.paths.rip_dir) / WORK_FOLDER / f"{job.id}{ext}")
+
+
+def encoding_file(job: Job) -> Path:
+    """The file being written right now (HandBrake's '<name>.incomplete.<ext>'), or, once the encode is
+    done and the file is checked, the encoded file itself."""
+    work = Path(getattr(job, "work", "") or job.dst)
+    tmp = work.with_name(f"{work.stem}.incomplete{work.suffix}")
+    return work if getattr(job, "stage", "") and work.exists() else tmp
+
+
+def clean_work_folder(queue: EncodeQueue, cfg: Config) -> int:
+    """Encodes left in rip_dir/.encoding by jobs that are gone (cleared from the queue): deleted."""
+    folder = Path(cfg.paths.rip_dir) / WORK_FOLDER
+    if not folder.is_dir():
+        return 0
+    wanted = {j.id for j in list(queue.jobs) if j.status != DONE}
+    n = 0
+    for p in folder.iterdir():
+        if p.name.split(".")[0] in wanted:
+            continue
+        try:
+            p.unlink()
+            n += 1
+        except OSError as exc:
+            log.debug("could not delete %s: %s", p, exc)
+    if n:
+        log.info("Deleted %d left-over encode(s) in %s", n, folder)
+    return n
+
+
+def encode_job(job: Job, cfg: Config, tools: Toolset, on_progress: EncodeProgressFn | None = None) -> Path:
+    """The encode itself, into work_path (not the library yet). Returns the encoded file. Raises on failure."""
+    src = Path(job.src)
     if not src.is_file():
         raise handbrake.HandBrakeError(f"raw file is gone: {src}")
     tools.require("handbrake")
     langs = cfg.languages.with_extra(job.extra_languages)
-    ext = dst.suffix.lstrip(".").lower() or cfg.handbrake.output_ext      # the file type this job writes
+    ext = Path(job.dst).suffix.lstrip(".").lower() or cfg.handbrake.output_ext      # the file type this job writes
     extra = handbrake.prepare(Path(job.preset_file), job.preset_name, langs, ext,
                               cfg.handbrake.force_language_override)
     if job.audio_tracks is not None or job.subtitle_tracks is not None:
@@ -298,9 +338,8 @@ def run_job(job: Job, cfg: Config, tools: Toolset, on_progress: EncodeProgressFn
         extra = handbrake.track_args(extra, job.audio_tracks, job.subtitle_tracks, preset)
     if _black_and_white(job, cfg, src):
         extra = [*extra, "--grayscale"]
-    target = unique_path(dst)
-    if target != dst:
-        log.warning("%s already exists; writing %s instead", dst.name, target.name)
+    work = work_path(cfg, job)
+    job.work = str(work)
     clock = {"at": None, "f": 0.0, "f0": None, "busy": 0.0}
 
     def cb(f, s, eta):
@@ -312,42 +351,133 @@ def run_job(job: Job, cfg: Config, tools: Toolset, on_progress: EncodeProgressFn
         clock["at"], clock["f"] = now, f
         if on_progress:
             on_progress(job, f, s, eta)
-    out = handbrake.encode(tools.handbrake, Path(job.preset_file), job.preset_name, src, target, extra, cb)
+    out = handbrake.encode(tools.handbrake, Path(job.preset_file), job.preset_name, src, work, extra, cb)
     covered = clock["f"] - (clock["f0"] or 0.0)
     if covered > 0.5 and job.expected_duration and clock["busy"] > 0:
         record_speed(cfg.state_dir, job.preset_name, clock["busy"] / (covered * job.expected_duration))
-
-    # Verify before the raw file may be deleted.
     if out.stat().st_size == 0:
-        raise handbrake.HandBrakeError(f"{out.name} is empty")
+        out.unlink(missing_ok=True)
+        raise handbrake.HandBrakeError(f"{Path(job.dst).name}: the encode is empty")
+    return out
+
+
+def _check_me(cfg: Config, job: Job, work: Path) -> Path:
+    """A finished encode that failed its checks: kept in rip_dir as '<name>.CHECK-ME.<ext>' to look at,
+    never in the library."""
+    dst = Path(job.dst)
+    bad = unique_path(long_path(Path(cfg.paths.rip_dir) / f"{dst.stem}.CHECK-ME{dst.suffix}"))
+    try:
+        os.replace(work, bad)
+    except OSError as exc:
+        log.warning("Could not keep %s as %s: %s", work, bad.name, exc)
+        return work
+    return bad
+
+
+MOVE_TRIES = 4                 # the library can be away for a moment (a NAS waking up, Wi-Fi)
+MOVE_WAIT = 30.0               # seconds before the 2nd try; doubled each time
+
+
+def into_library(work: Path, dst: Path, stopping: Callable[[], bool] = lambda: False,
+                 wait: float = MOVE_WAIT) -> Path:
+    """Move the checked encode to its place in the library. On the same drive it is a rename; to another
+    drive it is copied as '<name>.part' first (a file Jellyfin ignores) and renamed when complete, so
+    the library only ever has whole files. Tried again a few times if the library can't be reached.
+    Returns the file's place (' - 2' added if the name was taken)."""
+    for attempt in range(1, MOVE_TRIES + 1):
+        target = unique_path(long_path(dst))
+        part = target.with_name(target.name + ".part")
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                os.replace(work, target)
+                return target
+            except OSError:
+                pass                                   # another drive: copy it over
+            try:
+                shutil.copyfile(work, part)
+                os.replace(part, target)
+            except BaseException:
+                part.unlink(missing_ok=True)
+                raise
+            try:
+                work.unlink()
+            except OSError as exc:
+                log.warning("Could not delete %s after copying it to the library: %s", work, exc)
+            return target
+        except OSError as exc:
+            if attempt == MOVE_TRIES or stopping():
+                raise OSError(f"could not put {dst.name} in the library ({exc}); the finished encode is kept "
+                              f"in {work} and Retry puts it there without encoding it again") from exc
+            pause = wait * 2 ** (attempt - 1)
+            log.warning("Could not reach %s (%s); trying again in %.0f s", dst.parent, exc, pause)
+            end = time.monotonic() + pause
+            while time.monotonic() < end and not stopping():
+                time.sleep(min(1.0, pause))
+    raise AssertionError("unreachable")
+
+
+def finish_job(job: Job, cfg: Config, tools: Toolset, shared: Callable[[Job], bool] | None = None,
+               queue: EncodeQueue | None = None, stopping: Callable[[], bool] = lambda: False) -> Path:
+    """Check the encoded file (job.work), name its tracks, then move it into the library (job.move_to or
+    job.dst) and delete the raw file (not when `shared(job)` says another waiting encode uses it).
+    Returns the file in the library. Raises on failure: a file that fails a check is kept as CHECK-ME."""
+    def stage(name: str) -> None:
+        if queue is not None:
+            queue.update(job, stage=name)
+        else:
+            job.stage = name
+    src, work = Path(job.src), Path(job.work)
+    if not work.is_file():
+        raise handbrake.HandBrakeError(f"the encoded file is gone: {work}")
+    langs = cfg.languages.with_extra(job.extra_languages)
+    stage("checking")
     tolerance = max(5.0, (job.expected_duration or 0) * 0.005)
     try:
-        verify.verify_file(out, langs, tools.mkvmerge, tools.ffprobe, "encoded file",
+        verify.verify_file(work, langs, tools.mkvmerge, tools.ffprobe, "encoded file",
                            job.expected_duration, tolerance)
-    except verify.VerifyError:
-        bad = out.with_name(out.stem + ".CHECK-ME" + out.suffix)
-        os.replace(out, bad)
-        raise
+    except verify.VerifyError as exc:
+        bad = _check_me(cfg, job, work)
+        stage("")
+        raise verify.VerifyError(f"{exc} (kept as {bad})") from exc
     if cfg.behavior.check_playback:                    # plays at the start, middle and end?
         from discrip import playcheck
-        probed = verify.probe(out, tools.mkvmerge, tools.ffprobe)    # the file's own length, not the disc's
-        bad = playcheck.check_plays(out, (probed.duration if probed else None) or job.expected_duration)
-        if bad:
-            broken = out.with_name(out.stem + ".CHECK-ME" + out.suffix)
-            os.replace(out, broken)
-            raise verify.VerifyError(f"{out.name} shows no picture at {', '.join(bad)} (kept as {broken.name}; "
-                                     f"the raw rip is kept: Retry encodes it again)")
-    tracknames.name_audio_tracks(tools.mkvmerge, out, job.original_language)   # "English AAC 5.1 (dub)"
+        probed = verify.probe(work, tools.mkvmerge, tools.ffprobe)    # the file's own length, not the disc's
+        bad_at = playcheck.check_plays(work, (probed.duration if probed else None) or job.expected_duration)
+        if bad_at:
+            broken = _check_me(cfg, job, work)
+            stage("")
+            raise verify.VerifyError(f"{Path(job.dst).name} shows no picture at {', '.join(bad_at)} (kept as "
+                                     f"{broken}; the raw rip is kept: Retry encodes it again)")
+    tracknames.name_audio_tracks(tools.mkvmerge, work, job.original_language)   # "English AAC 5.1 (dub)"
     if job.title_tag:
-        tracknames.set_file_title(tools.mkvmerge, out, job.title_tag)
+        tracknames.set_file_title(tools.mkvmerge, work, job.title_tag)
     if job.subtitle_tracks:                                # a subtitle picked on purpose: make sure it has lines
-        _check_subtitles_not_empty(job, tools, out)
+        _check_subtitles_not_empty(job, tools, work, Path(job.dst).name)
+    stage("moving")
+    dst = Path(job.move_to or job.dst)
+    target = into_library(work, dst, stopping)
+    if target != dst:
+        log.warning("%s already exists; wrote %s instead", dst.name, target.name)
+    if queue is not None:
+        queue.update(job, dst=str(target), move_to="", stage="", work="")
+    else:
+        job.dst, job.move_to, job.stage, job.work = str(target), "", "", ""
     if job.delete_raw:
         if shared is not None and shared(job):
             log.warning("Kept raw file %s: another waiting encode uses it too", src.name)
         else:
             _delete_raw(src)
-    return out
+    return target
+
+
+def run_job(job: Job, cfg: Config, tools: Toolset, on_progress: EncodeProgressFn | None = None,
+            shared: Callable[[Job], bool] | None = None) -> Path:
+    """Encode + verify + move into place + delete the raw file, in one go (encode_job, then finish_job).
+    Raises on failure."""
+    encode_job(job, cfg, tools, on_progress)
+    job.stage = "encoded"
+    return finish_job(job, cfg, tools, shared)
 
 
 SPEED_FILE = "encode_speed.json"
@@ -396,13 +526,13 @@ def _black_and_white(job: Job, cfg: Config, src: Path) -> bool:
     return bool(_bw_by_disc[key])
 
 
-def _check_subtitles_not_empty(job: Job, tools: Toolset, out: Path) -> None:
+def _check_subtitles_not_empty(job: Job, tools: Toolset, out: Path, name: str = "") -> None:
     from discrip import subcheck
     counts = subcheck.line_counts(tools.mkvmerge, out)
     empty = [n for n, c in (counts or {}).items() if c == 0]
     if empty:
         note = f"subtitle {', '.join(map(str, empty))} is empty in the finished file"
-        log.warning("%s: %s (check it with File > Check subtitles)", out.name, note)
+        log.warning("%s: %s (check it with File > Check subtitles)", name or out.name, note)
         job.flag = f"{job.flag}; {note}" if job.flag else note
 
 
@@ -443,7 +573,11 @@ def remove_raw_folder(queue: "EncodeQueue", cfg: Config, job: Job) -> bool:
 
 
 class EncodeWorker(threading.Thread):
-    """Runs queued encodes one at a time. Call stop() to finish; a running encode is re-queued."""
+    """Runs queued encodes one at a time. Call stop() to finish; a running encode is re-queued.
+
+    The checks of a finished encode (does it play, are its tracks right, naming its audio tracks) and
+    the move into the library run on a thread of their own, one file at a time, so the next encode
+    starts at once instead of waiting for them."""
 
     def __init__(self, queue: EncodeQueue, cfg: Config, tools: Toolset, *,
                  on_progress: EncodeProgressFn | None = None, on_finished: Callable[[Job], None] | None = None,
@@ -454,12 +588,20 @@ class EncodeWorker(threading.Thread):
         self.exit_when_idle = exit_when_idle
         self.batch: list[Job] = []          # finished since the queue was last empty (for the e-mail)
         self._stop = threading.Event()
-        self.current: Job | None = None
+        self.current: Job | None = None     # being encoded
+        self.checking: Job | None = None    # being checked and moved into the library
+        self._to_check: _queue_mod.Queue = _queue_mod.Queue()
+        self._checker: threading.Thread | None = None
 
     def _raw_shared(self, job: Job) -> bool:
         """Does another encode that hasn't finished use the same raw file?"""
         return any(j is not job and j.id != job.id and j.status != DONE and Path(j.src) == Path(job.src)
                    for j in list(self.queue.jobs))
+
+    @property
+    def busy(self) -> bool:
+        """Encoding, or a finished encode is still being checked or moved."""
+        return self.current is not None or self._to_check.unfinished_tasks > 0
 
     def _all_done(self) -> None:
         """The queue just ran empty: the e-mail (if wanted)."""
@@ -473,6 +615,8 @@ class EncodeWorker(threading.Thread):
 
     def stop(self) -> None:
         self._stop.set()
+        if self._checker is not None and self._checker.is_alive():
+            self._to_check.put(None)             # the checks of the file in hand finish; then it ends
         with self.queue._changed:
             self.queue._changed.notify_all()
 
@@ -480,7 +624,76 @@ class EncodeWorker(threading.Thread):
     def stopping(self) -> bool:
         return self._stop.is_set()
 
+    def _done(self, job: Job) -> None:
+        self.batch.append(job)
+        if self.on_finished:
+            self.on_finished(job)
+
+    def _check_later(self, job: Job) -> None:
+        if self._checker is None or not self._checker.is_alive():
+            self._checker = threading.Thread(target=self._check_loop, name="encode-check", daemon=True)
+            self._checker.start()
+        self._to_check.put(job)
+
+    def _check_loop(self) -> None:
+        while True:
+            job = self._to_check.get()
+            if job is None:
+                self._to_check.task_done()
+                return
+            self.checking = job
+            try:
+                self._finish(job)
+            finally:
+                self.checking = None
+                self._to_check.task_done()
+                with self.queue._changed:
+                    self.queue._changed.notify_all()
+
+    def _finish(self, job: Job) -> None:
+        try:
+            from discrip import power
+            with power.keep_awake(self.cfg.behavior.keep_awake):
+                out = finish_job(job, self.cfg, self.tools, self._raw_shared, self.queue, lambda: self.stopping)
+        except BaseException as exc:  # noqa: BLE001 - one job must never kill the worker
+            if self.stopping and job.stage:
+                self.queue.update(job, status=PENDING, stage="encoded")
+                log.info("Checking %s was interrupted; it carries on next time.", job.label)
+                return
+            self.queue.update(job, status=FAILED, error=str(exc), finished=time.strftime("%Y-%m-%d %H:%M:%S"))
+            kept = f" (raw file kept: {job.src})" if Path(job.src).exists() else ""
+            log.error("Encode failed: %s: %s%s", job.label or Path(job.dst).name, exc, kept)
+            self._done(job)
+            return
+        self.queue.update(job, status=DONE, dst=str(out), progress=1.0, stage="",
+                          finished=time.strftime("%Y-%m-%d %H:%M:%S"))
+        log.info("Done: %s", out)
+        if job.move_to:                      # renamed just as it went into the library
+            try:
+                log.info("%s", move_output(self.queue, job, Path(job.move_to), None, job.move_levels))
+            except OSError as exc:
+                log.warning("Could not move %s to %s: %s", out, job.move_to, exc)
+            self.queue.update(job, move_to="")
+        remove_raw_folder(self.queue, self.cfg, job)
+        if job.xxx == "wanted" and not job.part:     # the XXX warning before the film
+            try:
+                from discrip import xxx
+                xxx.add_warning(self.cfg, self.tools, self.queue, job)
+            except Exception as exc:  # noqa: BLE001 - the film stays as it is
+                log.warning("Adding the XXX warning to %s failed: %s", job.label, exc)
+        if job.part:                         # a film on two discs: one file once both are encoded
+            try:
+                from discrip import filmlength
+                filmlength.join_when_complete(self.queue, self.cfg, self.tools, job)
+            except Exception as exc:  # noqa: BLE001 - the parts stay playable as they are
+                log.warning("Joining the parts of %s failed: %s", job.whole, exc)
+        self._done(job)
+
     def run(self) -> None:
+        try:
+            clean_work_folder(self.queue, self.cfg)
+        except Exception as exc:  # noqa: BLE001 - tidying up only
+            log.debug("work folder not tidied: %s", exc)
         told = False
         while not self._stop.is_set():
             if self.queue.is_ripping and not self.cfg.behavior.encode_while_ripping:
@@ -491,53 +704,37 @@ class EncodeWorker(threading.Thread):
                 continue
             told = False
             job = self.queue.next_pending()
-            if job is None and self.batch and not self.queue.is_ripping:
+            checking = self._to_check.unfinished_tasks > 0
+            if job is None and self.batch and not self.queue.is_ripping and not checking:
                 self._all_done()
             if job is None:
-                if self.exit_when_idle:
+                if self.exit_when_idle and not checking:
                     return
                 self.queue.wait_for_work(timeout=2.0)
                 continue
+            if job.stage and job.work and Path(job.work).is_file():     # encoded before: only its checks are left
+                self.queue.update(job, status=RUNNING, error="", stage="encoded")
+                self._check_later(job)
+                continue
             self.current = job
-            self.queue.update(job, status=RUNNING, attempts=job.attempts + 1, error="",
+            self.queue.update(job, status=RUNNING, attempts=job.attempts + 1, error="", stage="",
                               started=time.strftime("%Y-%m-%d %H:%M:%S"))
             try:
                 from discrip import power
                 with power.keep_awake(self.cfg.behavior.keep_awake):
-                    out = run_job(job, self.cfg, self.tools, self.on_progress, self._raw_shared)
+                    work = encode_job(job, self.cfg, self.tools, self.on_progress)
             except BaseException as exc:  # noqa: BLE001 - one job must never kill the worker
+                self.current = None
                 if self._stop.is_set():
-                    self.queue.update(job, status=PENDING)
+                    self.queue.update(job, status=PENDING, work="")
                     log.info("Encode of %s interrupted; it will resume next time.", job.label)
                     return
-                self.queue.update(job, status=FAILED, error=str(exc), finished=time.strftime("%Y-%m-%d %H:%M:%S"))
+                self.queue.update(job, status=FAILED, error=str(exc), work="",
+                                  finished=time.strftime("%Y-%m-%d %H:%M:%S"))
                 kept = f" (raw file kept: {job.src})" if Path(job.src).exists() else ""
                 log.error("Encode failed: %s: %s%s", job.label or Path(job.dst).name, exc, kept)
-            else:
-                self.queue.update(job, status=DONE, dst=str(out), progress=1.0,
-                                  finished=time.strftime("%Y-%m-%d %H:%M:%S"))
-                log.info("Done: %s", out)
-                if job.move_to:                      # renamed while it was encoding
-                    try:
-                        log.info("%s", move_output(self.queue, job, Path(job.move_to), None, job.move_levels))
-                    except OSError as exc:
-                        log.warning("Could not move %s to %s: %s", out, job.move_to, exc)
-                    self.queue.update(job, move_to="")
-                remove_raw_folder(self.queue, self.cfg, job)
-                if job.xxx == "wanted" and not job.part:     # the XXX warning before the film
-                    try:
-                        from discrip import xxx
-                        xxx.add_warning(self.cfg, self.tools, self.queue, job)
-                    except Exception as exc:  # noqa: BLE001 - the film stays as it is
-                        log.warning("Adding the XXX warning to %s failed: %s", job.label, exc)
-                if job.part:                         # a film on two discs: one file once both are encoded
-                    try:
-                        from discrip import filmlength
-                        filmlength.join_when_complete(self.queue, self.cfg, self.tools, job)
-                    except Exception as exc:  # noqa: BLE001 - the parts stay playable as they are
-                        log.warning("Joining the parts of %s failed: %s", job.whole, exc)
-            finally:
-                self.current = None
-                self.batch.append(job)
-                if self.on_finished:
-                    self.on_finished(job)
+                self._done(job)
+                continue
+            self.queue.update(job, work=str(work), stage="encoded", progress=1.0)
+            self.current = None
+            self._check_later(job)

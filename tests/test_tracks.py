@@ -212,8 +212,7 @@ class PipelineTrackTests(Base):
         self.run_worker()
         job = self.queue.get(res.jobs[0].id)
         self.assertEqual(job.status, "done", job.error)
-        dst = Path(job.dst)
-        out = json.loads(dst.with_name(f"{dst.stem}.incomplete{dst.suffix}.tracks.json").read_text())
+        out = json.loads((self.cfg.paths.rip_dir / ".encoding" / f"{job.id}.incomplete.mkv.tracks.json").read_text())
         argv = json.loads(log.read_text().splitlines()[-1])
         return job, out, argv
 

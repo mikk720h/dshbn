@@ -172,7 +172,6 @@ class SeriesConfig:
 
 
 EPISODE_ORDERS = ("dvd", "aired")
-WINDOWS = ("studio", "new", "classic")
 EPISODE_TITLE_SOURCES = ("thediscdb", "imdb", "imdb-english", "imdb-both")
 
 
@@ -224,11 +223,7 @@ class BehaviorConfig:
     sound_when_done: bool = True         # a sound when a disc is ripped (time to swap) or a rip fails
     done_sound: str = ""                 # your own .wav for "disc done" (blank = Windows' sound)
     theme: str = "auto"                  # auto (follow Windows) | light | dark
-    # the desktop window: "studio" (three panes: drives and queue, the disc, its files and season),
-    # "new" (ripping and encoding side by side, This disc and Library tabs) or "classic" (the window
-    # up to v0.5.0). `discrip gui --classic` opens the classic one once.
-    window: str = "studio"
-    poster_size: int = 150               # the new window's posters: width in pixels (80-400; height x1.5)
+    poster_size: int = 150               # the posters: width in pixels (80-400; height x1.5)
     keep_awake: bool = True              # the PC doesn't go to sleep while ripping or encoding
     check_episodes: bool = True          # read each disc's episode subtitles and hold them up against TMDB
     check_playback: bool = True          # play a moment at the start, middle and end of each encode (VLC)
@@ -556,7 +551,6 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         sound_when_done=s.bool("sound_when_done", True),
         done_sound=s.str("done_sound"),
         theme=s.choice("theme", "auto", ("auto", "light", "dark")),
-        window=s.choice("window", "studio", WINDOWS),
         poster_size=min(max(s.int("poster_size", 150), POSTER_MIN), POSTER_MAX),
         keep_awake=s.bool("keep_awake", True),
         check_episodes=s.bool("check_episodes", True),
@@ -575,6 +569,7 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
             bh.naming.format(title="x", year="2000")
         except (KeyError, IndexError, ValueError) as exc:
             errors.append(f"[behavior] naming: only {{title}} and {{year}} are allowed ({exc})")
+    s.str("window")              # the window layout setting of v0.6-v0.9.2: one window now, so it is ignored
     s.warn_unknown(warnings)
 
     s = _Section("series", raw.get("series", {}), errors)

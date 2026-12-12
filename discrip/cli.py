@@ -111,8 +111,7 @@ def build_parser() -> argparse.ArgumentParser:
     ssub.add_parser("review", help="name the episodes of discs ripped unattended")
 
     s = sub.add_parser("gui", help="start the desktop GUI")
-    s.add_argument("--classic", action="store_true",
-                   help="open the classic window (as up to v0.5.0) instead of the new one, this time only")
+    s.add_argument("--classic", action="store_true", help=argparse.SUPPRESS)   # gone in v0.10: ignored
 
     s = sub.add_parser("init", help="create a config.toml from the example")
     s.add_argument("--here", action="store_true", help="write to the current folder instead of the user config folder")
@@ -609,13 +608,12 @@ def cmd_gui(cfg, args) -> int:
     except ImportError as exc:
         log.error("The GUI needs PySide6 (pip install PySide6): %s", exc)
         return 2
-    return run(cfg, classic=getattr(args, "classic", False))
+    return run(cfg)
 
 
 def gui_argv(argv: list[str]) -> list[str]:
-    """`discrip-gui --classic -c my.toml` -> ['-c', 'my.toml', 'gui', '--classic']."""
-    rest = [a for a in argv if a != "--classic"]
-    return [*rest, "gui", *(["--classic"] if "--classic" in argv else [])]
+    """`discrip-gui -c my.toml` -> ['-c', 'my.toml', 'gui'] (an old shortcut's --classic is left out)."""
+    return [*(a for a in argv if a != "--classic"), "gui"]
 
 
 def cmd_translate(cfg, args) -> int:

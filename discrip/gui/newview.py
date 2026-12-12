@@ -1,4 +1,4 @@
-"""Pieces of the new window (the classic one, `discrip gui --classic`, doesn't use them).
+"""Pieces of the DiscRip window: rows, steps, sizes and colours, kept apart from Qt where they can be.
 
 Colours mean one thing each: green = done, blue = working (ripping or encoding), grey = waiting,
 red = failed or missing. Green is never used for something still in progress.
@@ -102,6 +102,10 @@ def job_status(job, fraction: float | None = None) -> tuple[str, str]:
         return "In library", "done"
     if job.status == FAILED:
         return "Encode failed", "failed"
+    if job.status == RUNNING and getattr(job, "stage", "") in ("encoded", "checking"):
+        return "Checking the file", "now"
+    if job.status == RUNNING and getattr(job, "stage", "") == "moving":
+        return "Moving to the library", "now"
     if job.status == RUNNING:
         return (f"Encoding {fraction * 100:.0f}%" if fraction is not None else "Encoding"), "now"
     if job.status == "held":
@@ -179,8 +183,8 @@ def encoded_size(job) -> int:
     so far while it encodes (HandBrake's '<name>.incomplete.<ext>'); 0 before (or when it's gone)."""
     if job is None or not getattr(job, "dst", "") or job.status not in (DONE, RUNNING):
         return 0
-    dst = Path(job.dst)
-    path = dst if job.status == DONE else dst.with_name(f"{dst.stem}.incomplete{dst.suffix}")
+    from discrip.jobqueue import encoding_file
+    path = Path(job.dst) if job.status == DONE else encoding_file(job)
     try:
         return path.stat().st_size
     except OSError:
@@ -421,7 +425,7 @@ class RipSpeed:
 
     def _newest(self):
         try:
-            files = [f for f in self.folder.rglob("*.mkv") if f.is_file()]
+            files = [f for f in self.folder.rglob("*.mkv") if f.is_file() and ".encoding" not in f.parts]
             return max(files, key=lambda f: f.stat().st_mtime) if files else None
         except OSError:
             return None

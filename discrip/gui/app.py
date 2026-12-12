@@ -8,7 +8,7 @@ import sys
 from discrip.config import Config
 
 
-def run(cfg: Config, classic: bool = False) -> int:
+def run(cfg: Config) -> int:
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
 
@@ -19,7 +19,7 @@ def run(cfg: Config, classic: bool = False) -> int:
     app.setQuitOnLastWindowClosed(False)   # closing to the tray keeps us running
     from discrip.gui import theme
     theme.apply(app, cfg.behavior.theme)
-    win = MainWindow(cfg, classic=classic or cfg.behavior.window == "classic")
+    win = MainWindow(cfg)
     win.show()
 
     # Ctrl+C / SIGTERM / logout: shut down cleanly (kill children, restore MakeMKV settings,

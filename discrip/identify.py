@@ -9,7 +9,7 @@ from pathlib import Path
 from discrip import discid, makemkv
 from discrip.config import Config
 from discrip.logsetup import log
-from discrip.robot import DiscInfo, Drive
+from discrip.robot import DiscInfo, Drive, parse_info
 from discrip.thediscdb import DbDisc, TheDiscDB
 from discrip.titlepick import AskFn, KnownDiscs, Pick, TitlePickError, pick_titles
 from discrip.tools import Tool
@@ -109,14 +109,20 @@ def size_differences(sc: "DiscScan") -> list[str]:
 def scan(cfg: Config, tool: Tool, source: str, extra: list[str], db_client: TheDiscDB | None = None,
          on_progress=None) -> DiscScan:
     """makemkvcon info (min length 0, so title ids match the rip) + ContentHash + TheDiscDB."""
-    log.info("Scanning %s ...", source)
-    try:
-        info = makemkv.disc_info(tool, source, 0, extra, on_progress)
-    except makemkv.MakeMKVError:
-        drive = resolve_drive(tool, source)      # only now: a separate drive listing costs a MakeMKV start
-        if drive is not None and not drive.has_disc:
-            raise makemkv.MakeMKVError(f"No disc in {drive.drive_name or source}") from None
-        raise
+    reused = _reuse_scan(cfg, source, extra)
+    if reused is not None:
+        info, mount, content_hash, kind = reused
+        if on_progress:
+            on_progress(1.0, "Scanned before: its scan is reused")
+    else:
+        log.info("Scanning %s ...", source)
+        try:
+            info = makemkv.disc_info(tool, source, 0, extra, on_progress)
+        except makemkv.MakeMKVError:
+            drive = resolve_drive(tool, source)      # only now: a separate drive listing costs a MakeMKV start
+            if drive is not None and not drive.has_disc:
+                raise makemkv.MakeMKVError(f"No disc in {drive.drive_name or source}") from None
+            raise
     # the scan lists the drives too (DRV lines), so no separate `info disc:9999` run is needed
     drive = drive_from_info(info, source)
     if drive is None and source.startswith("disc:"):
@@ -124,9 +130,13 @@ def scan(cfg: Config, tool: Tool, source: str, extra: list[str], db_client: TheD
     sc = DiscScan(source, info, drive)
     log.info("Disc '%s': %d titles (%s)", sc.label, len(info.titles), info.attrs.get(1, "disc"))
 
-    sc.mount = disc_root(source, drive)
-    if sc.mount and sc.mount.is_dir():
-        sc.content_hash, sc.kind = discid.hash_mounted_disc(sc.mount)
+    if reused is not None:
+        sc.mount, sc.content_hash, sc.kind = mount, content_hash, kind
+    else:
+        sc.mount = disc_root(source, drive)
+        if sc.mount and sc.mount.is_dir():
+            sc.content_hash, sc.kind = discid.hash_mounted_disc(sc.mount)
+        _keep_scan(cfg, source, extra, sc)
     if not sc.kind:
         sc.kind = kind_from_info(info)
     if sc.kind == "dvd" and sc.mount:
@@ -148,6 +158,93 @@ def scan(cfg: Config, tool: Tool, source: str, extra: list[str], db_client: TheD
         else:
             save_contribution_log(cfg, sc)
     return sc
+
+
+# A disc's scan is kept by its ContentHash: put the same disc in again (after Cancel, Skip for now, a
+# disc that went back in to rip what is missing) and MakeMKV's scan, minutes for some DVDs, is skipped.
+# The disc's ContentHash comes from its files on the drive (a second), read before the scan from where
+# that drive's disc was last time. MakeMKV still reads the disc as usual when it rips.
+SCAN_KEEP_DAYS = 60
+
+
+def _scans_dir(cfg: Config) -> Path:
+    return Path(cfg.cache_dir) / "scans"
+
+
+def _scan_key(cfg: Config, extra: list[str]) -> str:
+    """The scan depends on the track rule MakeMKV was given: a scan with another rule is not reused."""
+    import hashlib
+    try:
+        rule = makemkv.selection_rule(cfg)
+    except Exception:  # noqa: BLE001 - only part of the key
+        rule = ""
+    return hashlib.sha1(f"{rule}|{' '.join(extra or [])}".encode("utf-8")).hexdigest()[:10]
+
+
+def _scan_file(cfg: Config, content_hash: str, extra: list[str]) -> Path:
+    return _scans_dir(cfg) / f"{content_hash}-{_scan_key(cfg, extra)}.txt"
+
+
+def _mounts(cfg: Config) -> dict:
+    import json
+    try:
+        data = json.loads((_scans_dir(cfg) / "mounts.json").read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _reuse_scan(cfg: Config, source: str, extra: list[str]):
+    """(info, mount, content_hash, kind) from this disc's earlier scan, or None (scan it)."""
+    import time
+    if not source.startswith("disc:"):
+        return None
+    where = _mounts(cfg).get(source)
+    mount = Path(where) if where else None
+    try:
+        if mount is None or not mount.is_dir():
+            return None
+        content_hash, kind = discid.hash_mounted_disc(mount)
+    except OSError:
+        return None
+    if not content_hash:
+        return None
+    path = _scan_file(cfg, content_hash, extra)
+    try:
+        if time.time() - path.stat().st_mtime > SCAN_KEEP_DAYS * 86400:
+            return None
+        info = parse_info(path.read_text(encoding="utf-8").splitlines())
+    except (OSError, ValueError):
+        return None
+    if not info.titles:
+        return None
+    log.info("Disc %s was scanned before (ContentHash %s): its scan is used again, so MakeMKV's scan is "
+             "skipped", info.label or source, content_hash)
+    return info, mount, content_hash, kind
+
+
+def _keep_scan(cfg: Config, source: str, extra: list[str], sc: DiscScan) -> None:
+    import json
+    if not sc.content_hash or not sc.info.titles or not sc.mount:
+        return
+    try:
+        folder = _scans_dir(cfg)
+        folder.mkdir(parents=True, exist_ok=True)
+        _scan_file(cfg, sc.content_hash, extra).write_text("\n".join(sc.info.raw_lines) + "\n", encoding="utf-8")
+        mounts = _mounts(cfg)
+        mounts[source] = str(sc.mount)
+        (folder / "mounts.json").write_text(json.dumps(mounts), encoding="utf-8")
+    except OSError as exc:
+        log.debug("could not keep the disc's scan: %s", exc)
+
+
+def forget_scan(cfg: Config, content_hash: str) -> bool:
+    """Forget this disc: its kept scan goes too, so MakeMKV scans it afresh."""
+    gone = False
+    for p in _scans_dir(cfg).glob(f"{content_hash}-*.txt"):
+        p.unlink(missing_ok=True)
+        gone = True
+    return gone
 
 
 def save_contribution_log(cfg: Config, sc: DiscScan) -> Path | None:

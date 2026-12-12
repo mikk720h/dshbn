@@ -349,12 +349,7 @@ poll_interval_seconds = 2
         self.assertIn(str(self.cfg.source), text)                        # where your settings are
         s = SettingsDialog(self.cfg.source)
         self.assertNotIn("About", [s.tabs.tabText(i) for i in range(s.tabs.count())])   # it is under File
-        window = s.fields[("behavior", "window")]
-        self.assertEqual([window.itemText(i) for i in range(window.count())], ["studio", "new", "classic"])
-        self.assertEqual(window.currentText(), "studio")
-        window.setCurrentText("new")
-        s._save()
-        self.assertIn('window = "new"', self.cfg.source.read_text())
+        self.assertNotIn(("behavior", "window"), s.fields)              # one window: nothing to choose
 
     def test_track_picker_and_duplicate_settings(self):
         from PySide6.QtWidgets import QDialogButtonBox

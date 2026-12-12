@@ -1389,6 +1389,8 @@ def forget_disc(cfg: Config, queue: EncodeQueue | None, disc_key: str) -> list[s
             store.save(session)
             done.append(f"its place in {session.show} season {session.season}"
                         + (f" (next time it is numbered from E{first:02d} again)" if first else ""))
+    if identify.forget_scan(cfg, disc_key):
+        done.append("its scan, so MakeMKV scans it afresh")
     if queue is not None:
         jobs = [j for j in queue.jobs if j.disc_key == disc_key]
         for j in jobs:

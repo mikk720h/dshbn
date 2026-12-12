@@ -250,10 +250,12 @@ class WorkerTests(Base):
 
     def test_success_deletes_raw(self):
         src = self.raw()
-        out = run_job(self.job(src), self.cfg, self.tools)
+        job = self.job(src)
+        out = run_job(job, self.cfg, self.tools)
         self.assertTrue(out.is_file())
         self.assertFalse(src.exists())
-        side = json.loads(out.with_name(f"{out.stem}.incomplete{out.suffix}.tracks.json").read_text())
+        self.assertFalse(list(out.parent.glob("*.part")))                  # only the whole file in the library
+        side = json.loads((self.cfg.paths.rip_dir / ".encoding" / f"{job.id}.incomplete.mkv.tracks.json").read_text())
         self.assertEqual([t.get("name") for t in side["tracks"] if t["type"] == "audio"], ["Danish"])   # named
 
     def test_verify_failure_keeps_raw(self):
@@ -261,7 +263,111 @@ class WorkerTests(Base):
         with self.assertRaises(VerifyError):
             run_job(self.job(src, expected=9000), self.cfg, self.tools)
         self.assertTrue(src.exists())
-        self.assertTrue(list((self.dir / "out").rglob("*.CHECK-ME.mkv")))
+        self.assertTrue(list(self.cfg.paths.rip_dir.glob("*.CHECK-ME.mkv")))   # kept to look at, outside
+        self.assertFalse(list((self.dir / "out").rglob("*.mkv")))               # the library
+
+    def test_library_only_sees_the_finished_file(self):
+        from discrip import jobqueue
+        seen = []
+        real = jobqueue.into_library
+
+        def look(work, dst, *a, **kw):           # the moment the file goes in, it has been checked
+            seen.append((sorted(p.name for p in (self.dir / "out").rglob("*")), work.parent.name))
+            return real(work, dst, *a, **kw)
+        with mock.patch.object(jobqueue, "into_library", side_effect=look):
+            out = run_job(self.job(self.raw()), self.cfg, self.tools)
+        self.assertEqual(seen, [([], ".encoding")])                         # nothing in the library before
+        self.assertEqual(sorted(p.name for p in (self.dir / "out").rglob("*")), ["X (2000)", "X (2000).mkv"])
+        self.assertEqual(out, self.dir / "out" / "X (2000)" / "X (2000).mkv")
+
+    def test_library_on_another_drive_gets_a_whole_file(self):
+        from discrip import jobqueue
+        work = self.dir / "w.mkv"
+        work.write_bytes(b"abc")
+        dst = self.dir / "lib" / "A.mkv"
+        real = os.replace
+        parts = []
+
+        def other_drive(a, b):
+            if Path(a) == work:
+                raise OSError(18, "Invalid cross-device link")
+            parts.append(Path(a).name)
+            return real(a, b)
+        with mock.patch.object(jobqueue.os, "replace", side_effect=other_drive):
+            out = jobqueue.into_library(work, dst)
+        self.assertEqual((out, out.read_bytes(), work.exists(), parts), (dst, b"abc", False, ["A.mkv.part"]))
+
+    def test_library_away_for_a_moment_is_tried_again(self):
+        from discrip import jobqueue
+        work = self.dir / "w.mkv"
+        work.write_bytes(b"abc")
+        dst = self.dir / "lib" / "A.mkv"
+        real, calls = Path.mkdir, []
+
+        def flaky(path, *a, **kw):
+            if path == dst.parent and len(calls) < 2:
+                calls.append(1)
+                raise OSError("the network name is no longer available")
+            return real(path, *a, **kw)
+        with mock.patch.object(Path, "mkdir", flaky):
+            self.assertEqual(jobqueue.into_library(work, dst, wait=0.01), dst)
+        with mock.patch.object(Path, "mkdir", side_effect=OSError("gone")):
+            work.write_bytes(b"x")
+            with self.assertRaises(OSError) as e:
+                jobqueue.into_library(work, self.dir / "lib2" / "B.mkv", wait=0.01)
+            self.assertIn("Retry puts it there without encoding it again", str(e.exception))
+        self.assertTrue(work.exists())                                       # the encode is kept
+
+    def test_retry_after_the_library_was_away_does_not_encode_again(self):
+        from discrip import jobqueue
+        job = self.queue.add(self.job(self.raw()))
+        log = self.dir / "hb.log"
+        with mock.patch.dict(os.environ, {"FAKE_HB_LOG": str(log)}), \
+                mock.patch.object(jobqueue, "MOVE_TRIES", 1), \
+                mock.patch.object(jobqueue, "into_library", side_effect=OSError("library away")):
+            self.run_worker()
+        job = self.queue.get(job.id)
+        self.assertEqual((job.status, job.stage), (FAILED, "moving"))
+        self.assertTrue(Path(job.work).is_file())
+        self.assertEqual(len(log.read_text().splitlines()), 1)
+        self.queue.retry_failed()
+        with mock.patch.dict(os.environ, {"FAKE_HB_LOG": str(log)}):
+            self.run_worker()
+        job = self.queue.get(job.id)
+        self.assertEqual(job.status, DONE, job.error)
+        self.assertTrue(Path(job.dst).is_file())
+        self.assertEqual(len(log.read_text().splitlines()), 1)              # HandBrake ran once only
+
+    def test_next_encode_starts_while_the_last_is_checked(self):
+        from discrip import jobqueue
+        first = self.queue.add(self.job(self.raw()))
+        src2 = self.dir / "raw2" / "y_t00.mkv"
+        src2.parent.mkdir()
+        src2.write_bytes(b"\0" * 2048)
+        Path(str(src2) + ".tracks.json").write_text((self.dir / "raw" / "x_t00.mkv.tracks.json").read_text())
+        second = self.queue.add(Job(str(src2), str(self.dir / "out" / "Y.mkv"), str(PRESET), "My Preset",
+                                    expected_duration=8177, label="Y"))
+        release, order = threading.Event(), []
+        real = jobqueue.finish_job
+
+        def slow_check(job, *a, **kw):
+            order.append(("check", job.label))
+            if job.id == first.id:
+                release.wait(30)
+            return real(job, *a, **kw)
+        real_encode = jobqueue.encode_job
+
+        def encode(job, *a, **kw):
+            order.append(("encode", job.label))
+            out = real_encode(job, *a, **kw)
+            if job.id == second.id:
+                release.set()
+            return out
+        with mock.patch.object(jobqueue, "finish_job", side_effect=slow_check), \
+                mock.patch.object(jobqueue, "encode_job", side_effect=encode):
+            self.run_worker()
+        self.assertEqual(order[:3], [("encode", "X (2000)"), ("check", "X (2000)"), ("encode", "Y")])
+        self.assertEqual([self.queue.get(j.id).status for j in (first, second)], [DONE, DONE])
 
     def test_existing_output_not_overwritten(self):
         dst = self.dir / "out" / "X (2000)" / "X (2000).mkv"
@@ -377,8 +483,8 @@ class MoviePipelineTests(Base):
         self.assertEqual(EncodeQueue(self.queue.path).jobs[0].extra_languages, ["ger"])   # survives a restart
         self.run_worker()
         self.assertEqual(self.queue.get(res.jobs[0].id).status, DONE)
-        dst = Path(res.jobs[0].dst)                 # the fake encoder's track list keeps the .incomplete name
-        self.assertIn("ger", langs(dst.with_name(f"{dst.stem}.incomplete{dst.suffix}")))
+        # the fake encoder's track list stays in rip_dir/.encoding under the .incomplete name
+        self.assertIn("ger", langs(self.cfg.paths.rip_dir / ".encoding" / f"{res.jobs[0].id}.incomplete.mkv"))
 
     def test_without_extra_language_german_is_dropped(self):
         res = pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(year=1999), ScriptedUI())
@@ -576,7 +682,8 @@ class MoviePipelineTests(Base):
 
     # -- the raw folder when a rip doesn't finish
     def raw_folders(self):
-        return [p for p in self.cfg.paths.rip_dir.iterdir() if p.is_dir()] if self.cfg.paths.rip_dir.is_dir() else []
+        return [p for p in self.cfg.paths.rip_dir.iterdir() if p.is_dir() and p.name != ".encoding"] \
+            if self.cfg.paths.rip_dir.is_dir() else []
 
     def stop_on_second_title(self, exc):
         real, count = pipeline._rip_and_verify, []

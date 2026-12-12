@@ -15,7 +15,9 @@ match, and the GraphQL titles query ~30 s, so timeouts are longer than the 10 s 
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 import time
 import unicodedata
@@ -62,9 +64,74 @@ Fetcher = Callable[[str, bytes | None, dict, float], bytes]
 
 
 def _urllib_fetch(url: str, data: bytes | None, headers: dict, timeout: float) -> bytes:
+    if data is None and url.startswith(TMDB_CACHED):
+        return _tmdb_cached(url, headers, timeout)
+    return _download(url, data, headers, timeout)
+
+
+def _download(url: str, data: bytes | None, headers: dict, timeout: float) -> bytes:
     req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data else "GET")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read()
+
+
+# TMDB's answers are kept on disk for a few days: a disc looked up again (a re-rip, the next disc of a
+# box set, Wrong film?) asks TMDB nothing, and when TMDB can't be reached an older answer is used.
+TMDB_CACHED = "https://api.themoviedb.org/3/"
+TMDB_FRESH_DAYS = 3
+TMDB_KEEP_DAYS = 60
+_tmdb_pruned = False
+
+
+def tmdb_cache_dir() -> Path:
+    from discrip.config import user_config_dir
+    return user_config_dir() / "cache" / "tmdb"
+
+
+def _tmdb_cache_file(url: str) -> Path:
+    parts = urllib.parse.urlsplit(url)
+    query = [(k, v) for k, v in urllib.parse.parse_qsl(parts.query) if k != "api_key"]   # same answer either key
+    key = parts.path + "?" + urllib.parse.urlencode(sorted(query))
+    return tmdb_cache_dir() / (hashlib.sha1(key.encode("utf-8")).hexdigest() + ".json")
+
+
+def _tmdb_cached(url: str, headers: dict, timeout: float) -> bytes:
+    global _tmdb_pruned
+    path = _tmdb_cache_file(url)
+    try:
+        age = time.time() - path.stat().st_mtime
+    except OSError:
+        age = None
+    if age is not None and age < TMDB_FRESH_DAYS * 86400:
+        try:
+            return path.read_bytes()
+        except OSError:
+            pass
+    try:
+        body = _download(url, None, headers, timeout)
+    except Exception as exc:
+        if age is not None:                            # TMDB is away: an older answer beats none
+            try:
+                old = path.read_bytes()
+                log.info("TMDB can't be reached (%s); using its answer from %.0f day(s) ago", exc, age / 86400)
+                return old
+            except OSError:
+                pass
+        raise
+    try:
+        json.loads(body)                               # only whole answers are kept
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_bytes(body)
+        os.replace(tmp, path)
+        if not _tmdb_pruned:
+            _tmdb_pruned = True
+            for old in path.parent.glob("*.json"):
+                if time.time() - old.stat().st_mtime > TMDB_KEEP_DAYS * 86400:
+                    old.unlink(missing_ok=True)
+    except (OSError, ValueError) as exc:
+        log.debug("TMDB answer not kept: %s", exc)
+    return body
 
 
 # --------------------------------------------------------------------------- data

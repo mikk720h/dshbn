@@ -1,4 +1,4 @@
-"""The new window (This disc, Library, split Progress box) and the classic backup window."""
+"""The window: This disc, Library, the Progress box and the panes around the disc."""
 
 import os
 import tempfile
@@ -62,19 +62,17 @@ class LibraryScanTests(unittest.TestCase):
 class ClassicSwitchTests(unittest.TestCase):
     def test_gui_argv(self):
         from discrip.cli import gui_argv
-        self.assertEqual(gui_argv(["--classic", "-c", "my.toml"]), ["-c", "my.toml", "gui", "--classic"])
+        self.assertEqual(gui_argv(["--classic", "-c", "my.toml"]), ["-c", "my.toml", "gui"])   # an old shortcut
         self.assertEqual(gui_argv([]), ["gui"])
 
     def test_window_setting(self):
         from discrip.config import parse_config
         base = {"paths": {"rip_dir": "r", "output_dir": "o"},
                 "handbrake": {"preset_file": str(FIXTURES / "handbrake" / "my-preset.json"), "preset_name": "My Preset"}}
-        cfg, _ = parse_config({**base, "behavior": {"window": "classic"}}, base_dir=Path("."))
-        self.assertEqual(cfg.behavior.window, "classic")
-        cfg, _ = parse_config(base, base_dir=Path("."))
-        self.assertEqual(cfg.behavior.window, "studio")                 # the default from v0.7.0
-        cfg, _ = parse_config({**base, "behavior": {"window": "new"}}, base_dir=Path("."))
-        self.assertEqual(cfg.behavior.window, "new")
+        for old in ("classic", "new", "studio"):               # one window from v0.10: the old setting is ignored
+            cfg, warnings = parse_config({**base, "behavior": {"window": old}}, base_dir=Path("."))
+            self.assertFalse(hasattr(cfg.behavior, "window"))
+            self.assertFalse([w for w in warnings if "window" in w])
 
 
 @unittest.skipUnless(HAVE_QT, "PySide6 not installed")
@@ -326,15 +324,11 @@ eject_when_done = false
     def _tabs(self, win):
         return [win.tabs.tabText(i) for i in range(win.tabs.count())]
 
-    def test_new_window(self):
-        self.cfg.behavior.window = "new"                               # the v0.6 window
+    def test_this_disc_tab(self):
         win = self._open()
-        self.assertFalse(win.classic)
-        self.assertFalse(win.studio)
         tabs = self._tabs(win)
         self.assertEqual(tabs[0], "This disc")
         self.assertEqual(tabs[-2:], ["Library", "Log"])
-        self.assertIs(win.shutdown_box.parentWidget(), win.tabs.widget(0).widget())   # moved to This disc
         self.assertTrue(hasattr(win, "rip_title") and hasattr(win, "enc_title"))
         # a disc that is ripping: rows, steps, blue (never green) bar
         win._disc = {"label": "FIREFLY_D1", "stage": "rip", "identified": True, "reviewed": True, "jobs": [],
@@ -349,8 +343,7 @@ eject_when_done = false
 
     def test_studio_window(self):
         from discrip.gui.newview import RingDisc
-        win = self._open()                                              # studio is the default
-        self.assertTrue(win.studio)
+        win = self._open()
         self.assertIsInstance(win.disc_spin, RingDisc)
         self.assertIs(win.rip_btn.parentWidget(), win.watch_btn.parentWidget())   # all in the top bar
         self.assertIs(win.rip_btn.parentWidget(), win.rip_later_btn.parentWidget())
@@ -421,11 +414,10 @@ eject_when_done = false
         win.tabs.setCurrentIndex(0)                             # another tab: back to normal
         self.assertAlmostEqual(page.font().pointSizeF(), normal, places=1)
         self.assertEqual(h.sectionResizeMode(1), QHeaderView.ResizeToContents)
-        if win.studio:
-            sizes = win.studio_splitter.sizes()
-            win.studio_splitter.setSizes([sizes[0] + 100, sizes[1] - 100, sizes[2]])
-            win.tabs.setCurrentWidget(win.log_view)
-            self.assertEqual(win.studio_splitter.sizes(), sizes)
+        sizes = win.studio_splitter.sizes()
+        win.studio_splitter.setSizes([sizes[0] + 100, sizes[1] - 100, sizes[2]])
+        win.tabs.setCurrentWidget(win.log_view)
+        self.assertEqual(win.studio_splitter.sizes(), sizes)
 
     def test_kept_sizes_stay_and_come_back_after_a_restart(self):
         self.cfg.behavior.keep_sizes = True
@@ -473,8 +465,6 @@ eject_when_done = false
         hb = self.cfg.handbrake
         hb.dvd_preset_file, hb.dvd_preset_name = hb.preset_file, "Bad Preset"
         win = self._open()
-        if not win.studio:
-            self.skipTest("the studio window is off")
         win._disc = {"label": "STORMVARSEL_SCN", "stage": "rip", "jobs": []}
         win._on_details({"format": "DVD · PAL 576", "disc_kind": "dvd"})
         self.assertTrue(win.studio_preset_chip.toolTip().startswith("Bad Preset\n"))
@@ -589,17 +579,6 @@ eject_when_done = false
         self.assertEqual(seen[0].name, "Alien (1979).mkv")
         tab.filter.setCurrentText("Something missing")
         self.assertEqual(tab.grid.count(), 0)
-
-    def test_classic_backup(self):
-        win = self._open(classic=True)
-        self.assertTrue(win.classic)
-        tabs = self._tabs(win)
-        self.assertNotIn("This disc", tabs)
-        self.assertNotIn("Library", tabs)
-        self.assertFalse(hasattr(win, "disc_tree"))
-        self.assertFalse(hasattr(win, "rip_title"))
-        win._refresh_new([])                     # does nothing, doesn't fail
-        win._refresh_disc_tab([])
 
     def test_wrong_poster_button(self):
         from discrip import pipeline
@@ -875,14 +854,6 @@ eject_when_done = false
         win._show_poster(b"", win.rip_poster)                                # no poster: plain again
         self.assertEqual(win.palette().color(QPalette.Window), plain)
 
-    def test_classic_has_no_tint_or_button(self):
-        from PySide6.QtGui import QPalette
-        win = self._open(classic=True)
-        plain = win.palette().color(QPalette.Window)
-        win._show_poster(self._png(self._image(0xC02020)), win.rip_poster)
-        self.assertEqual(win.palette().color(QPalette.Window), plain)
-        self.assertFalse(hasattr(win, "wrong_btn"))
-
     @staticmethod
     def _image(rgb):
         from PySide6.QtGui import QImage
@@ -898,7 +869,3 @@ eject_when_done = false
         buf.open(QBuffer.WriteOnly)
         img.save(buf, "PNG")
         return bytes(data)
-
-    def test_classic_from_settings(self):
-        self.cfg.behavior.window = "classic"
-        self.assertTrue(self._open().classic)

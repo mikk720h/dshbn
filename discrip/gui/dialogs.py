@@ -1059,10 +1059,7 @@ class SettingsDialog(QDialog):
             ("Sound when a disc is done", check("behavior", "sound_when_done", True)),
             ("Your own done sound (.wav)", line("behavior", "done_sound", browse="file", filt="Sounds (*.wav)")),
             ("Window look", combo("behavior", "theme", "auto", ["auto", "light", "dark"])),
-            ("Window layout (studio = three panes; new = the v0.6 window; classic = as up to v0.5.0; "
-             "takes effect when DiscRip starts again)",
-             combo("behavior", "window", "studio", ["studio", "new", "classic"])),
-            ("Poster size (new window)", slider("behavior", "poster_size", 150, 80, 400, "px")),
+            ("Poster size", slider("behavior", "poster_size", 150, 80, 400, "px")),
             ("Encode while still ripping", check("behavior", "encode_while_ripping", False)),
             ("Watch: check the drive every (s)", spin("behavior", "poll_interval_seconds", 5, 1, 600)),
             ("Keep the PC awake while ripping/encoding", check("behavior", "keep_awake", True)),

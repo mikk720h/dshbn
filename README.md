@@ -117,9 +117,18 @@ it rips, ejects and encodes in the background while you put in the next one.
 - **Watch mode**: insert a disc, it rips, ejects and encodes in the background while you put in the next.
 - **Pause and Resume** ripping and encoding at any moment, or start a rip or Watch **later** at a time you
   choose.
+- **Only finished, checked files go into your library**: each encode is written and checked on your PC's own
+  drive first, then copied in under a name Jellyfin ignores and renamed once it is whole. If the library
+  (a NAS) is away for a moment, DiscRip tries again; if it stays away, **Retry** puts the finished file in
+  without encoding it again.
 - **Checks every file**: the raw rip is deleted only once the encode has the right length and tracks; a
-  suspect encode is kept as `CHECK-ME`, and the bars turn red. Every finished file is also played at its
-  start, middle and end with VLC, so a file with no picture is caught.
+  suspect encode is kept in the rip folder as `CHECK-ME` (never in your library), and the bars turn red.
+  Every finished file is also played at its start, middle and end with VLC, so a file with no picture is
+  caught. The checks run while the next encode is already going.
+- **A disc that goes in again isn't scanned again**: MakeMKV's scan (minutes for some DVDs) is kept per disc,
+  so the same disc is ready in a second the next time.
+- **TMDB's answers are kept for a few days**, so looking a disc up again is quicker, and names still work
+  when TMDB is down.
 - **Free space is checked before each title**: a title that won't fit stops with "it needs 7.6 GB and W: has
   2.1 GB free" before MakeMKV starts.
 - **Carries on after a crash or power cut**: Watch asks "Carry on watching?" when DiscRip starts again, and
@@ -290,16 +299,18 @@ a new name is taken or the drive can't be reached, puts everything back if the d
 **File → Undo last show change…** puts the old names back. Saved posters are fetched again after a day, so
 a wrong one never sticks.
 
-**The older windows are still there.** **File → Settings → Window layout**: *studio* (default), *new* (the
-v0.6 window) or *classic* (as up to v0.5.0; `[behavior] window = "classic"`). Start the classic one once with
-`discrip-gui --classic` (or `discrip gui --classic`).
+**One window from v0.10.0**: the older v0.6 and classic windows are gone. A `window =` line left in your
+settings, or `--classic` on an old shortcut, is simply ignored.
 
 ---
 
 ## When something goes wrong
 
-- **A file ends in `.CHECK-ME.mkv`:** the encode didn't pass the length or track check. The raw rip is
-  kept, so nothing is lost. Look at the file, then retry with `discrip queue --retry`.
+- **A file ends in `.CHECK-ME.mkv`** (in your rip folder): the encode didn't pass the length, track or
+  playback check. The raw rip is kept, so nothing is lost. Look at the file, then retry with
+  `discrip queue --retry`.
+- **An encode failed with "could not put … in the library":** the library (Z:, a NAS) couldn't be reached.
+  The finished file is kept; press **Retry** once the library is back and it goes in without a new encode.
 - **DiscRip won't rip a disc again** ("already ripped"): right-click one of its encodes → **Forget this
   disc…**, then rip it.
 - **An episode is missing from a disc:** type the disc's episode count next to the mode before ripping.

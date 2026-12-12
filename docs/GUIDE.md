@@ -178,6 +178,8 @@ re-encoding. `discrip names <file or folder>` does the same for files you alread
 ### TMDB and IMDb (optional)
 For names TheDiscDB doesn't have (episode titles, and films it doesn't know), get a free API key or
 API Read Access Token at [themoviedb.org](https://www.themoviedb.org/settings/api) and set `[tmdb] api_key`.
+TMDB's answers are kept for 3 days (in DiscRip's data folder, `cache/tmdb`), so a disc looked up again asks
+TMDB nothing; when TMDB can't be reached, an older answer (up to 60 days) is used instead.
 
 `[imdb] enabled = true` (the default) also uses IMDb's own data files (films, shows and episode titles). They
 are about 300 MB, downloaded once
@@ -295,18 +297,15 @@ the time and the disc in the drive ("2026-11-30 21:14 · Firefly: ").
 reporting a problem, what it is built on, where your settings and data are kept, **Open the data folder**
 and **Copy version info**.
 
-#### The v0.6 window, and the classic one
+#### Progress, This disc and Library
 
-Choose **File → Settings → Window layout → new** for the window of v0.6 (the Disc box keeps every button
-it had):
-* **Progress**: *Ripping* on the left and *Encoding* on the right, each with the poster, the name, the
-  episode and its bar. Under them a row of steps for the disc in the drive: **Scan › Identify › Review › Rip ›
+* **Progress**: *Ripping* on one side and *Encoding* on the other, each with the poster, the name, the
+  episode and its bar. Above them a row of steps for the disc in the drive: **Scan › Identify › Review › Rip ›
   Encode 1 of 4 › Done**, and the time everything should be done.
 * **This disc** tab (first): one row per title on the disc: episode number, title, length and its own status
   (*Ripping 42%*, *Next to rip*, *Waiting*, *Encoding 61%*, *In library*). A length that looks wrong is marked
   *check length*; skipped titles are grey. For a series, squares show the whole box set (which episodes are
-  done, being worked on, or not ripped) and which disc comes next. The **Shut down** and **E-mail me** tick
-  boxes are here.
+  done, being worked on, or not ripped) and which disc comes next.
 * **Library** tab: every film and show in your Movies and TV folders with its poster; search, or filter to
   *Shows*, *Films* or *Something missing* (a show with episode gaps, e.g. "E04 missing"). Pick a file to
   translate or check its subtitles, play it, or open its folder.
@@ -362,23 +361,23 @@ film as long as a double episode (both 88 minutes): when two titles fit as doubl
 the disc is taken for the film (only a film from the show's own list does this) (the episodes come first); when only one does, it stays two episodes. Both
 are noted in the review ("or the film …? check it"), so you can swap them.
 
-**To get the old window back** (exactly as up to v0.5.0):
-* once: `discrip-gui --classic` or `discrip gui --classic`;
-* always: **File → Settings → Window layout → classic**, or in `config.toml`:
-  ```toml
-  [behavior]
-  window = "classic"     # "studio" (default), "new" or "classic"; takes effect when DiscRip starts again
-  ```
-* the complete v0.5.0 program is also the git tag `ui-classic-backup` and the v0.5.0 release zip.
+**The older windows** (the v0.6 window and the classic one of v0.5.0) are gone from v0.10: there is one
+window. A `window = ...` line left in `config.toml`, or `--classic` on an old shortcut, is ignored. The
+complete v0.5.0 program is still the git tag `ui-classic-backup` and the v0.5.0 release zip.
 
 ### Working unattended
 * **Rip first, encode after** (`encode_while_ripping = false`, the default): the disc rips at full speed and
   comes out sooner. An encode already running is frozen while the disc rips and carries on afterwards.
+* **A disc that goes in again isn't scanned again.** MakeMKV's scan takes from 15 seconds (a Blu-ray) to
+  several minutes (some DVDs, which MakeMKV checks title by title). DiscRip keeps each disc's scan, by the
+  disc's ContentHash, for 60 days: put the same disc in again (after Cancel or Skip for now, or to rip what is
+  missing) and it is ready in a second. **Forget this disc…** forgets its scan too. MakeMKV still reads the
+  disc as usual when it rips.
 * **Scratched discs:** MakeMKV re-reads a bad spot only a few times at first (`[makemkv] read_retries`), so a
   scratch doesn't stall the rip for minutes. If the rip fails with read errors, it is tried once more with many
   more re-reads. While the drive struggles the progress bar says so, and a disc with many read errors is
   flagged ("clean the disc and check the files").
-* **Skip for now** (new window): when the drive has been stuck on one bad spot for a minute, the rip bar turns
+* **Skip for now**: when the drive has been stuck on one bad spot for a minute, the rip bar turns
   red and two buttons appear under it. **Skip for now** leaves that title and goes on with the next one;
   **Stop ripping** stops the disc (what is ripped is still encoded). Put the disc in again later (cleaned, or
   in another drive) and DiscRip rips only the titles you skipped, with the same episode numbers.
@@ -389,10 +388,17 @@ are noted in the review ("or the film …? check it"), so you can swap them.
 * **Free space:** before each title is ripped, DiscRip checks the rip folder's drive has room for it (plus
   1 GB). If not, that disc stops with "not enough space to rip title 3: it needs 7.6 GB and W:\ has 2.1 GB
   free", before MakeMKV starts, and Watch goes on to the next disc.
+* **Only finished, checked files go into your library.** HandBrake writes each encode in a `.encoding`
+  folder in the rip folder (your PC's own drive), and it is checked there; only then is it moved into the
+  library, so Jellyfin never sees a file that is half made. To a library on another drive (a NAS) it is
+  copied as `<name>.mkv.part`, which Jellyfin ignores, and gets its real name when the copy is whole. If the
+  library can't be reached for a moment, DiscRip tries again after 30 s, 1 and 2 minutes; after that the
+  encode is marked failed, the finished file is kept, and **Retry** puts it in the library without encoding
+  it again. Its checks run while the next encode is already going, so they cost no time.
 * **Every encode is played:** when an encode is done, VLC looks at a frame near the start, in the middle and
   near the end (`check_playback`, Settings → *Check each encode plays*; about 6 seconds a file). A file with
-  no picture at one of them is renamed `.CHECK-ME`, the encode is marked failed and the ripped file is kept,
-  so you can encode it again.
+  no picture at one of them is kept in the rip folder as `<name>.CHECK-ME.mkv` (never in the library), the
+  encode is marked failed and the ripped file is kept, so you can encode it again.
 * **Which episode is it really?** Right after a series disc is ripped (while the encodes run), the ripped
   episodes' subtitles are read as text (DVD and Blu-ray subtitles are pictures: Tesseract reads them; Subtitle Edit brings one) and held up
   against TMDB's summary of every episode of the season, in Danish and English (`check_episodes`, Settings →

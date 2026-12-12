@@ -278,10 +278,15 @@ class MoveAfterEncodeTests(unittest.TestCase):
             q.update(job, status=PENDING)
 
             def encoded(j, *a, **k):
-                Path(j.dst).parent.mkdir(parents=True, exist_ok=True)
-                Path(j.dst).write_bytes(b"x")
-                return Path(j.dst)
-            with mock.patch("discrip.jobqueue.run_job", side_effect=encoded):
+                work = base / "work.mkv"
+                work.write_bytes(b"x")
+                return work
+
+            def finished(j, *a, **k):
+                from discrip.jobqueue import into_library
+                return into_library(Path(j.work), Path(j.move_to or j.dst))
+            with mock.patch("discrip.jobqueue.encode_job", side_effect=encoded), \
+                    mock.patch("discrip.jobqueue.finish_job", side_effect=finished):
                 EncodeWorker(q, cfg, SimpleNamespace(), exit_when_idle=True).run()
             self.assertEqual(job.status, DONE)
             self.assertTrue(new.is_file())

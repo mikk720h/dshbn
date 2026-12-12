@@ -2,6 +2,30 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.10.0 — 2026-12-12
+
+### Added
+- **Only finished, checked files go into your library.** Each encode is now written in a `.encoding` folder
+  in the rip folder (your PC's own drive) and checked there: its length and tracks, that it plays, its
+  audio track names. Only then is it moved into the library; to another drive (a NAS) it is copied as
+  `<name>.mkv.part`, which Jellyfin ignores, and renamed when the copy is whole. Jellyfin never sees a
+  half-made file, and a moment without the NAS no longer spoils an encode that took an hour: DiscRip tries
+  again after 30 s, 1 and 2 minutes, and after that **Retry** puts the finished file in without encoding it
+  again.
+- **The next encode starts at once.** The checks of a finished encode run while the next one is already
+  encoding, instead of before it (about 5 minutes saved over a 22-episode season).
+- **A disc that goes in again isn't scanned again.** MakeMKV's scan takes up to several minutes on some DVDs
+  (*How I Met Your Mother* season 5: 4 to 5 minutes a disc). DiscRip keeps each disc's scan by its
+  ContentHash for 60 days, so the same disc is ready in a second the next time (after Cancel or Skip for
+  now, or to rip what is missing). **Forget this disc…** forgets its scan too.
+- **TMDB's answers are kept for 3 days**, so a disc looked up again asks TMDB nothing; when TMDB can't be
+  reached, an older answer (up to 60 days) is used.
+
+### Changed
+- **A file that fails its checks is kept in the rip folder** as `<name>.CHECK-ME.mkv`, not in the library.
+- **One window.** The v0.6 window and the classic one are gone, with Settings → *Window layout*. A `window =`
+  line left in `config.toml`, or `--classic` on an old shortcut, is ignored.
+
 ## v0.9.2.1 — 2026-12-12
 
 The program is the same as v0.9.2.
