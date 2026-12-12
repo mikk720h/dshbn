@@ -77,6 +77,12 @@ it rips, ejects and encodes in the background while you put in the next one.
   a series.
 - **One episode?** in the review: select two titles you think are one episode between them, and DiscRip
   tells you by their lengths and where they are on the disc.
+- **Split in two** in the review: a title the disc plays as one episode but IMDb or TMDB count as two (a
+  double episode) is ripped once and cut into two episode files at the chapter mark nearest the middle;
+  the episodes after it move up by one. **Undo split** puts it back.
+- **A DVD's episodes come off the disc in one go**: one MakeMKV run for the whole disc instead of one per
+  episode, so MakeMKV checks the disc once (minutes saved on some DVDs). Each episode is still checked on
+  its own, and one that doesn't check out is ripped again by itself.
 - **The show's films** (Serenity on a Firefly box, The End of Evangelion on an Evangelion box) are found
   through the films linked to the show on Wikidata and named as films, even when a double episode on the
   same disc is just as long.
@@ -136,6 +142,9 @@ it rips, ejects and encodes in the background while you put in the next one.
 - **A disc going in is noticed at once** (Windows tells DiscRip), instead of the drive being checked every
   few seconds.
 - **Scratched discs**: a few quick re-reads first, many more only if needed; heavy read errors are flagged.
+- **A scan the drive broke off is caught**: when the drive can't read a spot while the disc is scanned and
+  MakeMKV hands over only part of it (8 episodes found, 3 left), DiscRip asks before ripping anything and
+  tells you to clean the disc and scan it again.
 - **Skip for now**: stuck on a bad spot? Skip that title and go on; put the disc in again later and only the
   skipped titles are ripped.
 - **Cleans up after itself**: a cancelled or interrupted rip leaves no half files behind.
@@ -271,7 +280,7 @@ be named, run `discrip series review` afterwards to name its episodes.
   default); then it's kept, also after a restart.
 - **Shut down when done** and **e-mail me when done** tick boxes, a tray icon and notifications.
 - When it can't decide, a title picker or an episode list you can reorder and edit, with notes such as
-  which film names were found.
+  which film names were found, **One episode?** and **Split in two** for a double episode.
 - **File → Settings** edits your config, light or dark look included.
 
 **The Studio window** (from v0.7.0): the buttons along the top, your drives, the encode queue, recent
@@ -315,14 +324,20 @@ settings, or `--classic` on an old shortcut, is simply ignored.
   disc…**, then rip it.
 - **An episode is missing from a disc:** type the disc's episode count next to the mode before ripping.
   DiscRip then keeps that many and tells you if it can't find them all.
+- **"The drive couldn't read part of … while it was scanned":** a dirty or scratched spot made the drive
+  give up partway, and episodes went missing. Take the disc out, wipe it with a soft cloth from the middle
+  outwards, put it back in and press **Rip** to scan it again. If all its titles show up, rip as usual.
+- **One title is two episodes on IMDb:** select it in the episode review and press **Split in two**, or
+  type `23-24` as its number to keep it one file holding both.
 - **Wrong name or no name:** run `discrip scan` to see where the name came from, then rip with
   `--name "Title (Year)"`, or use **Rename…** in the desktop app afterwards.
 - **The wrong show (another show of the same name):** click **Wrong poster?** and pick the right one; if
   you picked wrong, **File → Undo last show change…**.
 - **A tool isn't found:** `discrip check` shows what's missing. Set its path in `config.toml` under `[paths]`.
-- **The scan takes minutes:** that is MakeMKV's own step (some DVDs take it 5 to 10 minutes). The log line
-  "Disc scanned in …" lists MakeMKV's steps and how long each took; a disc that went in before isn't scanned
-  again.
+- **The scan takes minutes:** on some DVDs MakeMKV checks every episode's audio while scanning, about a
+  minute each. The log line "Disc scanned in …" lists MakeMKV's steps and how long each took; a disc that
+  went in before isn't scanned again, and the episodes are then ripped in one MakeMKV run, so MakeMKV doesn't
+  check the disc again before each one.
 - **The log:** `discrip.log` in `%APPDATA%\discrip\` (Windows) or `~/.config/discrip/` (Linux).
 
 ## Learn more

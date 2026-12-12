@@ -34,6 +34,11 @@ selection_rule = ""
 # what MakeMKV is set to). Kept low so a scratch doesn't stall the rip for minutes; when the
 # first try hits read errors, discrip tries once more re-reading many more times.
 read_retries = 10
+# A series DVD: rip all of the disc's titles in one MakeMKV run instead of one run per episode.
+# MakeMKV checks the whole disc before every run (minutes on some DVDs), so this saves that check
+# for every episode but the first. Titles you didn't want are deleted straight away; a file that
+# doesn't check out is ripped again by itself. Needs room for the whole disc; false = one run each.
+dvd_one_run = true
 
 [languages]
 audio         = ["dan", "eng"]     # ISO 639-2 codes

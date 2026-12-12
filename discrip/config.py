@@ -50,6 +50,9 @@ class MakeMKVConfig:
     # Low = a scratched spot doesn't stall the rip; when that try hits read errors, a second try
     # re-reads many more times.
     read_retries: int = 10
+    # A series DVD: rip all its titles in one MakeMKV run. MakeMKV checks the whole disc before every
+    # rip (minutes on some DVDs), so one run instead of one per episode saves that check each time.
+    dvd_one_run: bool = True
 
 
 @dataclass
@@ -481,6 +484,7 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         settings_file=s.str("settings_file"),
         selection_rule=s.str("selection_rule").strip(),
         read_retries=s.int("read_retries", 10, minimum=0),
+        dvd_one_run=s.bool("dvd_one_run", True),
     )
     if not re.match(r"^(disc:\d+|dev:.+|iso:.+|file:.+)$", mk.drive):
         errors.append(f"[makemkv] drive must look like disc:0, dev:/dev/sr0, iso:<file> or file:<folder>; got {mk.drive!r}")

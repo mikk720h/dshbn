@@ -579,3 +579,22 @@ class NoCommentaryTests(unittest.TestCase):
         decisions = predict_tracks(title, LanguagesConfig(keep_commentary=False))
         self.assertEqual([d.keep for d in decisions], [True, True, True, False, True])
         self.assertEqual(decisions[3].reason, "commentary (keep_commentary = false)")
+
+
+class LostTitlesTests(unittest.TestCase):
+    """Titles MakeMKV found but didn't hand over because the drive couldn't read part of the disc."""
+
+    def info(self, read_error=True):
+        lines = ['MSG:3028,0,3,"Title #1 was added (1 cell(s), 0:00:21)","x","1"']
+        lines += [f'MSG:3028,0,3,"Title #{n} was added (12 cell(s), 0:20:40)","x","{n}"' for n in range(2, 6)]
+        if read_error:
+            lines.append('MSG:2003,0,3,"Error \'Scsi error - MEDIUM ERROR:L-EC UNCORRECTABLE ERROR\' occurred '
+                         'while reading \'/VIDEO_TS/VTS_01_1.VOB\' at offset \'1048576\'","x","y"')
+        lines += ["TCOUNT:3", 'TINFO:0,9,0,"0:00:21"', 'TINFO:1,9,0,"0:20:40"', 'TINFO:2,9,0,"0:20:41"']
+        return parse_info(lines)
+
+    def test_lost_after_a_read_error(self):
+        self.assertEqual(makemkv.lost_titles(self.info()), [1240, 1240])
+
+    def test_nothing_lost_without_read_errors(self):
+        self.assertEqual(makemkv.lost_titles(self.info(read_error=False)), [])

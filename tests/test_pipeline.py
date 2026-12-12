@@ -751,6 +751,136 @@ class MoviePipelineTests(Base):
 
 # --------------------------------------------------------------------------- series pipeline
 
+DVD_SERIES = {**SERIES_DISC, "volume": "MATADOR_DVD", "type": "DVD disc"}
+
+
+class OneRunDvdTests(Base):
+    """A series DVD is ripped in one MakeMKV run (MakeMKV checks the disc once, not before every episode)."""
+
+    def setUp(self):
+        super().setUp()
+        self.log = self.dir / "makemkv-calls.jsonl"
+        os.environ["FAKE_MAKEMKV_LOG"] = str(self.log)
+        self.addCleanup(os.environ.pop, "FAKE_MAKEMKV_LOG", None)
+        self.store = series.SessionStore(self.cfg.state_dir)
+        self.store.start("Matador", 1)
+
+    def rips(self):
+        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+        return [[a for a in c if not a.startswith("-")][2] for c in calls if "mkv" in c]
+
+    def rip(self):
+        return pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(), ScriptedUI(review=True))
+
+    def test_dvd_episodes_come_from_one_run(self):
+        self.use_disc(DVD_SERIES)
+        res = self.rip()
+        self.assertEqual(self.rips(), ["all"])
+        self.assertEqual(len(res.jobs), 4)
+        raws = {Path(j.src).name for j in res.jobs}
+        self.assertEqual(raws, {f"Ep_{c}_t{i:02d}.mkv" for i, c in enumerate("ABCD")})
+        left = {p.name for p in (self.dir / "rips").rglob("*.mkv")}
+        self.assertEqual(left, raws)                        # the play-all title and the bonus are gone
+        self.run_worker()
+        self.assertTrue(all(self.queue.get(j.id).status == DONE for j in res.jobs))
+
+    def test_blu_ray_is_ripped_title_by_title(self):
+        self.use_disc(SERIES_DISC)
+        self.rip()
+        self.assertEqual(self.rips(), ["0", "1", "2", "3"])
+
+    def test_can_be_turned_off(self):
+        self.cfg.makemkv.dvd_one_run = False
+        self.use_disc(DVD_SERIES)
+        self.rip()
+        self.assertEqual(self.rips(), ["0", "1", "2", "3"])
+
+    def test_a_file_that_fails_its_check_is_ripped_again_by_itself(self):
+        self.use_disc(DVD_SERIES)
+        real, failed = pipeline.verify_probe, []
+
+        def verify(path, *a, **kw):
+            if Path(path).name == "Ep_B_t01.mkv" and not failed:
+                failed.append(path)
+                raise VerifyError("too short")
+            return real(path, *a, **kw)
+
+        with mock.patch.object(pipeline, "verify_probe", verify):
+            res = self.rip()
+        self.assertEqual(self.rips(), ["all", "1"])
+        self.assertEqual(len(res.jobs), 4)
+
+    def test_a_failed_run_keeps_what_it_finished(self):
+        self.use_disc(DVD_SERIES)
+        real = makemkv.rip_all
+
+        def half(*a, **kw):
+            files, _ = real(*a, **kw)
+            for f in files:
+                if f.name.startswith(("Ep_C", "Ep_D")):
+                    f.unlink()
+            return [f for f in files if f.exists()], "Rip of title all failed (exit code 1)"
+
+        with mock.patch.object(makemkv, "rip_all", half):
+            res = self.rip()
+        self.assertEqual(self.rips(), ["all", "2", "3"])
+        self.assertEqual(len(res.jobs), 4)
+
+    def test_no_room_for_the_whole_disc_rips_title_by_title(self):
+        import shutil
+        self.use_disc(DVD_SERIES)
+        info = makemkv.disc_info(self.tools.makemkvcon, "disc:0", 0)
+        sc = SimpleNamespace(kind="dvd", source="disc:0", label="X", stats={}, info=info)
+        room = SimpleNamespace(free=10 ** 9, total=10 ** 12, used=0)     # 1 GB: not enough for the disc
+        with mock.patch.object(shutil, "disk_usage", return_value=room), \
+                mock.patch.object(makemkv, "rip_all") as rip_all:
+            got = pipeline.rip_disc_at_once(self.cfg, self.tools, sc, info.titles[:4], self.dir / "rips", [],
+                                            ScriptedUI())
+        self.assertEqual(got, {})
+        rip_all.assert_not_called()
+
+
+class LostTitlesTests(Base):
+    """A scan the drive broke off (a spot it couldn't read): asked before anything is ripped."""
+
+    def setUp(self):
+        super().setUp()
+        self.log = self.dir / "makemkv-calls.jsonl"
+        os.environ["FAKE_MAKEMKV_LOG"] = str(self.log)
+        self.addCleanup(os.environ.pop, "FAKE_MAKEMKV_LOG", None)
+        lost = mock.patch.object(makemkv, "lost_titles", return_value=[1240, 1240, 1176])
+        lost.start()
+        self.addCleanup(lost.stop)
+
+    def rips(self):
+        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+        return [c for c in calls if "mkv" in c]
+
+    def test_nothing_is_ripped_unless_you_say_so(self):
+        for answer in (None, False):
+            ui = ScriptedUI(confirm=answer)
+            res = pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(year=1999), ui)
+            self.assertIn("clean it and scan it again", res.skipped)
+            self.assertEqual(res.jobs, [])
+            self.assertIn("3 title(s) of an episode's or film's length (20:40, 20:40, 19:36)", ui.asked[0][1])
+            self.assertIn("wipe it with a soft cloth from the middle outwards", ui.asked[0][1])
+            self.assertIn("If all 6 titles show up then, rip as usual.", ui.asked[0][1])
+        self.assertEqual(self.rips(), [])
+
+    def test_yes_rips_what_was_found(self):
+        res = pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(year=1999),
+                                ScriptedUI(confirm=True))
+        self.assertEqual(res.skipped, "")
+        self.assertEqual(len(res.jobs), 1)
+
+    def test_such_a_scan_is_not_kept(self):
+        from discrip import identify
+        with mock.patch.object(identify, "_keep_scan") as keep, \
+                mock.patch.object(identify, "disc_root", return_value=None):
+            identify.scan(self.cfg, self.tools.makemkvcon, "disc:0", [])
+        keep.assert_not_called()
+
+
 class SeriesPipelineTests(Base):
     def setUp(self):
         super().setUp()

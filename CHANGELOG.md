@@ -2,13 +2,28 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
-## v0.10.1 — 2026-12-12
+## v0.11.0 — 2026-12-12
 
 ### Added
-- **A slow scan says where its time went.** The log line after a scan now lists MakeMKV's own steps and how
+- **A DVD's episodes come off the disc in one MakeMKV run.** MakeMKV checks the whole disc before every rip
+  it starts (on some DVDs about a minute per episode on the disc, so up to 9 minutes before each episode).
+  A series DVD is now ripped in one run: the progress says *"All 8 titles in one go"*, titles you didn't
+  tick are deleted straight away, and each episode is then checked as before; one whose file doesn't check
+  out, or that the run didn't finish, is ripped again by itself. Blu-rays, a single title, or too little
+  room for the whole disc keep one run per title. `[makemkv] dvd_one_run = false` turns it off.
+- **A scan the drive broke off is caught.** When the drive can't read a spot while the disc is scanned, it
+  can stop answering, and MakeMKV hands over only part of the disc (*How I Met Your Mother* season 7: all 8
+  episodes found, 3 left). DiscRip now compares what MakeMKV found with what it handed over and asks before
+  ripping anything: clean the disc with a soft cloth from the middle outwards, scan again, and if all its
+  titles show up, rip as usual. Such a scan isn't kept, so the next one really reads the disc.
+- **Split in two** in the episode review: a title the disc plays as one episode but IMDb or TMDB count as
+  two (a double episode) becomes two rows with its number and the next, is ripped once and cut into two
+  files at the chapter mark nearest the middle. The episodes after it move up by one; **Undo split** puts
+  it back.
+- **A slow scan says where its time went.** The log line after a scan lists MakeMKV's own steps and how
   long each took (`Disc scanned in 08:39; MakeMKV's steps: Opening DVD disc 00:03 · Scanning contents …`),
-  and every MakeMKV message says when in the scan it came. Some DVDs take MakeMKV many minutes to scan;
-  this shows whether it is the drive, the disc or MakeMKV.
+  and every MakeMKV message says when in the scan it came. (This was to be v0.10.1, which was never
+  published on its own.)
 
 ## v0.10.0 — 2026-12-12
 

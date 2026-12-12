@@ -532,3 +532,76 @@ class DvdSplitTests(SplitRipTests):
         self.assertIn("don't line up", str(cm.exception))
         self.assertEqual(self.queue.jobs, [])
         self.assertTrue(list((self.dir / "rips").rglob("All_t00.mkv")))
+
+
+class SplitInReviewTests(unittest.TestCase):
+    """'Split in two' in the episode review: a title IMDb counts as two episodes becomes two files."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        env = mock.patch.dict(os.environ, {"DISCRIP_HOME": str(self.dir / "home"),
+                                           "FAKE_MAKEMKV_SETTINGS": str(self.dir / "makemkv" / "settings.conf")})
+        env.start()
+        self.addCleanup(env.stop)
+        no_mount = mock.patch("discrip.discid.find_mount_point", return_value=None)
+        no_mount.start()
+        self.addCleanup(no_mount.stop)
+        double = {**ep("Ep D", 41, "4.mpls", "4"), "chapter_times": [0, 300, 700, 1150, 1500, 2000]}
+        titles = [ep("Ep A", 21, "1.mpls", "1"), ep("Ep B", 21, "2.mpls", "2"), ep("Ep C", 20, "3.mpls", "3"),
+                  double]
+        p = self.dir / "disc.json"
+        p.write_text(json.dumps({"name": "Show", "volume": "SHOW_D3", "type": "DVD disc", "titles": titles}))
+        os.environ["FAKE_MAKEMKV_DISC"] = str(p)
+        self.addCleanup(os.environ.pop, "FAKE_MAKEMKV_DISC", None)
+        self.cfg = make_config(self.dir, handbrake={"preset_file": str(PRESET), "preset_name": "My Preset"})
+        self.tools = toolset()
+        self.queue = EncodeQueue(self.cfg.state_dir / "queue.json")
+        SessionStore(self.cfg.state_dir).start("Show", 7, first_episode=21)
+
+    def test_split_title_becomes_two_episode_files(self):
+        def split_last(plans):
+            last = [p for p in plans if p.include and p.kind == "episode"][-1]
+            self.assertTrue(series.can_split(last))
+            series.split_plan(plans, last)
+
+        res = pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(mode="series"),
+                                ScriptedUI(edit=split_last))
+        self.assertEqual([Path(j.dst).name[:13] for j in res.jobs],
+                         ["Show - S07E21", "Show - S07E22", "Show - S07E23", "Show - S07E24", "Show - S07E25"])
+        cuts = [json.loads(Path(str(p) + ".tracks.json").read_text()).get("cut") for p in res.ripped[-2:]]
+        self.assertEqual(cuts, [[0, 1150], [1150, 2460]])        # at the mark nearest the middle, however uneven
+
+
+class SplitPlanTests(unittest.TestCase):
+    def plans(self):
+        out = []
+        for i in range(4):
+            t = Title(i, {AP_DURATION: "0:41:00" if i == 1 else "0:21:00", AP_SOURCE_FILE: f"{i}.mpls"})
+            t.attrs[8] = "6"                               # chapters
+            out.append(series.EpisodePlan(t, True, 7, 21 + i))
+        return out
+
+    def test_later_episodes_move_up_and_undo_puts_them_back(self):
+        plans = self.plans()
+        double = plans[1]
+        pieces = series.split_plan(plans, double)
+        self.assertEqual([p.episode for p in plans], [21, 22, 23, 24, 25])
+        self.assertTrue(all(isinstance(p.title, playlist.TitlePart) and p.title.by_you for p in pieces))
+        self.assertFalse(series.can_split(pieces[0]))
+        series.undo_split(plans, pieces[1])
+        self.assertEqual([p.episode for p in plans], [21, 22, 23, 24])
+        self.assertIs(plans[1], double)
+
+    def test_a_title_numbered_as_both_keeps_the_others(self):
+        plans = self.plans()
+        plans[1].episode_last = 23
+        for p in plans[2:]:
+            p.episode += 1
+        series.split_plan(plans, plans[1])
+        self.assertEqual([p.episode for p in plans], [21, 22, 23, 24, 25])
+
+    def test_cut_at_the_mark_nearest_the_middle(self):
+        self.assertEqual(playlist.nearest_cuts([0, 300, 700, 1150, 1500, 2000], 2460, 2), [1150])
+        self.assertIsNone(playlist.nearest_cuts([0], 2460, 2))

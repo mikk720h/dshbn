@@ -106,6 +106,7 @@ class TitlePart(Title):
     end: float | None = None    # None = to the end of the parent
     clip: str = ""
     by_chapters: bool = False   # start/end are estimates until the rip's chapters are read
+    by_you: bool = False        # split in the episode review: cut at the marks nearest the even split, any length
 
 
 def _hms(seconds: float) -> str:
@@ -367,6 +368,21 @@ def chapter_cuts(chapters: list[float], total: float, count: int, min_episode: i
     return cuts
 
 
+def nearest_cuts(chapters: list[float], total: float, count: int) -> list[float] | None:
+    """For a split you asked for: the chapter mark nearest each even cut, however uneven the episodes
+    come out; None when there aren't enough marks inside the title."""
+    marks = sorted(c for c in chapters if 30 < c < total - 30)
+    cuts, prev = [], 0.0
+    for k in range(1, count):
+        later = [c for c in marks if c > prev]
+        if len(later) < count - k:
+            return None
+        best = min(later[:len(later) - (count - k - 1)], key=lambda c: abs(c - k * total / count))
+        cuts.append(best)
+        prev = best
+    return cuts
+
+
 def place_on_chapters(parts: list[TitlePart], mkvmerge: Tool | None, src: Path, total: float,
                       min_episode: int, max_episode: int) -> None:
     """Move chapter-based pieces onto the rip's real chapter marks (all pieces of one title)."""
@@ -375,7 +391,10 @@ def place_on_chapters(parts: list[TitlePart], mkvmerge: Tool | None, src: Path, 
     pieces = sorted(parts, key=lambda p: p.index)
     count = len(pieces)
     chapters = read_chapters(mkvmerge, src)
-    cuts = chapter_cuts(chapters, total, count, min_episode, max_episode)
+    if all(p.by_you for p in pieces):
+        cuts = nearest_cuts(chapters, total, count)
+    else:
+        cuts = chapter_cuts(chapters, total, count, min_episode, max_episode)
     if cuts is None:
         raise SplitError(f"{src.name}: the chapters ({len(chapters)}) don't line up with {count} episodes, so "
                          f"nothing was cut. The rip is kept; cut it yourself or rip the title as one file.")

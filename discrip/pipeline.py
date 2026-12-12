@@ -608,14 +608,92 @@ def rip_tolerance(kind: str | None, duration: int | None) -> float:
     return max(5.0, (duration or 0) * 0.005)
 
 
+def rip_disc_at_once(cfg: Config, tools: Toolset, sc, titles: list, raw_dir: Path, extra: list[str],
+                     ui: UI) -> dict:
+    """A series DVD: every title in one MakeMKV run, instead of one run per episode. MakeMKV checks the
+    whole disc before each run (*How I Met Your Mother* season 6: ~9 minutes a time), so this saves that
+    check for every episode but the first. The files are kept in sc.stats["at_once"] (title id -> file)
+    for _rip_and_verify to take, each checked like a rip of its own; a title missing there, or whose
+    file fails the check, is ripped by itself as before. Titles not wanted are deleted at once.
+    Only when it pays and is safe: a DVD in a drive, two or more titles, every title's file name known
+    and different, and room for all of them."""
+    import shutil
+    wanted = [t for t in titles if not isinstance(t, playlist.TitlePart) and not dvdifo.cut_short(t)]
+    every = list(sc.info.titles)
+    names = [t.output_file for t in every]
+    if (not cfg.makemkv.dvd_one_run or sc.kind != "dvd" or not str(sc.source).startswith("disc:")
+            or len(wanted) < 2 or not all(names) or len(set(names)) != len(names)):
+        return {}
+    need = sum(int(t.size_bytes or 0) for t in every)
+    try:
+        folder = Path(raw_dir)
+        folder.mkdir(parents=True, exist_ok=True)
+        if shutil.disk_usage(folder).free < need + SPACE_MARGIN:
+            log.info("No room to rip the whole disc at once (%.1f GB): ripping title by title", need / 1024 ** 3)
+            return {}
+    except OSError:
+        return {}
+    check_cancel(ui)
+    log.info("Ripping all %d titles of '%s' in one MakeMKV run (MakeMKV checks the disc once, not before every "
+             "episode); %d of them are wanted", len(every), sc.label, len(wanted))
+    ui.rip_started(f"All {len(wanted)} titles in one go", 1, len(titles))
+    before = sc.stats.get("read_errors", 0)
+    with _read_retries(cfg, cfg.makemkv.read_retries):
+        files, failed = makemkv.rip_all(tools.makemkvcon, sc.source, raw_dir, extra, on_progress=ui.rip_progress,
+                                        stats=sc.stats, on_eta=getattr(ui, "rip_eta", None))
+    if failed:
+        log.warning("The one-run rip stopped (%s): what it finished is used, the rest is ripped title by title",
+                    failed.splitlines()[0])
+    if _skip_pressed(sc):                              # Skip for now during the one run: it only ends that run
+        sc.stats["skip"].take()
+        log.info("Skip for now during the one-run rip: going on title by title; press it again for a title")
+    check_cancel(ui)
+    by_name = {f.name: f for f in files}
+    out = {}
+    for t in wanted:
+        f = by_name.get(t.output_file)
+        if f is not None and f.is_file():
+            out[t.id] = f
+    keep = set(out.values())
+    for f in files:                         # not wanted (extras, play all) or not known by name: gone now
+        if f not in keep:
+            for side in [f, *f.parent.glob(f.name + ".*")]:
+                side.unlink(missing_ok=True)
+    log.info("One-run rip: %d of %d wanted titles ripped%s", len(out), len(wanted),
+             f" ({sc.stats.get('read_errors', 0) - before} read errors)" if sc.stats.get("read_errors", 0) > before
+             else "")
+    sc.stats["at_once"] = out
+    return out
+
+
+def _take_at_once(cfg: Config, tools: Toolset, sc, title) -> tuple[Path, object] | None:
+    """This title's file from the one-run rip, checked like a rip of its own; None to rip it by itself."""
+    raw = (sc.stats.get("at_once") or {}).pop(title.id, None)
+    if raw is None or not Path(raw).is_file():
+        return None
+    try:
+        p = verify_probe(raw, cfg.languages, tools.mkvmerge, tools.ffprobe, f"rip of title {title.id}",
+                         title.duration, rip_tolerance(sc.kind, title.duration))
+    except VerifyError as exc:
+        log.warning("Title %d from the one-run rip doesn't check out (%s): ripping it by itself", title.id, exc)
+        for side in [Path(raw), *Path(raw).parent.glob(Path(raw).name + ".*")]:
+            side.unlink(missing_ok=True)
+        return None
+    return Path(raw), p
+
+
 def _rip_and_verify(cfg: Config, tools: Toolset, sc, title, raw_dir: Path, extra: list[str], ui: UI,
                     choice: tracks.TrackChoice | None = None) -> tuple[Path, tracks.TrackChoice | None]:
     check_cancel(ui)
     makemkv.log_track_plan(title, cfg)
-    raw = _rip_with_retry(cfg, tools, sc, title, raw_dir, extra, ui)
-    # stop before encoding if the rip is wrong (VerifyError propagates)
-    p = verify_probe(raw, cfg.languages, tools.mkvmerge, tools.ffprobe, f"rip of title {title.id}", title.duration,
-                     rip_tolerance(sc.kind, title.duration))
+    taken = _take_at_once(cfg, tools, sc, title)
+    if taken is not None:
+        raw, p = taken
+    else:
+        raw = _rip_with_retry(cfg, tools, sc, title, raw_dir, extra, ui)
+        # stop before encoding if the rip is wrong (VerifyError propagates)
+        p = verify_probe(raw, cfg.languages, tools.mkvmerge, tools.ffprobe, f"rip of title {title.id}",
+                         title.duration, rip_tolerance(sc.kind, title.duration))
     choice = tracks.check_against_file(choice, p.tracks if p else None)
     if choice and choice.by_lines:
         check_cancel(ui)
@@ -828,6 +906,19 @@ def _track_fields(choice: tracks.TrackChoice | None) -> dict:
     return {"audio_tracks": choice.audio, "subtitle_tracks": choice.subtitles}
 
 
+def lost_question(sc) -> str:
+    """The question when a scan lost titles to a spot the drive couldn't read (see makemkv.lost_titles)."""
+    long = [d for d in sc.lost if d >= 10 * 60]
+    lengths = ", ".join(fmt_duration(d) for d in (long or sc.lost)[:8])
+    what = (f"{len(long)} title(s) of an episode's or film's length ({lengths})" if long
+            else f"{len(sc.lost)} short title(s) ({lengths})")
+    return (f"The drive couldn't read part of '{sc.label}' while it was scanned, so MakeMKV lost {what} it had "
+            f"found on the disc; only {len(sc.info.titles)} title(s) are left.\n\n"
+            f"Clean the disc: take it out, wipe it with a soft cloth from the middle outwards, put it back in and "
+            f"press Rip to scan it again. If all {len(sc.info.titles) + len(sc.lost)} titles show up then, rip as "
+            f"usual.\n\nRip only what was found anyway?")
+
+
 def rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipOptions, ui: UI,
              db_client: TheDiscDB | None = None) -> RipResult:
     from discrip import power, rawdir, ripmark
@@ -854,6 +945,10 @@ def _rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipO
     with _rip_slot(queue, cfg), makemkv.language_rule(cfg, tools.makemkvcon) as extra:
         sc = identify.scan(cfg, tools.makemkvcon, source, extra, db_client, on_progress=ui.rip_progress)
         ui.disc_details({"format": disc_format(sc), "disc_kind": sc.kind, "titles": list(sc.info.titles), "langs": cfg.languages})
+        if sc.lost and ui.confirm(lost_question(sc), default=False) is not True:
+            log.info("'%s' wasn't read fully: nothing ripped. Clean the disc and scan it again.", sc.label)
+            return RipResult(sc.label, flagged="the disc couldn't be read fully",
+                             skipped="the drive couldn't read part of the disc: clean it and scan it again")
         if opts.skip_title is not None:
             opts.skip_title.take()                     # a Skip pressed while the disc was scanned: not for a title
             sc.stats["skip"] = opts.skip_title
@@ -1596,6 +1691,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
     skipped_whole: set[int] = set()                 # titles you skipped that hold several episodes
     skipped_plans: list = []                        # Skip for now: ripped when the disc goes in again
     films = _name_films(cfg, ui, sc, session, [p for p in todo if p.kind == "film"])
+    rip_disc_at_once(cfg, tools, sc, [p.title for p in todo], raw_dir, extra, ui)
     for i, plan in enumerate(todo, 1):
         film = films.get(plan.title.id)
         if film:

@@ -377,6 +377,11 @@ complete v0.5.0 program is still the git tag `ui-classic-backup` and the v0.5.0 
   scratch doesn't stall the rip for minutes. If the rip fails with read errors, it is tried once more with many
   more re-reads. While the drive struggles the progress bar says so, and a disc with many read errors is
   flagged ("clean the disc and check the files").
+* **A scan the drive broke off:** when the drive can't read a spot while the disc is scanned, it can stop
+  answering, and MakeMKV hands over only part of the disc (8 episodes found, 3 left). DiscRip notices
+  (MakeMKV's "Title #… was added" lines against what it handed over) and asks before ripping anything:
+  *"The drive couldn't read part of 'HIMYM_S7_D2' … Rip only what was found anyway?"*. **No** rips nothing:
+  clean the disc and press **Rip** to scan it again (such a scan isn't kept, so it really is read again).
 * **Skip for now**: when the drive has been stuck on one bad spot for a minute, the rip bar turns
   red and two buttons appear under it. **Skip for now** leaves that title and goes on with the next one;
   **Stop ripping** stops the disc (what is ripped is still encoded). Put the disc in again later (cleaned, or
@@ -536,6 +541,11 @@ More about series discs:
   86-minute pilot *Serenity* looks like two episodes (it's twice as long); type `1` and it is one episode,
   so *The Train Job* can be 2 (the DVD order, see *Episode names and titles*). **Renumber in list order**
   numbers every ticked row from **First episode** when you want that instead.
+* **Split in two.** A title the disc plays as one episode but IMDb or TMDB count as two (a double episode):
+  select it and press **Split in two**. It becomes two rows with the title's number and the next, and the
+  episodes after it move up by one. It is ripped once and cut into two files at the chapter mark nearest the
+  middle (however uneven the halves). **Undo split** on either row puts it back. To keep it one file holding
+  both instead, type `23-24` as its number.
 * **Length check.** An episode more than 20% longer or shorter than the disc's usual episode gets a note
   ("check: 52 min, 21% longer than the others"), so you look at it before ripping. A file holding two
   episodes is compared against twice the usual length, so a double-length pilot doesn't make the others look
@@ -555,6 +565,13 @@ More about series discs:
 * **Play-all titles** (one long title holding every episode) are ripped once and cut into episodes. If you
   know how many episodes the disc has, set **Episodes on disc** (or `--episodes N`). A title holding two
   episodes becomes one file, `S01E01-E02`.
+* **A DVD is read in one go.** MakeMKV checks the whole disc before every rip it starts (on some DVDs that
+  takes minutes, the "Audio stream … looks empty" lines in the log). So a series DVD is ripped in one
+  MakeMKV run: the progress says *"All 4 titles in one go"*, every title comes off the disc together, the
+  ones you didn't tick (play-all titles, extras) are deleted at once, and each episode is then checked as
+  before. An episode whose file doesn't check out, or that the run didn't finish, is ripped again by itself.
+  It needs room for the whole disc on the rip drive; without it, or on a Blu-ray (where each run is quick),
+  episodes are ripped one at a time. `[makemkv] dvd_one_run = false` turns it off.
 * **One folder per show.** Every episode, of every season, goes straight into the show's folder
   (`TV/Matador/Matador - S02E01 - ….mkv`); Plex and Jellyfin read the season from the `S02E01` in the name.
   `[series] season_folders = true` (Settings → Identify & series) puts each season in its own `Season 01`

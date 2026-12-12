@@ -959,6 +959,65 @@ def renumber(plans: list[EpisodePlan], first_episode: int) -> None:
                 p.episode = None
 
 
+def can_split(plan: EpisodePlan) -> bool:
+    """A title the review can split into two episodes: a whole title (not a piece already) with a
+    chapter mark to cut at."""
+    from discrip import playlist
+    return plan.kind == "episode" and not isinstance(plan.title, playlist.TitlePart) and plan.title.chapters >= 2
+
+
+def split_plan(plans: list[EpisodePlan], plan: EpisodePlan, count: int = 2) -> list[EpisodePlan]:
+    """One title as `count` episodes (IMDb or TMDB count a double episode as two): it is ripped once
+    and cut at the chapter mark nearest the middle. The pieces take the title's number and the next;
+    episodes numbered after it move up by one, unless the title already held both (S07E23-E24).
+    Returns the pieces; `undo_split` puts the title back."""
+    from discrip import playlist
+    pieces = playlist.chapter_parts(plan.title, count)
+    for t in pieces:
+        t.by_you = True
+    first = plan.episode
+    held = (plan.episode_last - plan.episode + 1) if first is not None and plan.episode_last else 1
+    if first is not None and held < count:
+        for p in plans:
+            if p is not plan and p.kind == "episode" and p.episode is not None and p.episode > first:
+                p.episode += count - held
+                if p.episode_last:
+                    p.episode_last += count - held
+    new = []
+    for i, t in enumerate(pieces):
+        piece = EpisodePlan(t, True, plan.season, None if first is None else first + i,
+                            note=f"part {i + 1} of {count}: split by you at the chapter mark nearest the "
+                                 f"{'middle' if count == 2 else 'even split'}")
+        piece.split_from = plan
+        new.append(piece)
+    at = plans.index(plan)
+    plans[at:at + 1] = new
+    log.info("Title %d (%s) is split into %d episodes in the review", plan.title.id,
+             plan.title.source_file or plan.code, count)
+    return new
+
+
+def undo_split(plans: list[EpisodePlan], piece: EpisodePlan) -> EpisodePlan | None:
+    """Back to one title: the pieces split from it go, the title comes back with its number."""
+    whole = getattr(piece, "split_from", None)
+    if whole is None:
+        return None
+    mine = [p for p in plans if getattr(p, "split_from", None) is whole]
+    at = plans.index(mine[0])
+    for p in mine:
+        plans.remove(p)
+    plans.insert(at, whole)
+    first = whole.episode
+    held = (whole.episode_last - whole.episode + 1) if first is not None and whole.episode_last else 1
+    if first is not None and held < len(mine):
+        for p in plans:
+            if p is not whole and p.kind == "episode" and p.episode is not None and p.episode > first + len(mine) - 1:
+                p.episode -= len(mine) - held
+                if p.episode_last:
+                    p.episode_last -= len(mine) - held
+    return whole
+
+
 def first_number(plans: list[EpisodePlan], default: int) -> int:
     nums = [p.episode for p in included_episodes(plans) if p.episode is not None]
     return min(nums) if nums else default

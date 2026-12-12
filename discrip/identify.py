@@ -9,6 +9,7 @@ from pathlib import Path
 from discrip import discid, makemkv
 from discrip.config import Config
 from discrip.logsetup import log
+from discrip.progress import fmt_duration
 from discrip.robot import DiscInfo, Drive, parse_info
 from discrip.thediscdb import DbDisc, TheDiscDB
 from discrip.titlepick import AskFn, KnownDiscs, Pick, TitlePickError, pick_titles
@@ -26,6 +27,7 @@ class DiscScan:
     db: DbDisc | None = None
     notes: list[str] = field(default_factory=list)
     stats: dict = field(default_factory=dict)   # read_errors while ripping
+    lost: list[int] = field(default_factory=list)   # lengths of titles the scan lost to read errors
 
     @property
     def label(self) -> str:
@@ -129,6 +131,11 @@ def scan(cfg: Config, tool: Tool, source: str, extra: list[str], db_client: TheD
         drive = resolve_drive(tool, source)
     sc = DiscScan(source, info, drive)
     log.info("Disc '%s': %d titles (%s)", sc.label, len(info.titles), info.attrs.get(1, "disc"))
+    sc.lost = makemkv.lost_titles(info) if reused is None else []
+    if sc.lost:
+        log.warning("The drive couldn't read part of '%s' while it was scanned: MakeMKV found %d more title(s) "
+                    "it then couldn't hand over (%s). Clean the disc and scan it again.", sc.label, len(sc.lost),
+                    ", ".join(fmt_duration(d) for d in sc.lost))
 
     if reused is not None:
         sc.mount, sc.content_hash, sc.kind = mount, content_hash, kind
@@ -136,7 +143,8 @@ def scan(cfg: Config, tool: Tool, source: str, extra: list[str], db_client: TheD
         sc.mount = disc_root(source, drive)
         if sc.mount and sc.mount.is_dir():
             sc.content_hash, sc.kind = discid.hash_mounted_disc(sc.mount)
-        _keep_scan(cfg, source, extra, sc)
+        if not sc.lost:                          # a scan the drive broke off isn't kept: the next one reads again
+            _keep_scan(cfg, source, extra, sc)
     if not sc.kind:
         sc.kind = kind_from_info(info)
     if sc.kind == "dvd" and sc.mount:

@@ -145,6 +145,31 @@ def is_read_error(text: str) -> bool:
     return any(w in t for w in READ_ERROR_WORDS)
 
 
+ADDED_RE = re.compile(r"Title #\S+ was added \(\d+ cell\(s\), (\d+):(\d\d):(\d\d)\)")
+
+
+def lost_titles(info: DiscInfo) -> list[int]:
+    """Lengths (s) of titles MakeMKV found on the disc but didn't hand over, when the scan hit read errors:
+    a spot the drive couldn't read, after which it stops answering and MakeMKV gives up on part of the
+    disc. Empty when the scan read cleanly (MakeMKV drops titles of its own accord too)."""
+    if not any(is_read_error(m.text) for m in info.messages):
+        return []
+    left = sorted(t.duration for t in info.titles)
+    lost = []
+    for m in info.messages:
+        found = ADDED_RE.search(m.text)
+        if not found:
+            continue
+        h, mi, se = (int(x) for x in found.groups())
+        d = h * 3600 + mi * 60 + se
+        same = next((x for x in left if abs(x - d) <= 2), None)
+        if same is None:
+            lost.append(d)
+        else:
+            left.remove(same)
+    return lost
+
+
 PAUSE_AFTER = 20.0      # seconds without progress before the drive counts as paused on a hard spot
 
 
@@ -245,8 +270,10 @@ NOTHING_SAVED_RE = re.compile(r"\b0 titles? saved\b", re.IGNORECASE)
 
 def rip_title(tool: Tool, source: str, title: Title, out_dir: Path, min_length: int,
               extra: list[str] | None = None, on_progress: ProgressCallback | None = None,
-              stats: dict | None = None, on_eta: Callable[[float | None], None] | None = None) -> Path:
+              stats: dict | None = None, on_eta: Callable[[float | None], None] | None = None,
+              new_files: list | None = None) -> Path:
     """`makemkvcon -r --progress=-same mkv <source> <id> <dir>`; returns the new .mkv.
+    `new_files`, when given, gets every new .mkv (for `rip_all`), also when the rip fails.
 
     Progress goes to `on_progress` (UI-independent); without one a terminal bar is drawn.
     While the drive makes no progress for PAUSE_AFTER seconds (a scratch or a hard-to-read spot
@@ -352,7 +379,7 @@ def rip_title(tool: Tool, source: str, title: Title, out_dir: Path, min_length: 
 
     cmd = tool.cmd("-r", "--progress=-same", *(extra or []), f"--minlength={min_length}",
                    "mkv", source, str(title.id), str(out_dir))
-    log.info("Ripping title %d to %s", title.id, out_dir)
+    log.info("Ripping title %s to %s", title.id, out_dir)
     threading.Thread(target=watch, name="rip-pause-watch", daemon=True).start()
     try:
         rc = proc.stream(cmd, on_line, check=False, on_start=lambda p: child.update(pid=p.pid))
@@ -366,6 +393,8 @@ def rip_title(tool: Tool, source: str, title: Title, out_dir: Path, min_length: 
             bar.done()
     # only a file this rip wrote: never one that was there before (an earlier title of the same name)
     new = sorted((p for p in out_dir.glob("*.mkv") if p.name not in before), key=lambda p: p.stat().st_mtime)
+    if new_files is not None:
+        new_files.extend(new)
     if rc != 0 or not new or new[-1].stat().st_size == 0 or failed.get("nothing_saved"):
         if out_dir != final_dir:
             shutil.rmtree(out_dir, ignore_errors=True)
@@ -381,6 +410,26 @@ def rip_title(tool: Tool, source: str, title: Title, out_dir: Path, min_length: 
         shutil.rmtree(out_dir, ignore_errors=True)
     log.info("Ripped %s (%.1f GB)", result.name, result.stat().st_size / 1e9)
     return result
+
+
+class _AllTitles:
+    """`mkv <source> all`: every title of the disc in one run."""
+    id = "all"
+    output_file = ""
+
+
+def rip_all(tool: Tool, source: str, out_dir: Path, extra: list[str] | None = None,
+            on_progress: ProgressCallback | None = None, stats: dict | None = None,
+            on_eta: Callable[[float | None], None] | None = None) -> tuple[list[Path], str]:
+    """Every title of the disc in one MakeMKV run (MakeMKV checks the disc once, not once per title).
+    Returns (the new files, '' or why the run failed): files of a failed run are returned too, for the
+    caller to check one by one."""
+    got: list[Path] = []
+    try:
+        rip_title(tool, source, _AllTitles(), out_dir, 0, extra, on_progress, stats, on_eta, new_files=got)
+    except MakeMKVError as exc:
+        return got, str(exc)
+    return got, ""
 
 
 # --------------------------------------------------------------------------- language rule

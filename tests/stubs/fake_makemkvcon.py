@@ -13,6 +13,7 @@ Environment:
   FAKE_MAKEMKV_DISC      JSON file with a different disc (same shape as DISC below)
   FAKE_MAKEMKV_SAME_NAME every title is written as this one file name (like FIREFLY- DISC 1.mkv);
                          when it is already there the rip fails the way MakeMKV's does (exit 0)
+  (`mkv <source> all` rips every title in one run, each like a rip of its own)
   FAKE_MAKEMKV_DURATION_OFFSET  seconds added to the ripped file's length (verify tests)
 """
 
@@ -65,6 +66,11 @@ if os.environ.get("FAKE_MAKEMKV_DISC"):
 
 def q(s):
     return '"' + str(s).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def file_name(t, i):
+    """The file MakeMKV writes a title to, as its scan says (TINFO 27)."""
+    return f"{t['name'].replace(' ', '_')}_t{i:02d}.mkv"
 
 
 def secs(d):
@@ -180,8 +186,8 @@ def current_rule(argv):
 
 # ------------------------------------------------------------------ commands
 
-def main(argv):
-    if os.environ.get("FAKE_MAKEMKV_LOG"):
+def main(argv, inner=False):
+    if os.environ.get("FAKE_MAKEMKV_LOG") and not inner:
         with open(os.environ["FAKE_MAKEMKV_LOG"], "a") as fh:
             fh.write(json.dumps(argv) + "\n")
     switches = [a for a in argv if a.startswith("-")]
@@ -238,7 +244,7 @@ def main(argv):
             if t.get("segments"):
                 print(f"TINFO:{i},25,0,{q(len(t['segments'].split(',')))}")
                 print(f"TINFO:{i},26,0,{q(t['segments'])}")
-            print(f"TINFO:{i},27,0,{q(os.environ.get('FAKE_MAKEMKV_SAME_NAME') or f'title_t{i:02d}.mkv')}")
+            print(f"TINFO:{i},27,0,{q(os.environ.get('FAKE_MAKEMKV_SAME_NAME') or file_name(t, i))}")
             for j, (typ, lang, lname, cid, cshort, flags, layout) in enumerate(t["streams"]):
                 print(f"SINFO:{i},{j},1,6201,{q(typ)}")
                 print(f"SINFO:{i},{j},5,0,{q(cid)}")
@@ -251,6 +257,12 @@ def main(argv):
                 if layout:
                     print(f"SINFO:{i},{j},40,0,{q(layout)}")
         return 0
+
+    if cmd == "mkv" and args[2] == "all":         # every title in one run, each written like a rip of its own
+        code = 0
+        for i in range(len(titles)):
+            code = main([*switches, "mkv", args[1], str(i), args[3]], inner=True) or code
+        return code
 
     if cmd == "mkv":
         tid, dest = int(args[2]), args[3]
@@ -269,7 +281,7 @@ def main(argv):
             return 1
         os.makedirs(dest, exist_ok=True)
         same = os.environ.get("FAKE_MAKEMKV_SAME_NAME")
-        out = os.path.join(dest, same or f"{t['name'].replace(' ', '_')}_t{tid:02d}.mkv")
+        out = os.path.join(dest, same or file_name(t, tid))
         if same and os.path.exists(out):
             print(f'MSG:5003,0,1,"Failed to save title {tid} to file {out}","Failed to save title %1 to file %2","x"')
             print('MSG:5037,0,1,"Copy complete. 0 titles saved, 1 failed.","Copy complete. %1 titles saved, %2 failed.","0","1"')

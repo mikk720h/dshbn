@@ -234,6 +234,15 @@ class EpisodeReviewDialog(QDialog):
         self.tree.itemSelectionChanged.connect(
             lambda: self.one_btn.setEnabled(len(self.tree.selectedItems()) == 2))
         row.addWidget(self.one_btn)
+        self.split_btn = QPushButton("Split in two")
+        self.split_btn.setToolTip("IMDb or TMDB count this title as two episodes? Select it and press this: it is "
+                                  "ripped once and cut into two episode files at the chapter mark nearest the middle. "
+                                  "Press it again on either part to undo. (Typing 1-2 as its number instead keeps "
+                                  "it one file holding both.)")
+        self.split_btn.clicked.connect(self._split)
+        self.split_btn.setEnabled(False)
+        self.tree.itemSelectionChanged.connect(self._split_state)
+        row.addWidget(self.split_btn)
         row.addStretch()
         self.problems = QLabel()
         self.problems.setStyleSheet("color: #c0392b")
@@ -314,6 +323,28 @@ class EpisodeReviewDialog(QDialog):
         runtimes = list(getattr(self.session, "episode_runtimes", None) or [])
         verdict, why = series.one_episode(a, b, self.plans, runtimes)
         QMessageBox.information(self, "One episode?", why)
+
+    def _selected_plan(self):
+        items = self.tree.selectedItems()
+        return items[0].data(0, Qt.UserRole) if len(items) == 1 else None
+
+    def _split_state(self):
+        p = self._selected_plan()
+        undo = p is not None and getattr(p, "split_from", None) is not None
+        self.split_btn.setText("Undo split" if undo else "Split in two")
+        self.split_btn.setEnabled(undo or (p is not None and series.can_split(p)))
+
+    def _split(self):
+        p = self._selected_plan()
+        if p is None:
+            return
+        self._read_back()
+        if getattr(p, "split_from", None) is not None:
+            series.undo_split(self.plans, p)
+        elif series.can_split(p):
+            series.split_plan(self.plans, p)
+        self._fill()
+        self._split_state()
 
     def _renumber(self):
         self._read_back()
