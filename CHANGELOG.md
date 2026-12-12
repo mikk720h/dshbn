@@ -2,6 +2,15 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.9.2.1 — 2026-12-12
+
+The program is the same as v0.9.2.
+
+### Added
+- **CLAUDE.md**: the working rules for Claude when it works on DiscRip (also in the cloud project):
+  every push is a release with the Windows zip, README and CHANGELOG are written at each push, green means
+  done in the app, and what a cloud session can't reach (the discs, the drive, the library).
+
 ## v0.9.2 — 2026-12-12
 
 ### Added
