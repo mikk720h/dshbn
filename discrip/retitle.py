@@ -49,7 +49,7 @@ def plan(cfg, series_dir: Path | None = None, show_filter: str = "") -> list[Ren
     use_imdb = cfg.series.episode_titles.startswith("imdb") and cfg.imdb.enabled
     out: list[Rename] = []
     for show_dir in sorted(p for p in root.iterdir() if p.is_dir()):
-        show = show_dir.name
+        show = series.show_name(show_dir.name)
         if show_filter and show_filter.lower() not in show.lower():
             continue
         folders = [show_dir] + [p for p in sorted(show_dir.iterdir()) if p.is_dir() and _SEASON_DIR.match(p.name)]

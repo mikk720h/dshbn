@@ -854,6 +854,50 @@ if __name__ == "__main__":
     unittest.main()
 
 
+@unittest.skipUnless(HAVE_QT, "PySide6 not installed")
+class EditionsDialogTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_click_the_versions_and_their_places(self):
+        from discrip.gui.dialogs import EditionsDialog
+        from tests.helpers import make_title
+        t1, t2 = make_title(1, 7000), make_title(2, 8000)
+        d = EditionsDialog("Alien (1979)", [t1, t2], {1: "Standard Cut", 2: "Final Cut"})
+        (_, c1, e1, p1), (_, c2, e2, p2) = d.rows
+        self.assertEqual((c1.currentText(), e1.isEnabled()), ("Standard Cut", False))
+        self.assertEqual((c2.currentText(), e2.text()), (EditionsDialog.OTHER, "Final Cut"))   # typed name
+        c1.setCurrentText("Director's Cut")
+        p1.setValue(2)
+        p2.setValue(1)
+        self.assertEqual(d.answer(), {1: ("Director's Cut", 2), 2: ("Final Cut", 1)})
+        e2.setText("")
+        self.assertFalse(d.bb.button(d.bb.StandardButton.Ok).isEnabled())    # "Another name" needs a name
+
+
+@unittest.skipUnless(HAVE_QT, "PySide6 not installed")
+class SplitCountTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_split_a_title_into_four(self):
+        from discrip import series
+        from discrip.gui.dialogs import EpisodeReviewDialog
+        from tests.helpers import make_title
+        plans = [series.EpisodePlan(make_title(i, 5000 if i == 1 else 1300, chapters=6), True, 1, 1 + i)
+                 for i in range(3)]
+        d = EpisodeReviewDialog(plans, "Show", "{show} - S{season:02d}E{episode:02d}", 1)
+        d.tree.setCurrentItem(d.tree.topLevelItem(1))
+        d.tree.topLevelItem(1).setSelected(True)
+        self.assertEqual((d.split_btn.text(), d.split_count.value(), d.split_count.maximum()), ("Split into", 2, 6))
+        d.split_count.setValue(4)
+        d._split()
+        self.assertEqual([p.episode for p in d.plans], [1, 2, 3, 4, 5, 6])
+        self.assertEqual(sum(getattr(p, "split_from", None) is not None for p in d.plans), 4)
+
+
 class SetupCheckTests(unittest.TestCase):
     """No Qt needed: the checklist logic and first-run config."""
 

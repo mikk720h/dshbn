@@ -63,6 +63,68 @@ class TitlePickerDialog(QDialog):
         return [self.candidates[r].title.id for r in rows]
 
 
+# --------------------------------------------------------------------------- versions of one film
+
+class EditionsDialog(QDialog):
+    """A film ripped as several versions: click what each one is (or type a name under "Another
+    name…") and its place in Jellyfin's list: 1 is listed first and is the one that plays."""
+    OTHER = "Another name…"
+
+    def __init__(self, display: str, titles, suggested: dict[int, str], parent=None):
+        from discrip.pipeline import EDITION_CHOICES
+        super().__init__(parent)
+        self.setWindowTitle("Which version is which?")
+        self.titles = titles
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel(f"<b>{display}</b> is ripped as {len(titles)} versions. Pick what each one is.<br>"
+                             "<b>Place</b> is the order Jellyfin lists them in: 1 is first and is the one "
+                             "that plays when you press Play."))
+        grid = QGridLayout()
+        for col, head in enumerate(("Title", "Length", "Version", "", "Place")):
+            grid.addWidget(QLabel(f"<b>{head}</b>"), 0, col)
+        self.rows = []
+        for r, t in enumerate(titles, 1):
+            combo = QComboBox()
+            combo.addItems([*EDITION_CHOICES, self.OTHER])
+            text = QLineEdit()
+            text.setPlaceholderText("type the version's name")
+            start = suggested.get(t.id, "")
+            if start in EDITION_CHOICES:
+                combo.setCurrentText(start)
+            else:
+                combo.setCurrentText(self.OTHER)
+                text.setText(start)
+            text.setEnabled(combo.currentText() == self.OTHER)
+            combo.currentTextChanged.connect(lambda v, e=text: (e.setEnabled(v == self.OTHER),
+                                                                 e.setFocus() if v == self.OTHER else None,
+                                                                 self._update()))
+            text.textChanged.connect(self._update)
+            place = QSpinBox()
+            place.setRange(1, len(titles))
+            place.setValue(r)
+            grid.addWidget(QLabel(str(t.id)), r, 0)
+            grid.addWidget(QLabel(fmt_duration(t.duration)), r, 1)
+            grid.addWidget(combo, r, 2)
+            grid.addWidget(text, r, 3)
+            grid.addWidget(place, r, 4)
+            self.rows.append((t, combo, text, place))
+        lay.addLayout(grid)
+        self.bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        self.bb.accepted.connect(self.accept)
+        self.bb.rejected.connect(self.reject)
+        lay.addWidget(self.bb)
+        self._update()
+
+    def _name(self, combo, text) -> str:
+        return text.text().strip() if combo.currentText() == self.OTHER else combo.currentText()
+
+    def _update(self, *_):
+        self.bb.button(QDialogButtonBox.Ok).setEnabled(all(self._name(c, e) for _, c, e, _ in self.rows))
+
+    def answer(self) -> dict[int, tuple[str, int]]:
+        return {t.id: (self._name(c, e), p.value()) for t, c, e, p in self.rows}
+
+
 # --------------------------------------------------------------------------- duplicate tracks
 
 class TrackPickerDialog(QDialog):
@@ -234,15 +296,22 @@ class EpisodeReviewDialog(QDialog):
         self.tree.itemSelectionChanged.connect(
             lambda: self.one_btn.setEnabled(len(self.tree.selectedItems()) == 2))
         row.addWidget(self.one_btn)
-        self.split_btn = QPushButton("Split in two")
-        self.split_btn.setToolTip("IMDb or TMDB count this title as two episodes? Select it and press this: it is "
-                                  "ripped once and cut into two episode files at the chapter mark nearest the middle. "
-                                  "Press it again on either part to undo. (Typing 1-2 as its number instead keeps "
-                                  "it one file holding both.)")
+        self.split_btn = QPushButton("Split into")
+        self.split_btn.setToolTip("IMDb or TMDB count this title as more than one episode? Select it, set how many "
+                                  "(2 to 10) and press this: it is ripped once and cut into that many episode files "
+                                  "at the chapter marks nearest the even cuts. Press it again on any part to undo. "
+                                  "(Typing 1-2 as its number instead keeps it one file holding both.)")
         self.split_btn.clicked.connect(self._split)
         self.split_btn.setEnabled(False)
+        self.split_count = QSpinBox()
+        self.split_count.setRange(2, series.MAX_SPLIT)
+        self.split_count.setValue(2)
+        self.split_count.setSuffix(" episodes")
+        self.split_count.setToolTip("How many episodes the title becomes (at most one per chapter on it)")
+        self.split_count.setEnabled(False)
         self.tree.itemSelectionChanged.connect(self._split_state)
         row.addWidget(self.split_btn)
+        row.addWidget(self.split_count)
         row.addStretch()
         self.problems = QLabel()
         self.problems.setStyleSheet("color: #c0392b")
@@ -331,8 +400,12 @@ class EpisodeReviewDialog(QDialog):
     def _split_state(self):
         p = self._selected_plan()
         undo = p is not None and getattr(p, "split_from", None) is not None
-        self.split_btn.setText("Undo split" if undo else "Split in two")
-        self.split_btn.setEnabled(undo or (p is not None and series.can_split(p)))
+        most = series.split_most(p) if p is not None and not undo else 0
+        self.split_btn.setText("Undo split" if undo else "Split into")
+        self.split_btn.setEnabled(undo or most >= 2)
+        self.split_count.setEnabled(most >= 2)
+        self.split_count.setMaximum(max(most, 2))
+        self.split_count.setVisible(not undo)
 
     def _split(self):
         p = self._selected_plan()
@@ -341,8 +414,8 @@ class EpisodeReviewDialog(QDialog):
         self._read_back()
         if getattr(p, "split_from", None) is not None:
             series.undo_split(self.plans, p)
-        elif series.can_split(p):
-            series.split_plan(self.plans, p)
+        elif series.can_split(p, self.split_count.value()):
+            series.split_plan(self.plans, p, self.split_count.value())
         self._fill()
         self._split_state()
 

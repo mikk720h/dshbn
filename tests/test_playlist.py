@@ -573,6 +573,19 @@ class SplitInReviewTests(unittest.TestCase):
         cuts = [json.loads(Path(str(p) + ".tracks.json").read_text()).get("cut") for p in res.ripped[-2:]]
         self.assertEqual(cuts, [[0, 1150], [1150, 2460]])        # at the mark nearest the middle, however uneven
 
+    def test_split_title_into_four_episode_files(self):
+        def split_last(plans):
+            last = [p for p in plans if p.include and p.kind == "episode"][-1]
+            self.assertEqual(series.split_most(last), 8)              # one episode per chapter at most
+            series.split_plan(plans, last, 4)
+
+        res = pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(mode="series"),
+                                ScriptedUI(edit=split_last))
+        self.assertEqual([Path(j.dst).name[:13] for j in res.jobs],
+                         [f"Show - S07E{n}" for n in range(21, 28)])
+        cuts = [json.loads(Path(str(p) + ".tracks.json").read_text()).get("cut") for p in res.ripped[-4:]]
+        self.assertEqual(cuts, [[0, 700], [700, 1150], [1150, 2000], [2000, 2460]])   # marks nearest even quarters
+
 
 class SplitPlanTests(unittest.TestCase):
     def plans(self):
@@ -601,6 +614,22 @@ class SplitPlanTests(unittest.TestCase):
             p.episode += 1
         series.split_plan(plans, plans[1])
         self.assertEqual([p.episode for p in plans], [21, 22, 23, 24, 25])
+
+    def test_split_into_four_and_back(self):
+        plans = self.plans()
+        pieces = series.split_plan(plans, plans[1], 4)
+        self.assertEqual([p.episode for p in plans], [21, 22, 23, 24, 25, 26, 27])
+        self.assertEqual([p.title.index for p in pieces], [0, 1, 2, 3])
+        series.undo_split(plans, pieces[2])
+        self.assertEqual([p.episode for p in plans], [21, 22, 23, 24])
+
+    def test_how_many_parts(self):
+        plans = self.plans()
+        self.assertTrue(series.can_split(plans[1], 6))
+        self.assertFalse(series.can_split(plans[1], 7))             # more cuts than chapter marks
+        self.assertFalse(series.can_split(plans[1], 11))            # at most 10
+        plans[1].title.attrs[8] = "40"
+        self.assertEqual(series.split_most(plans[1]), 10)
 
     def test_cut_at_the_mark_nearest_the_middle(self):
         self.assertEqual(playlist.nearest_cuts([0, 300, 700, 1150, 1500, 2000], 2460, 2), [1150])

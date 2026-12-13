@@ -219,3 +219,37 @@ def confirm(prompt: str, default: bool = True) -> bool | None:
     if answer is None:
         return None
     return default if not answer else answer.lower().startswith(("y", "j"))
+
+
+def ask_editions(display: str, titles, suggested: dict[int, str]) -> dict[int, tuple[str, int]] | None:
+    """Terminal: what each version of a film is, and its place in Jellyfin's list of versions."""
+    from discrip.pipeline import EDITION_CHOICES
+    from discrip.progress import fmt_duration
+    if not sys.stdin or not sys.stdin.isatty():
+        return None
+    print(f"\n{display} is ripped as {len(titles)} versions. Which is which?")
+    for n, c in enumerate(EDITION_CHOICES, 1):
+        print(f"  {n}  {c}")
+    print(f"  {len(EDITION_CHOICES) + 1}  Another name (you type it)")
+    out = {}
+    for place, t in enumerate(titles, 1):
+        start = suggested.get(t.id, "")
+        while True:
+            answer = ask_text(f"Title {t.id} ({fmt_duration(t.duration)}): number or name", start)
+            if answer is None:
+                return None
+            if answer.isdigit() and 1 <= int(answer) <= len(EDITION_CHOICES):
+                name = EDITION_CHOICES[int(answer) - 1]
+            elif answer.isdigit() and int(answer) == len(EDITION_CHOICES) + 1:
+                name = ask_text("  Its name")
+                if name is None:
+                    return None
+            else:
+                name = answer
+            if name.strip():
+                break
+        where = ask_text(f"  Its place in Jellyfin's list (1 = first, the one that plays)", str(place))
+        if where is None:
+            return None
+        out[t.id] = (name.strip(), int(where) if where.isdigit() else place)
+    return out

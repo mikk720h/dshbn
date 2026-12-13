@@ -21,7 +21,7 @@ from discrip import discplatform, makemkv, pipeline, power, proc, series, sounds
 from discrip.config import Config, load_config
 from discrip.gui.bridge import Bridge, GuiUI, QtLogHandler, Request
 from discrip.gui.dialogs import (AddFilesDialog, EpisodeReviewDialog, ExtraLanguageDialog, SettingsDialog, SubtitleCheckDialog,
-                                 WatchLaterDialog, StartSessionDialog, TitlePickerDialog,
+                                 WatchLaterDialog, StartSessionDialog, TitlePickerDialog, EditionsDialog,
                                  SubtitleLanguageDialog, TrackPickerDialog, TranslateDialog)
 from discrip.jobqueue import DONE, FAILED, PENDING, RUNNING, EncodeQueue, EncodeWorker
 from discrip.logsetup import log
@@ -2219,6 +2219,9 @@ class MainWindow(QMainWindow):
                 question, default = req.args
                 text, ok = QInputDialog.getText(self, "DiscRip", question, text=default)
                 req.result = text if ok else None
+            elif req.kind == "editions":
+                d = EditionsDialog(*req.args, parent=self)
+                req.result = d.answer() if d.exec() == QDialog.Accepted else None
             elif req.kind == "review":
                 plans, show, naming, first, session = req.args
                 d = EpisodeReviewDialog(plans, show, naming, first, session, parent=self)

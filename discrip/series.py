@@ -959,17 +959,27 @@ def renumber(plans: list[EpisodePlan], first_episode: int) -> None:
                 p.episode = None
 
 
-def can_split(plan: EpisodePlan) -> bool:
-    """A title the review can split into two episodes: a whole title (not a piece already) with a
-    chapter mark to cut at."""
+MAX_SPLIT = 10          # the most episodes the review splits one title into
+
+
+def can_split(plan: EpisodePlan, count: int = 2) -> bool:
+    """A title the review can split into `count` episodes: a whole title (not a piece already) with a
+    chapter mark for every cut."""
     from discrip import playlist
-    return plan.kind == "episode" and not isinstance(plan.title, playlist.TitlePart) and plan.title.chapters >= 2
+    return (plan.kind == "episode" and not isinstance(plan.title, playlist.TitlePart) and 2 <= count <= MAX_SPLIT
+            and plan.title.chapters >= count)
+
+
+def split_most(plan: EpisodePlan) -> int:
+    """The most episodes this title can be split into (its chapters, at most MAX_SPLIT); 0 = none."""
+    return min(plan.title.chapters, MAX_SPLIT) if can_split(plan) else 0
 
 
 def split_plan(plans: list[EpisodePlan], plan: EpisodePlan, count: int = 2) -> list[EpisodePlan]:
-    """One title as `count` episodes (IMDb or TMDB count a double episode as two): it is ripped once
-    and cut at the chapter mark nearest the middle. The pieces take the title's number and the next;
-    episodes numbered after it move up by one, unless the title already held both (S07E23-E24).
+    """One title as `count` episodes, 2 to MAX_SPLIT (IMDb or TMDB count a double episode as two, or a
+    title holds four): it is ripped once and cut at the chapter marks nearest the even cuts. The
+    pieces take the title's number and the ones after; episodes numbered after it move up, unless the
+    title already held them all (S07E23-E24).
     Returns the pieces; `undo_split` puts the title back."""
     from discrip import playlist
     pieces = playlist.chapter_parts(plan.title, count)
@@ -1113,15 +1123,58 @@ def episode_name(template: str, show: str, season: int, episode: int, episode_ti
     return re.sub(rf"\s+({_SEPARATORS})\s+(?:{_SEPARATORS}\s+)+", r" \1 ", s)   # "a - - b" -> "a - b"
 
 
-def show_dir(cfg: Config, show: str) -> Path:
-    """<series_dir>/<Show>: the show's own folder."""
-    return Path(cfg.paths.series_dir) / safe_name(show)
+_YEAR_END = re.compile(r"\s*\((\d{4})\)$")
 
 
-def season_dir(cfg: Config, show: str, season: int) -> Path:
+def _bare_show(folder_name: str) -> tuple[str, int | None]:
+    """'Matador (1978) [tmdbid-1234]' -> ('matador', 1978); 'Matador' -> ('matador', None)."""
+    from discrip.naming import strip_id
+    name = strip_id(folder_name).strip()
+    m = _YEAR_END.search(name)
+    return (name[:m.start()] if m else name).strip().casefold(), int(m.group(1)) if m else None
+
+
+def show_name(folder_name: str) -> str:
+    """The show's name from its folder: 'Matador (1978) [tmdbid-1234]' -> 'Matador' (a folder DiscRip
+    named with the ids; their year goes too), 'Firefly (2002)' and 'Matador' stay as they are."""
+    from discrip.naming import strip_id
+    name = strip_id(folder_name).strip()
+    if name != folder_name.strip():
+        name = _YEAR_END.sub("", name).strip() or name
+    return name
+
+
+def show_dir(cfg: Config, show: str, year: int | None = None, tmdb_id: int | None = None) -> Path:
+    """<series_dir>/<Show>: the show's own folder. A new one is named the way Jellyfin finds the show
+    surely, 'Matador (1978) [tmdbid-1234]' ([behavior] folder_ids; the year and id when known). A
+    folder the show already has is kept as it is: 'Matador' or 'Matador (1978) [tmdbid-1234]' (not
+    one of a namesake from another year)."""
+    from discrip.naming import id_tag
+    root = Path(cfg.paths.series_dir)
+    base = safe_name(show)
+    bare, own_year = _bare_show(base)
+    year = own_year or year
+    try:
+        found = [d for d in root.iterdir() if d.is_dir() and _bare_show(d.name)[0] == bare]
+    except OSError:
+        found = []
+    if own_year:            # a name you gave with its year ("Matador (1978)"): only a folder with that year
+        found = [d for d in found if _bare_show(d.name)[1] == own_year]
+    elif year:
+        found = [d for d in found if _bare_show(d.name)[1] in (None, year)]
+    if found:
+        found.sort(key=lambda d: (d.name != base, _bare_show(d.name)[1] is None, d.name))
+        return found[0]
+    if cfg.behavior.folder_ids == "none":
+        return root / base
+    name = base if own_year or not year else f"{base} ({year})"
+    return root / (name + id_tag(cfg.behavior.folder_ids, tmdb_id))
+
+
+def season_dir(cfg: Config, show: str, season: int, year: int | None = None, tmdb_id: int | None = None) -> Path:
     """Where a season's episodes go: the show's folder itself ([series] season_folders = false,
     the default: every episode in one folder named after the show), or its "Season 01" folder."""
-    base = show_dir(cfg, show)
+    base = show_dir(cfg, show, year, tmdb_id)
     return base / f"Season {season:02d}" if cfg.series.season_folders else base
 
 
@@ -1222,15 +1275,16 @@ def disc_with(session: Session, n: int) -> str:
     return ""
 
 
-def staging_dir(cfg: Config, show: str, season: int) -> Path:
+def staging_dir(cfg: Config, show: str, season: int, year: int | None = None, tmdb_id: int | None = None) -> Path:
     """Where encodes wait while their names wait for 'series review' (one folder per season)."""
     if cfg.series.season_folders:
-        return season_dir(cfg, show, season) / ".pending-review"
-    return show_dir(cfg, show) / ".pending-review" / f"S{season:02d}"
+        return season_dir(cfg, show, season, year, tmdb_id) / ".pending-review"
+    return show_dir(cfg, show, year, tmdb_id) / ".pending-review" / f"S{season:02d}"
 
 
-def episode_path(cfg: Config, show: str, plan: EpisodePlan, ext: str) -> Path:
-    season_dir_ = season_dir(cfg, show, plan.season)
+def episode_path(cfg: Config, show: str, plan: EpisodePlan, ext: str, year: int | None = None,
+                 tmdb_id: int | None = None) -> Path:
+    season_dir_ = season_dir(cfg, show, plan.season, year, tmdb_id)
     if plan.kind == "extra":
         name = plan.episode_title or f"{plan.title.source_file or 'title'} {plan.title.id}"
         return season_dir_ / "Extras" / f"{safe_name(name)}.{ext}"

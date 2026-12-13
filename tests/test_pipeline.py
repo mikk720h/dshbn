@@ -1209,6 +1209,8 @@ class SeriesPipelineTests(Base):
         res = self.rip(pipeline.UI())                  # nobody to ask
         self.assertEqual(res.flagged, "episode naming waits for review")
         self.assertTrue(all(".pending-review" in j.dst and j.review for j in res.jobs))
+        # no "Season 01" folder next to the show's loose episodes while they wait (season_folders is off)
+        self.assertTrue(all("Season 01" not in Path(j.dst).parts for j in res.jobs))
         self.run_worker()
         sess = self.store.active()
         entry = sess.pending_review[0]
@@ -1221,6 +1223,7 @@ class SeriesPipelineTests(Base):
         season = self.dir / "tv" / "Matador"
         self.assertEqual(sorted(p.name for p in season.glob("*.mkv")), [f"Matador - S01E0{n}.mkv" for n in range(1, 5)])
         self.assertFalse((season / ".pending-review").exists())        # emptied and removed
+        self.assertFalse((season / "Season 01").exists())
         self.assertEqual(self.store.active().pending_review, [])
 
     def test_mode_movie_flag(self):

@@ -39,6 +39,9 @@ it rips, ejects and encodes in the background while you put in the next one.
 - **Films on two discs** (old DVDs of long films) become part1 and part2, and are joined into one file when
   both are encoded.
 - **The IMDb and TMDB ids in the folder name** (`[imdbid-tt0078748] [tmdbid-348]`), next to the year, so Jellyfin or Plex never mix up namesakes or remakes.
+- **Several cuts of one film become one film in Jellyfin**: click what each version is (Standard,
+  Theatrical, Cinematic, Director's, Extended or Alternative Cut, or type a name) and its place in the list.
+  Jellyfin then shows one film with a version menu, in your order, and plays number 1.
 - **Posters** of the movie or show while it rips and encodes.
 - **An XXX warning before adult films**: choose a short warning video in Settings, and a film TMDB marks
   "adult" gets it joined onto its start after the encode. The **Add XXX warning** button adds it to any film,
@@ -77,9 +80,9 @@ it rips, ejects and encodes in the background while you put in the next one.
   a series.
 - **One episode?** in the review: select two titles you think are one episode between them, and DiscRip
   tells you by their lengths and where they are on the disc.
-- **Split in two** in the review: a title the disc plays as one episode but IMDb or TMDB count as two (a
-  double episode) is ripped once and cut into two episode files at the chapter mark nearest the middle;
-  the episodes after it move up by one. **Undo split** puts it back.
+- **Split into episodes** in the review: a title the disc plays as one episode but IMDb or TMDB count as two
+  or more (up to 10) is ripped once and cut into that many episode files at the chapter marks nearest the
+  even cuts; the episodes after it move up. **Undo split** puts it back.
 - **A DVD's episodes come off the disc in one go**: one MakeMKV run for the whole disc instead of one per
   episode, so MakeMKV checks the disc once (minutes saved on some DVDs). Each episode is still checked on
   its own, and one that doesn't check out is ripped again by itself.
@@ -100,6 +103,8 @@ it rips, ejects and encodes in the background while you put in the next one.
   `S1.E1 ∙ Shito, Shuurai (Angel Attack).mkv`. The file name pattern is yours to choose.
 - **One folder per show**: every episode goes straight into `TV/<Show>/`, no `Season 01` folders
   (`[series] season_folders = true` brings them back).
+- **The show's folder has its year and TMDB id** (`TV/Matador (1978) [tmdbid-1234]/`), so Jellyfin never
+  mixes up a show with a remake. A show you already have keeps its folder.
 - **Rename what you already have**: `discrip retitle` gives the episodes in your TV folder the same names
   (preview first, undo afterwards).
 
@@ -280,7 +285,7 @@ be named, run `discrip series review` afterwards to name its episodes.
   default); then it's kept, also after a restart.
 - **Shut down when done** and **e-mail me when done** tick boxes, a tray icon and notifications.
 - When it can't decide, a title picker or an episode list you can reorder and edit, with notes such as
-  which film names were found, **One episode?** and **Split in two** for a double episode.
+  which film names were found, **One episode?** and **Split into** for a title holding several episodes.
 - **File → Settings** edits your config, light or dark look included.
 
 **The Studio window** (from v0.7.0): the buttons along the top, your drives, the encode queue, recent
@@ -327,7 +332,8 @@ settings, or `--classic` on an old shortcut, is simply ignored.
 - **"The drive couldn't read part of … while it was scanned":** a dirty or scratched spot made the drive
   give up partway, and episodes went missing. Take the disc out, wipe it with a soft cloth from the middle
   outwards, put it back in and press **Rip** to scan it again. If all its titles show up, rip as usual.
-- **One title is two episodes on IMDb:** select it in the episode review and press **Split in two**, or
+- **One title is two or more episodes on IMDb:** select it in the episode review, set the number and press
+  **Split into**, or
   type `23-24` as its number to keep it one file holding both.
 - **Wrong name or no name:** run `discrip scan` to see where the name came from, then rip with
   `--name "Title (Year)"`, or use **Rename…** in the desktop app afterwards.

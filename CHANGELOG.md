@@ -2,6 +2,27 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.12.0 — 2026-12-13
+
+### Added
+- **Pick which version is which.** When a film is ripped as more than one version (a theatrical cut and a
+  director's cut), a window asks what each one is: click *Standard Cut*, *Theatrical Cut*, *Cinematic Cut*,
+  *Director's Cut*, *Extended Cut* or *Alternative Cut*, or **Another name…** to type one. **Place** sets the
+  order Jellyfin lists them in; number 1 is the one that plays. The terminal asks the same.
+- **Split a title into up to 10 episodes.** **Split in two** in the episode review is now **Split into**
+  with a number next to it: 2 to start with, up to 10 (and no more than the title has chapters), for a title
+  that holds four episodes in one. It is cut at the chapter marks nearest the even cuts.
+- **Show folders get their year and TMDB id**, `TV/Matador (1978) [tmdbid-1234]/`, like film folders, so
+  Jellyfin can't mix a show up with a remake or a namesake. A show you already have a folder for keeps it.
+
+### Fixed
+- **Versions of one film showed up as separate films in Jellyfin.** With the ids in the folder name, the
+  files of a film's versions now start with the folder's whole name too (`Alien (1979) [imdbid-…]
+  [tmdbid-348] - 1. Director's Cut.mkv`), which is what Jellyfin needs to show them as one film.
+- **No stray `Season 01` folder while episodes wait for review.** The files waiting for their names were put
+  in `Show/Season 01/.pending-review/`, even with season folders off; they now wait in
+  `Show/.pending-review/S01/`. This also lets **Rename** move episodes that are still waiting for review.
+
 ## v0.11.0 — 2026-12-12
 
 ### Added

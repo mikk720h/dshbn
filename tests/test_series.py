@@ -218,6 +218,38 @@ class NamingTests(unittest.TestCase):
             self.assertEqual(series.staging_dir(seasons, "Show", 1), Path(d) / "tv" / "Show" / "Season 01" / ".pending-review")
             self.assertEqual(series.staging_dir(cfg, "Show", 2), Path(d) / "tv" / "Show" / ".pending-review" / "S02")
 
+    def test_new_show_folder_gets_year_and_id(self):
+        # Jellyfin can't mix up the show with a namesake: 'Matador (1978) [tmdbid-1234]'
+        with tempfile.TemporaryDirectory() as d:
+            cfg = make_config(Path(d))
+            ep = EpisodePlan(make_title(0, 2600), True, 1, 3, "Title")
+            self.assertEqual(episode_path(cfg, "Matador", ep, "mkv", 1978, 1234),
+                             Path(d) / "tv" / "Matador (1978) [tmdbid-1234]" / "Matador - S01E03 - Title.mkv")
+            self.assertEqual(series.show_dir(cfg, "Matador", 1978), Path(d) / "tv" / "Matador (1978)")
+            self.assertEqual(series.show_dir(cfg, "Firefly (2002)", 2002, 1437),
+                             Path(d) / "tv" / "Firefly (2002) [tmdbid-1437]")
+            plain = make_config(Path(d), behavior={"folder_ids": "none"})
+            self.assertEqual(series.show_dir(plain, "Matador", 1978, 1234), Path(d) / "tv" / "Matador")
+
+    def test_a_shows_existing_folder_is_kept(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = make_config(Path(d))
+            (Path(d) / "tv" / "Matador").mkdir(parents=True)               # ripped before this change
+            self.assertEqual(series.show_dir(cfg, "Matador", 1978, 1234), Path(d) / "tv" / "Matador")
+            tagged = Path(d) / "tv" / "Firefly (2002) [tmdbid-1437]"
+            tagged.mkdir()
+            self.assertEqual(series.show_dir(cfg, "Firefly"), tagged)       # found without the ids too
+            self.assertEqual(series.show_dir(cfg, "firefly", 2002, 1437), tagged)
+            # a namesake from another year is another show
+            self.assertEqual(series.show_dir(cfg, "Firefly", 2030, 99), Path(d) / "tv" / "Firefly (2030) [tmdbid-99]")
+            # renamed to a name with its year: that folder, not the one without (the episodes move)
+            self.assertEqual(series.show_dir(cfg, "Matador (1978)"), Path(d) / "tv" / "Matador (1978)")
+
+    def test_show_name_from_its_folder(self):
+        self.assertEqual(series.show_name("Matador (1978) [tmdbid-1234]"), "Matador")
+        self.assertEqual(series.show_name("Firefly (2002)"), "Firefly (2002)")
+        self.assertEqual(series.show_name("Matador"), "Matador")
+
 
 class TMDBTests(unittest.TestCase):
     def test_lookup_once_and_titles_follow_numbers(self):

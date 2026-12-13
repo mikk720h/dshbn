@@ -47,6 +47,11 @@ class UI:
     def ask_text(self, question: str, default: str = "") -> str | None:
         return None
 
+    def ask_editions(self, display: str, titles: list, suggested: dict[int, str]) -> dict[int, tuple[str, int]] | None:
+        """Several versions of one film: {title id: (version name, place in the list, 1 = first)}.
+        `suggested` is each title's name to begin with. None = nobody to ask."""
+        return None
+
     def ask_languages(self, question: str, offered: list, suggested: list[str]) -> list[str] | None:
         """Which of `offered` [(code, has audio, has subtitles)] to keep on this disc too: entries like
         "jpn" (audio and subtitles), "jpn/a" (audio), "jpn/s" (subtitles); [] = none, None = nobody to
@@ -1066,6 +1071,44 @@ def backup_name(cfg, sc, pick):
     return found
 
 
+EDITION_CHOICES = ("Standard Cut", "Theatrical Cut", "Cinematic Cut", "Director's Cut", "Extended Cut",
+                   "Alternative Cut")
+
+
+def suggest_edition(known: str, first: bool) -> str:
+    """The choice a version starts on in the question: TheDiscDB's name put in a choice's words when it
+    is one ("Theatrical Release" -> Theatrical Cut), else TheDiscDB's own name; Standard Cut for the
+    first title and Director's Cut for the others when TheDiscDB knows nothing."""
+    k = (known or "").casefold()
+    for word, choice in (("director", "Director's Cut"), ("extended", "Extended Cut"), ("theatrical", "Theatrical Cut"),
+                         ("cinema", "Cinematic Cut"), ("alternat", "Alternative Cut"), ("standard", "Standard Cut")):
+        if word in k:
+            return choice
+    return known.strip() if known and known.strip() else ("Standard Cut" if first else "Director's Cut")
+
+
+def name_editions(ui, display: str, titles: list, editions: dict[int, str]) -> dict[int, str]:
+    """A film ripped as more than one title (several cuts): ask what each version is (Standard Cut,
+    Director's Cut, ... or a name you type) and in which order Jellyfin should list them. The order
+    goes into the names, '1. Standard Cut', '2. Director's Cut': Jellyfin sorts a film's versions by
+    name and plays the first. Every file starts with the folder's whole name (plan_movie_outputs).
+    Nobody to ask (Watch): TheDiscDB's names, or the first title is the standard version and the rest
+    are 'title N'."""
+    if len(titles) < 2:
+        return editions
+    suggested = {t.id: suggest_edition(editions.get(t.id, ""), i == 0) for i, t in enumerate(titles)}
+    answer = ui.ask_editions(display, titles, suggested)
+    if not answer:
+        return editions
+    order = sorted(titles, key=lambda t: (answer.get(t.id, ("", 99))[1], titles.index(t)))
+    out = dict(editions)
+    for n, t in enumerate(order, 1):
+        label = (answer.get(t.id, ("", 0))[0] or "").strip() or f"title {t.id}"
+        out[t.id] = f"{n}. {label}"
+        log.info("%s: title %d is version %s", display, t.id, out[t.id])
+    return out
+
+
 def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
     from discrip import shorts
     # a disc of short films only (Pixar Short Films Collection): every short is a film of its own
@@ -1108,6 +1151,7 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
     if db:
         for tid, dt in match_db_titles(sc.info, db).items():
             editions[tid] = edition_label(dt.item_title, db.media_title, db.year)
+    editions = name_editions(ui, display, pick.titles, editions)
     n_films = (1 if pick.titles else 0) + len(films)       # a collection of shorts has no main film
     note = f"film 1 of {n_films}" if films else ""
     ui.disc_identified(title_name or display, year, "movie", note)
@@ -1679,8 +1723,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
     choices = {p.title.id: chooser.choose(p.title) for p in todo}   # same layout on every episode: asks once
     pending_entry = {"disc_key": key, "label": sc.label, "plans": []}
     def staging_for(s):
-        return Path(cfg.paths.series_dir) / safe_name(s.show) / f"Season {s.season:02d}" / ".pending-review" / \
-            safe_name(sc.label or key)
+        return series.staging_dir(cfg, s.show, s.season, s.year, s.tmdb_id) / safe_name(sc.label or key)
     staging = staging_for(session)
     disc_note = f"disc {sc.db.disc_index} of {sc.db.disc_count}" if sc.db and sc.db.disc_count else ""
     if tools.mkvmerge is None and any(isinstance(p.title, playlist.TitlePart) for p in todo):
@@ -1700,7 +1743,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
                 ui.disc_identified(film["name"], film["year"], "movie", film["note"])
             ui.rip_started(film["display"], i, len(todo))
         else:
-            final = series.episode_path(cfg, session.show, plan, ext)
+            final = series.episode_path(cfg, session.show, plan, ext, session.year, session.tmdb_id)
             dst = staging / final.name if hold else final
             ui.rip_started(f"{session.show} {plan.code}", i, len(todo))
         what = film["display"] if film else f"{session.show} {plan.code} (title {plan.title.id})"
@@ -1740,7 +1783,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
             staging = staging_for(session)
             ui.disc_identified(session.show, session.year, "tv", disc_note)
             if not film:
-                final = series.episode_path(cfg, session.show, plan, ext)
+                final = series.episode_path(cfg, session.show, plan, ext, session.year, session.tmdb_id)
                 dst = staging / final.name if hold else final
         if film:
             job = Job(src=str(raw), dst=str(dst), preset_file=str(film["preset_file"]),
@@ -1995,7 +2038,7 @@ def apply_review(cfg: Config, queue: EncodeQueue, session: series.Session, entry
         # keep the file type the encode was planned with (with "auto" it depends on the preset)
         ext = Path(job.dst).suffix.lstrip(".") if job and Path(job.dst).suffix else \
             handbrake.output_ext_for(cfg.handbrake.output_ext, *cfg.handbrake.series_preset(None))
-        final = series.episode_path(cfg, session.show, plan, ext)
+        final = series.episode_path(cfg, session.show, plan, ext, session.year, session.tmdb_id)
         if not plan.include:
             messages.append(f"{plan.title.source_file}: unticked, left in place ({job.dst if job else e['raw']})")
             continue
@@ -2026,8 +2069,10 @@ def apply_review(cfg: Config, queue: EncodeQueue, session: series.Session, entry
                           "kind": p.kind}
                          for p in plans if p.include]})
     staging = series.staging_dir(cfg, session.show, session.season)
+    show_folder = series.show_dir(cfg, session.show)
     for d in sorted(staging.glob("**/*"), reverse=True) + [staging, staging.parent]:
-        if d.is_dir() and not any(d.iterdir()) and d.name not in ("", safe_name(session.show))                 and d != Path(cfg.paths.series_dir):
+        if d.is_dir() and not any(d.iterdir()) and d.name != "" and d != show_folder \
+                and d != Path(cfg.paths.series_dir):
             d.rmdir()
     return messages
 
@@ -2375,9 +2420,9 @@ def switch_show(cfg: Config, queue: EncodeQueue | None, store: series.SessionSto
         plan = series.EpisodePlan(None, True, season, first, titles_for(range(first, (last or first) + 1)),
                                   episode_last=last)
         dst = Path(job.dst)
-        final = series.episode_path(cfg, new.show, plan, dst.suffix.lstrip(".") or "mkv")
+        final = series.episode_path(cfg, new.show, plan, dst.suffix.lstrip(".") or "mkv", new.year, new.tmdb_id)
         held = job.status == HELD or bool(job.review) or ".pending-review" in dst.parts
-        new_dst = series.staging_dir(cfg, new.show, season) / final.name if held else final
+        new_dst = series.staging_dir(cfg, new.show, season, new.year, new.tmdb_id) / final.name if held else final
         label = f"{new.show} {plan.code}" + (f" {plan.episode_title}" if plan.episode_title else "")
         changes.append({"job": job, "dst": new_dst, "label": label, "tag": _episode_title_tag(new, plan),
                         "levels": levels, "move": job.status == DONE and dst.is_file() and new_dst != dst})

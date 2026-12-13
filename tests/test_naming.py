@@ -67,8 +67,24 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(edition_label("Alien Director's Cut", "Alien", 1979), "Director's Cut")
         t1, t2 = make_title(1, 7000), make_title(2, 6900)
         out = plan_movie_outputs(Path("/m"), "Alien (1979)", "mkv", [t1, t2], {1: "Theatrical Release"})
-        self.assertEqual([p.name for _, p in out], ["Alien (1979) - Theatrical Release.mkv", "Alien (1979) - title 2.mkv"])
+        self.assertEqual([p.name for _, p in out], ["Alien (1979) - Theatrical Release.mkv", "Alien (1979).mkv"])
         self.assertEqual({p.parent for _, p in out}, {Path("/m/Alien (1979)")})
+
+    def test_editions_carry_the_folders_whole_name(self):
+        # Jellyfin groups cuts as versions of one film only when every file starts with the folder's name
+        t1, t2, t3 = make_title(1, 7000), make_title(2, 8000), make_title(3, 6000)
+        tag = " [imdbid-tt0078748] [tmdbid-348]"
+        out = plan_movie_outputs(Path("/m"), "Alien (1979)", "mkv", [t1, t2, t3],
+                                 {1: "", 2: "Director's Cut"}, tag)
+        folder = "Alien (1979)" + tag
+        self.assertEqual({p.parent.name for _, p in out}, {folder})
+        self.assertEqual([p.name for _, p in out], [f"{folder}.mkv", f"{folder} - Director's Cut.mkv",
+                                                    f"{folder} - title 3.mkv"])
+
+    def test_one_standard_version_only(self):
+        t1, t2 = make_title(1, 7000), make_title(2, 8000)
+        out = plan_movie_outputs(Path("/m"), "Alien (1979)", "mkv", [t1, t2], {})
+        self.assertEqual([p.name for _, p in out], ["Alien (1979).mkv", "Alien (1979) - title 2.mkv"])
 
 
 
@@ -125,6 +141,52 @@ class LabelInitialsTests(unittest.TestCase):
         self.assertEqual(clean_label("STORMVARSEL_SCN"), "Stormvarsel")   # SCN: Scandinavian
         for words in ("THE_MATRIX", "ALIEN", "HEROES", "UP", "STAR_WARS_1977", ""):
             self.assertEqual(label_initials(words), "", words)
+
+
+class NameEditionsTests(unittest.TestCase):
+    class UI:
+        def __init__(self, answer):
+            self.answer, self.suggested = answer, None
+
+        def ask_editions(self, display, titles, suggested):
+            self.suggested = suggested
+            return self.answer
+
+    def test_you_pick_the_versions_and_their_order(self):
+        from discrip.pipeline import name_editions
+        t1, t2, t3 = make_title(1, 7000), make_title(2, 8000), make_title(3, 7500)
+        ui = self.UI({1: ("Theatrical Cut", 2), 2: ("Director's Cut", 1), 3: ("Workprint", 3)})
+        out = name_editions(ui, "Alien (1979)", [t1, t2, t3], {1: "Theatrical Release"})
+        self.assertEqual(ui.suggested, {1: "Theatrical Cut", 2: "Director's Cut", 3: "Director's Cut"})
+        # the place goes into the name: Jellyfin lists a film's versions by name and plays the first
+        self.assertEqual(out, {1: "2. Theatrical Cut", 2: "1. Director's Cut", 3: "3. Workprint"})
+        files = [p.name for _, p in plan_movie_outputs(Path("/m"), "Alien (1979)", "mkv", [t1, t2, t3], out,
+                                                       " [tmdbid-348]")]
+        self.assertEqual(sorted(files)[0], "Alien (1979) [tmdbid-348] - 1. Director's Cut.mkv")
+
+    def test_same_place_twice_keeps_the_rows_order(self):
+        from discrip.pipeline import name_editions
+        t1, t2 = make_title(1, 7000), make_title(2, 8000)
+        out = name_editions(self.UI({1: ("Standard Cut", 1), 2: ("Extended Cut", 1)}), "X", [t1, t2], {})
+        self.assertEqual(out, {1: "1. Standard Cut", 2: "2. Extended Cut"})
+
+    def test_nobody_to_ask_keeps_thediscdbs_names(self):
+        from discrip.pipeline import name_editions
+        t1, t2 = make_title(1, 7000), make_title(2, 8000)
+        self.assertEqual(name_editions(self.UI(None), "Alien (1979)", [t1, t2], {1: "Theatrical"}), {1: "Theatrical"})
+
+    def test_one_title_is_not_asked(self):
+        from discrip.pipeline import name_editions
+        ui = self.UI({1: ("x", 1)})
+        self.assertEqual(name_editions(ui, "Alien (1979)", [make_title(1, 7000)], {}), {})
+        self.assertIsNone(ui.suggested)
+
+    def test_suggestions(self):
+        from discrip.pipeline import suggest_edition
+        self.assertEqual(suggest_edition("Director's Cut", False), "Director's Cut")
+        self.assertEqual(suggest_edition("Extended Edition", False), "Extended Cut")
+        self.assertEqual(suggest_edition("Final Cut", False), "Final Cut")        # TheDiscDB's own name
+        self.assertEqual(suggest_edition("", True), "Standard Cut")
 
 
 if __name__ == "__main__":

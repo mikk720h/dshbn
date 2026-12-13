@@ -139,6 +139,11 @@ class TerminalUI(UI):
         self.finish()
         return cliui.ask_text(question, default)
 
+    def ask_editions(self, display, titles, suggested):
+        from discrip import cliui
+        self.finish()
+        return cliui.ask_editions(display, titles, suggested)
+
     def review_episodes(self, plans, show, naming, first_episode, session):
         from discrip import cliui
         self.finish()

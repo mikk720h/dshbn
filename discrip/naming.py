@@ -162,16 +162,25 @@ def strip_id(folder_name: str) -> str:
 
 def plan_movie_outputs(output_dir: Path, name: str, ext: str, titles: list, editions: dict[int, str],
                        tag: str = "") -> list[tuple[object, Path]]:
-    """[(title, destination)] — one movie folder ('Alien (1979)', plus `tag`, e.g. ' [tmdbid-348]');
-    several titles get ' - <edition>' suffixes."""
+    """[(title, destination)] — one movie folder ('Alien (1979)', plus `tag`, e.g. ' [tmdbid-348]').
+
+    One title: 'Alien (1979) [tmdbid-348]/Alien (1979).mkv'. Several titles (cuts of one film): every
+    file starts with the whole folder name, ids included, the way Jellyfin groups versions of one film:
+    'Alien (1979) [tmdbid-348] - Director's Cut.mkv'. A title whose edition is "" is the standard
+    version and is named exactly like the folder (only the first one; another gets 'title N')."""
     folder = Path(output_dir) / (safe_name(name) + tag)
     if len(titles) == 1:
         return [(titles[0], folder / f"{safe_name(name)}.{ext}")]
+    base = folder.name
     out = []
     used: set[str] = set()
     for t in titles:
-        suffix = editions.get(t.id) or f"title {t.id}"
-        fname = safe_name(f"{name} - {suffix}")
+        suffix = (editions.get(t.id) or "").strip()
+        if suffix and safe_name(suffix).lower() == base.lower():
+            suffix = ""
+        if not suffix and base in used:
+            suffix = f"title {t.id}"
+        fname = safe_name(f"{base} - {suffix}") if suffix else base
         while fname in used:
             fname = safe_name(f"{fname} - {t.id}")
         used.add(fname)

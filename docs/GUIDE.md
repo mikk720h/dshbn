@@ -207,6 +207,16 @@ A movie's folder also gets its IMDb and TMDB ids next to the year, `Alien (1979)
 (Jellyfin's style; `[behavior] folder_ids = "plex"` writes `{imdb-tt0078748} {tmdb-348}`, `"none"` leaves them out),
 so the media server can't mix it up with a remake or a film of the same name. The IMDb number comes from TMDB, or
 from IMDb's own data files (same name and year) when there is no TMDB key. Renaming a film (**Rename…**) drops the old id with the old name.
+**Several versions of one film** (a theatrical cut and a director's cut on one disc, or titles you picked
+yourself): DiscRip asks which version is which. Click *Standard Cut*, *Theatrical Cut*, *Cinematic Cut*,
+*Director's Cut*, *Extended Cut* or *Alternative Cut*, or **Another name…** to type one; TheDiscDB's names are
+picked to begin with when it knows them. **Place** is the order Jellyfin lists them in: 1 is first and is the
+one that plays when you press Play. The place goes into the name, because Jellyfin sorts a film's versions by
+name. Every file starts with the folder's whole name, ids included, which is how Jellyfin shows them as one
+film with a choice of version instead of two films:
+`Alien (1979) [imdbid-tt0078748] [tmdbid-348]/Alien (1979) [imdbid-tt0078748] [tmdbid-348] - 1. Director's Cut.mkv`
+and `… [tmdbid-348] - 2. Theatrical Cut.mkv`. In Watch mode nobody is asked: TheDiscDB's names are used, or the
+first title is the standard version and the others are named *title N*.
 The raw MKV is deleted only after the encode is **verified** (it exists, has the right length and the right
 tracks). If verification fails, the encode is kept as `*.CHECK-ME.mkv` and the raw file stays.
 
@@ -541,11 +551,12 @@ More about series discs:
   86-minute pilot *Serenity* looks like two episodes (it's twice as long); type `1` and it is one episode,
   so *The Train Job* can be 2 (the DVD order, see *Episode names and titles*). **Renumber in list order**
   numbers every ticked row from **First episode** when you want that instead.
-* **Split in two.** A title the disc plays as one episode but IMDb or TMDB count as two (a double episode):
-  select it and press **Split in two**. It becomes two rows with the title's number and the next, and the
-  episodes after it move up by one. It is ripped once and cut into two files at the chapter mark nearest the
-  middle (however uneven the halves). **Undo split** on either row puts it back. To keep it one file holding
-  both instead, type `23-24` as its number.
+* **Split into episodes.** A title the disc plays as one episode but IMDb or TMDB count as two or more (a
+  double episode, or four episodes in one): select it, set how many episodes next to **Split into** (2 to start
+  with, up to 10, and no more than the title has chapters) and press it. It becomes that many rows with the
+  title's number and the ones after, and the episodes after it move up. It is ripped once and cut into that
+  many files at the chapter marks nearest the even cuts (however uneven the parts). **Undo split** on any row
+  puts it back. To keep it one file holding both instead, type `23-24` as its number.
 * **Length check.** An episode more than 20% longer or shorter than the disc's usual episode gets a note
   ("check: 52 min, 21% longer than the others"), so you look at it before ripping. A file holding two
   episodes is compared against twice the usual length, so a double-length pilot doesn't make the others look
@@ -576,6 +587,9 @@ More about series discs:
   (`TV/Matador/Matador - S02E01 - ….mkv`); Plex and Jellyfin read the season from the `S02E01` in the name.
   `[series] season_folders = true` (Settings → Identify & series) puts each season in its own `Season 01`
   folder instead. Episodes you ripped earlier stay where they are.
+* **The show's folder has its year and TMDB id**, `TV/Matador (1978) [tmdbid-1234]/`, so Jellyfin can't mix
+  the show up with a remake or another show of the same name (`[behavior] folder_ids`, as for films; `"none"`
+  leaves them out). A show you already have a folder for keeps that folder, with or without the ids.
 * **Films in a series box** are filed as movies under their own names (see *How the film's name is found*).
   The episode review notes for each film which name was found (you confirm it after **Rip these**) or that
   none was, so you type it.
