@@ -104,24 +104,78 @@ def _srt_text(path: Path) -> str:
 OCR_TIMEOUT = 180      # seconds per track: Subtitle Edit never holds up a rip for longer
 
 
-def _ocr(subtitleedit: Tool, files: list[Path], out: Path) -> None:
+OCR_AT_ONCE = 8         # Subtitle Edit copies reading tracks at the same time
+
+
+def _ocr_one(subtitleedit: Tool, f: Path, out: Path) -> bool:
+    """One track to text in `out`; True when its .srt came out."""
     import subprocess
-    for f in files:
-        try:
-            proc.capture(subtitleedit.cmd("/convert", f, "srt", "/ocrengine:tesseract", f"/outputfolder:{out}",
-                                          "/overwrite"), timeout=OCR_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            log.warning("Subtitle Edit took more than %d s to read %s: skipped", OCR_TIMEOUT, f.name)
+    try:
+        proc.capture(subtitleedit.cmd("/convert", f, "srt", "/ocrengine:tesseract", f"/outputfolder:{out}",
+                                      "/overwrite"), timeout=OCR_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        log.warning("Subtitle Edit took more than %d s to read %s: skipped", OCR_TIMEOUT, f.name)
+        return False
+    return (out / (f.stem + ".srt")).exists()
+
+
+def _ocr(subtitleedit: Tool, files: list[Path], out: Path, on_track=None) -> None:
+    """Every track to text in `out` (<name>.srt), several Subtitle Edit copies at once (each in its own
+    folder, so they can't trip over each other's files): about 40 s a track one by one, so 8 tracks
+    took 5 minutes. A track that comes back without text is read again on its own, in case running
+    at once is what spoilt it. on_track(done, total) as tracks finish, for the rip bar."""
+    import os
+    import shutil
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    total, done = len(files), 0
+    if on_track:
+        on_track(0, total)
+    at_once = max(1, min(OCR_AT_ONCE, total, os.cpu_count() or 1))
+    own = {f: out / f"_{i}" for i, f in enumerate(files)}
+    for d in own.values():
+        d.mkdir(parents=True, exist_ok=True)
+    again = []
+    with ThreadPoolExecutor(max_workers=at_once) as pool:
+        jobs = {pool.submit(_ocr_one, subtitleedit, f, own[f]): f for f in files}
+        for job in as_completed(jobs):
+            f = jobs[job]
+            try:
+                ok = job.result()
+            except Exception as exc:  # noqa: BLE001 - one track must not stop the others
+                log.info("Subtitle Edit couldn't read %s: %s", f.name, exc)
+                ok = False
+            if ok:
+                done += 1
+                if on_track:
+                    on_track(done, total)
+            else:
+                again.append(f)
+    if again and at_once > 1:
+        log.info("Reading %d subtitle track(s) again one at a time: %s", len(again), ", ".join(f.name for f in again))
+    for f in again if at_once > 1 else []:
+        _ocr_one(subtitleedit, f, own[f])
+        done += 1
+        if on_track:
+            on_track(done, total)
+    for f, d in own.items():
+        srt = d / (f.stem + ".srt")
+        if srt.exists():
+            srt.replace(out / srt.name)
+        shutil.rmtree(d, ignore_errors=True)
+    if on_track and done < total:
+        on_track(total, total)
 
 
 _EXT = {"VOBSUB": ".sub", "HDMVPGS": ".sup", "PGS": ".sup", "SUBRIP": ".srt", "SUBRIP/SRT": ".srt"}
 
 
 def check_tracks(mkvmerge: Tool, subtitleedit: Tool | None, src: Path, tracks: list[tuple[int, str]],
-                 duration: float | None = None, only: set[int] | None = None) -> dict[int, Guess]:
+                 duration: float | None = None, only: set[int] | None = None,
+                 on_track=None) -> dict[int, Guess]:
     """{mkvmerge track id: Guess} for the subtitle tracks of src. tracks: every subtitle track of
     src in file order, [(track id, mkvmerge codec)]; only: the ids to read (None = all). Empty
-    when it can't be done (no Subtitle Edit, nothing read)."""
+    when it can't be done (no Subtitle Edit, nothing read). on_track(done, total): as each picture
+    track is read (about 40 s a track), for the rip bar."""
     if subtitleedit is None or not tracks or (only is not None and not only):
         return {}
     start = SAMPLE_START
@@ -158,7 +212,7 @@ def check_tracks(mkvmerge: Tool, subtitleedit: Tool | None, src: Path, tracks: l
         if pictures:
             out = tmp / "text"
             out.mkdir()
-            _ocr(subtitleedit, pictures, out)
+            _ocr(subtitleedit, pictures, out, on_track)
         for tid, f in files.items():
             srt = f if f.suffix == ".srt" else tmp / "text" / (f.stem + ".srt")
             if srt.exists():

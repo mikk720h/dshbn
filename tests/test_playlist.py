@@ -573,6 +573,22 @@ class SplitInReviewTests(unittest.TestCase):
         cuts = [json.loads(Path(str(p) + ".tracks.json").read_text()).get("cut") for p in res.ripped[-2:]]
         self.assertEqual(cuts, [[0, 1150], [1150, 2460]])        # at the mark nearest the middle, however uneven
 
+    def test_steps_after_the_rip_are_shown(self):
+        # between the rip's 100% and the cut, the bar says what runs (it looked stuck at 100% before)
+        steps = []
+
+        class UI(ScriptedUI):
+            def rip_step(self, status):
+                steps.append(status)
+
+        def split_last(plans):
+            series.split_plan(plans, [p for p in plans if p.include and p.kind == "episode"][-1], 2)
+
+        pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(mode="series"), UI(edit=split_last))
+        self.assertTrue(any(s.startswith("Checking the rip of title") and "2 episodes" in s for s in steps), steps)
+        self.assertTrue(any("chapter marks" in s for s in steps), steps)
+        self.assertTrue(any(s.startswith("Checking part 2 of 2") for s in steps), steps)
+
     def test_split_title_into_four_episode_files(self):
         def split_last(plans):
             last = [p for p in plans if p.include and p.kind == "episode"][-1]

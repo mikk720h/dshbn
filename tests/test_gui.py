@@ -194,6 +194,14 @@ poll_interval_seconds = 2
         self.assertEqual(sorted(x.name for x in new.glob("*.mkv")),
                          [f"Matador (1978) - S01E0{n}.mkv" for n in (1, 2, 3)])
 
+    def test_a_step_after_the_rip_is_shown_on_the_bar(self):
+        self.win.on_rip_progress(1.0, "Ripping")
+        self.win.on_rip_progress(-1.0, "Checking the rip of title 6 before it is cut into 2 episodes…")
+        self.assertIn("now: Checking the rip of title 6", self.win.rip_bar.format())
+        self.win.on_rip_progress(0.25, "Checking subtitle languages: 2 of 8 tracks read")
+        self.assertIn("2 of 8 tracks read", self.win.rip_bar.format())
+        self.assertEqual(self.win.rip_bar.value(), 250)
+
     def test_queue_buttons(self):
         from discrip.jobqueue import FAILED, Job
         q = self.win.queue

@@ -2,6 +2,16 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.12.1 — 2026-12-13
+
+### Fixed
+- **The rip bar looked stuck at 100% before a title was cut into episodes.** The steps between the rip and
+  the cut now show on the bar: checking the rip, reading the subtitles and chapter marks, and *"Checking
+  subtitle languages: 3 of 8 tracks read"*, then *"Cutting into 2 episodes"*.
+- **The subtitle language check is much faster.** Subtitle Edit now reads up to 8 tracks at the same time
+  instead of one after another (about 40 seconds a track): a DVD with 8 subtitle tracks waited about
+  4 minutes before each cut. A track that comes back without text is read again on its own.
+
 ## v0.12.0 — 2026-12-13
 
 ### Added

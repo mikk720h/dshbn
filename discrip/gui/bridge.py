@@ -101,6 +101,9 @@ class GuiUI(UI):
     def rip_progress(self, fraction, status):
         self.bridge.rip_progress.emit(fraction, status)
 
+    def rip_step(self, status):
+        self.bridge.rip_progress.emit(-1.0, status)      # < 0: a step without progress (see on_rip_progress)
+
 
 class QtLogHandler(logging.Handler):
     def __init__(self, bridge: Bridge):

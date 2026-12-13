@@ -74,6 +74,11 @@ class UI:
     def rip_progress(self, fraction: float, status: str) -> None:
         pass
 
+    def rip_step(self, status: str) -> None:
+        """A step after the rip that has no progress of its own (checking the rip, reading its
+        subtitles or chapters before it is cut): say what is going on, so the bar isn't stuck at 100%."""
+        pass
+
     def rip_eta(self, seconds: float | None) -> None:
         """Time left for the title being ripped, the drive's pauses left out of its speed. Comes
         right before the rip_progress call it belongs to."""
@@ -722,6 +727,21 @@ def subtitle_evidence(cfg: Config, tools: Toolset, path: Path) -> tuple[dict | N
     return {r.number: r.lines for r in reports if r.read}, dubmatch.timing_scores(tools.mkvmerge, path, reports)
 
 
+def _step(ui: UI, status: str) -> None:
+    """Say on the rip bar (and in the log) what runs now, for a step with no progress of its own."""
+    log.info("%s", status)
+    show = getattr(ui, "rip_step", None)        # a UI made before rip_step existed has none
+    if show is not None:
+        ui.rip_eta(None)
+        show(status)
+
+
+def what_piece(part, todo) -> str:
+    """'episode 2 of 4' for a piece of a title cut into several."""
+    n = sum(1 for p in todo if isinstance(p.title, playlist.TitlePart) and p.title.parent_id == part.parent_id)
+    return f"part {part.index + 1} of {n}" if n else f"part {part.index + 1}"
+
+
 def _rip_piece(cfg: Config, tools: Toolset, sc, part, todo, raw_dir: Path, extra: list[str], ui: UI,
                choice: tracks.TrackChoice | None, cut: dict, parts: dict | None = None)         -> tuple[Path, tracks.TrackChoice | None]:
     """A piece of a title that holds several episodes: the first piece rips the whole title once and
@@ -748,6 +768,8 @@ def _rip_piece(cfg: Config, tools: Toolset, sc, part, todo, raw_dir: Path, extra
             whole = _rip_with_retry(cfg, tools, sc, parent, raw_dir, rip_args, ui)
         rawdir.keep(whole)                  # a whole rip survives a failed or cancelled cut: cut it again
         check_cancel(ui)
+        n_what = f"{len(wanted)} {what}s"
+        _step(ui, f"Checking the rip of title {parent.id} before it is cut into {n_what}…")
         try:
             probe = verify_probe(whole, cfg.languages, tools.mkvmerge, tools.ffprobe, f"rip of title {parent.id}",
                                  parent.duration, rip_tolerance(sc.kind, parent.duration), any_subtitles=every_sub)
@@ -756,15 +778,20 @@ def _rip_piece(cfg: Config, tools: Toolset, sc, part, todo, raw_dir: Path, extra
             raise
         if choice and choice.by_lines:      # count once on the whole title; every piece has the same tracks
             check_cancel(ui)
+            _step(ui, f"Counting the subtitle lines of title {parent.id}…")
             cut[("lines", part.parent_id)] = subtitle_evidence(cfg, tools, whole)
         if sc.kind == "dvd":                # empty DVD subtitle tracks: counted once, on the whole title
             check_cancel(ui)
+            _step(ui, f"Reading the DVD subtitles of title {parent.id}…")
             cut[("pictures", part.parent_id)] = subcheck.vobsub_counts(tools.mkvmerge, whole)
         if part.by_chapters:          # DVD: find the real cut points in the rip's chapters
             pieces = (parts or {}).get(part.parent_id) or wanted
             total = probe.duration if probe and probe.duration else parent.duration
+            _step(ui, f"Finding the chapter marks to cut title {parent.id} into {n_what} at…")
             playlist.place_on_chapters(pieces, tools.mkvmerge, whole, total,
                                        cfg.series.min_episode_seconds, cfg.series.max_episode_seconds)
+        if sc.kind == "dvd":
+            _step(ui, f"Checking which subtitle tracks of title {parent.id} to keep…")
         subs = _dvd_subtitle_fixes(cfg, tools, sc, whole, probe.duration if probe else parent.duration, choice,
                                    every_sub, ui)
         check_cancel(ui)
@@ -783,6 +810,7 @@ def _rip_piece(cfg: Config, tools: Toolset, sc, part, todo, raw_dir: Path, extra
         cut[("whole", part.parent_id)] = (whole, set(cut[part.parent_id]))
     check_cancel(ui)
     piece = cut[part.parent_id][part.id]
+    _step(ui, f"Checking {what_piece(part, todo)} of title {part.parent_id}…")
     try:
         p = verify_probe(piece, cfg.languages, tools.mkvmerge, tools.ffprobe,
                          f"piece {part.index + 1} of title {part.parent_id}", part.duration)
@@ -822,7 +850,7 @@ def _dvd_subtitle_fixes(cfg: Config, tools: Toolset, sc, whole: Path, seconds: f
                     whole.name)
         return None
     langs = cfg.languages
-    subs, read_as, confirmed = _read_subtitle_languages(cfg, tools, whole, subs, seconds)
+    subs, read_as, confirmed = _read_subtitle_languages(cfg, tools, whole, subs, seconds, ui)
 
     def choose(lang: str, candidates) -> int | None:
         names = ", ".join(f"track {s.id} (tagged {s.lang}, {s.lines} lines)" for s in candidates)
@@ -862,7 +890,8 @@ def _dvd_subtitle_fixes(cfg: Config, tools: Toolset, sc, whole: Path, seconds: f
     return keep, relabel
 
 
-def _read_subtitle_languages(cfg: Config, tools: Toolset, whole: Path, subs: list, seconds: float | None):
+def _read_subtitle_languages(cfg: Config, tools: Toolset, whole: Path, subs: list, seconds: float | None,
+                             ui: UI | None = None):
     """Read a sample of each subtitle track with lines as text (sublang) and believe the text over
     the tag. Returns (the tracks with their real languages, {track id: language read, where it
     differs from the tag}, ids whose language the text confirmed)."""
@@ -874,8 +903,14 @@ def _read_subtitle_languages(cfg: Config, tools: Toolset, whole: Path, subs: lis
     floor = max(5, playlist.EMPTY_SUBS_PER_HOUR * (seconds or 0) / 3600)
     worth = {s.id for s in subs if s.lines >= floor or s.lines < 0}      # empty ones: nothing to read
     try:
+        def on_track(done: int, total: int) -> None:
+            if ui is not None:
+                ui.rip_eta(None)
+                ui.rip_progress(done / total if total else 1.0, f"Checking subtitle languages: {done} of "
+                                f"{total} tracks read")
+
         guesses = sublang.check_tracks(tools.mkvmerge, tools.subtitleedit, whole, [(s.id, s.codec) for s in subs],
-                                       seconds, only=worth)
+                                       seconds, only=worth, on_track=on_track)
     except (OSError, ValueError) as exc:
         log.info("Could not read the subtitles of %s as text: %s", whole.name, exc)
         return subs, {}, set()

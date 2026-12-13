@@ -177,6 +177,10 @@ class TerminalUI(UI):
             self.bar.update(fraction, status if paused or status.startswith("Cutting") else status[:30], eta=getattr(self, "_eta", None),
                             pulse=paused)
 
+    def rip_step(self, status):
+        if self.bar:
+            self.bar.update(1.0, status, pulse=True)
+
     def finish(self):
         if self.bar:
             self.bar.done()

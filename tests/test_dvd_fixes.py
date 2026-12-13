@@ -89,6 +89,63 @@ class OwnLanguagesTests(unittest.TestCase):
         self.assertEqual(describe_extra(["jpn/a", "swe/s", "ger"]), "jpn (audio), swe (subtitles), ger")
 
 
+
+class SubtitleReadProgressTests(unittest.TestCase):
+    def tool(self, fail_once=()):
+        """A stand-in Subtitle Edit: writes <name>.srt into /outputfolder (not for names in fail_once,
+        the first time)."""
+        import threading
+        from unittest import mock
+        seen, lock, running = set(), threading.Lock(), {"now": 0, "most": 0}
+
+        def capture(cmd, timeout=None):
+            import time
+            src = Path(cmd[1])
+            folder = Path(next(a for a in cmd if str(a).startswith("/outputfolder:"))[len("/outputfolder:"):])
+            with lock:
+                running["now"] += 1
+                running["most"] = max(running["most"], running["now"])
+                first = src.name not in seen
+                seen.add(src.name)
+            time.sleep(0.05)
+            if not (first and src.name in fail_once):
+                (folder / (src.stem + ".srt")).write_text("1\n00:00:01,000 --> 00:00:02,000\nHello\n")
+            with lock:
+                running["now"] -= 1
+            return mock.Mock(returncode=0)
+
+        tool = mock.Mock()
+        tool.cmd.side_effect = lambda *a: list(a)
+        return tool, capture, running
+
+    def test_tracks_are_read_at_once_and_counted_on_the_bar(self):
+        import tempfile
+        from unittest import mock
+        from discrip import sublang
+        tool, capture, running = self.tool()
+        seen = []
+        with tempfile.TemporaryDirectory() as d, mock.patch("discrip.proc.capture", side_effect=capture), \
+                mock.patch("os.cpu_count", return_value=24):
+            out = Path(d)
+            files = [out / f"t{i}.sub" for i in range(6)]
+            sublang._ocr(tool, files, out, lambda done, total: seen.append((done, total)))
+            self.assertEqual(sorted(p.name for p in out.iterdir()), sorted(f"t{i}.srt" for i in range(6)))
+        self.assertGreater(running["most"], 1)                      # several copies at the same time
+        self.assertEqual(seen[0], (0, 6))
+        self.assertEqual(seen[-1], (6, 6))
+        self.assertEqual([d for d, _ in seen], sorted(d for d, _ in seen))
+
+    def test_a_track_that_comes_back_empty_is_read_again_alone(self):
+        import tempfile
+        from unittest import mock
+        from discrip import sublang
+        tool, capture, _ = self.tool(fail_once={"t2.sub"})
+        with tempfile.TemporaryDirectory() as d, mock.patch("discrip.proc.capture", side_effect=capture):
+            out = Path(d)
+            sublang._ocr(tool, [out / f"t{i}.sub" for i in range(4)], out)
+            self.assertTrue((out / "t2.srt").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
 

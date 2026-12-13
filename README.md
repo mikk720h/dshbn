@@ -114,8 +114,8 @@ it rips, ejects and encodes in the background while you put in the next one.
 - **Subtitles are never burned into the picture**; every one stays a track you can switch on and off.
 - **Two tracks in the same language?** Keep all, the first, the best, the one with the most lines, or the
   one written for the dub, or pick them yourself.
-- **Checks subtitles for you**: reads DVD subtitles as text with Subtitle Edit and fixes tracks tagged with
-  the wrong language,
+- **Checks subtitles for you**: reads DVD subtitles as text with Subtitle Edit (several tracks at once) and
+  fixes tracks tagged with the wrong language,
   drops empty ones, and lets you look at every subtitle track side by side (and play them in VLC) before
   you choose.
 - **Translate subtitles, only when you click**: English to Danish or Danish to English, added to the

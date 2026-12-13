@@ -138,7 +138,9 @@ guessing.
 * **Wrong language tags (DVDs).** With [Subtitle Edit](https://www.nikse.dk/subtitleedit) installed (or set in
   `[paths] subtitleedit`), DiscRip reads a few minutes of every DVD subtitle track as text and re-tags a track
   whose text is in another language than its tag. One Piece, for example, has its English subtitles on a
-  track tagged Japanese. `check_subtitle_text = false` trusts the tags.
+  track tagged Japanese. Up to 8 tracks are read at the same time (about 40 seconds a track one by one), and the
+  rip bar counts them: *"Checking subtitle languages: 3 of 8 tracks read"*. `check_subtitle_text = false`
+  trusts the tags.
 * **Empty tracks.** DVD subtitle tracks with nothing in them are found and left out.
 * **Look before you choose.** In the desktop app, **Check subtitles on disc…** rips a 4-minute sample and
   shows every subtitle track side by side, with line counts and the same moments as pictures (and plays them

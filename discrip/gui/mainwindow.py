@@ -1895,6 +1895,13 @@ class MainWindow(QMainWindow):
         self._rip_known_eta = seconds
 
     def on_rip_progress(self, fraction: float, status: str):
+        if fraction < 0:                    # a step after the rip with no progress of its own: say what it is
+            self.rip_bar.setRange(0, 1000)
+            self.rip_bar.setValue(1000)
+            self.rip_bar.setFormat(f"Ripped  —  now: {status}")
+            self.rip_label.setText(status)
+            self._refresh_disc_tab()
+            return
         if self.watching and (self._disc or {}).get("stage") not in ("scan", "rip"):
             # Watch: the next disc is being read (the last one is encoding or done)
             self._disc = {"label": "", "stage": "scan", "jobs": [], "since": time.strftime("%Y-%m-%d %H:%M:%S")}
