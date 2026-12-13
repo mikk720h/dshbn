@@ -38,7 +38,15 @@ def run(cfg: Config) -> int:
     heartbeat = QTimer()
     heartbeat.timeout.connect(lambda: None)
     heartbeat.start(250)
-    return app.exec()
+    code = app.exec()
+    if getattr(win, "restart_after", False):        # "Update and restart": open the updated DiscRip
+        from discrip import selfupdate
+        try:
+            selfupdate.restart()
+        except OSError as exc:
+            from discrip.logsetup import log
+            log.warning("DiscRip couldn't start again by itself: %s. Start it yourself.", exc)
+    return code
 
 
 def main() -> int:

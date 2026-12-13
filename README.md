@@ -261,6 +261,8 @@ be named, run `discrip series review` afterwards to name its episodes.
 
 `discrip-gui` does everything the commands do, and a bit more:
 
+- **Update and restart**: when a newer DiscRip is on GitHub, closing DiscRip offers to update it and open
+  it again (only DiscRip's own files change; your own files and changes are left alone).
 - **Rip disc**, **Watch**, **Pause/Resume** and **Cancel**, with progress, time left and the poster.
 - **Rip later… / Watch later…** to start at a time you choose.
 - **Extra language…** keeps one more language on the next disc only.

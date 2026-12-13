@@ -143,7 +143,7 @@ check_playback = true              # VLC plays a moment at the start, middle and
 check_episodes = true              # right after a series disc is ripped, its episodes' subtitles are read
                                    # (Tesseract) and held up against TMDB's episode summaries; two titles
                                    # holding each other's episodes get each other's names
-check_updates = true               # look for new MakeMKV / HandBrake / MKVToolNix once a week
+check_updates = true               # look for new MakeMKV / HandBrake / MKVToolNix once a week, and a newer DiscRip (offered when you close it)
 xxx_warning_video = ""             # a short warning video joined onto the start of a film TMDB marks "adult"
                                    # (and any film you press XXX warning for); " - XXX" goes after its name
 xxx_warning_seconds = 20           # the warning's card held still with a burning countdown this long

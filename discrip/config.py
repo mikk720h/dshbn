@@ -230,7 +230,7 @@ class BehaviorConfig:
     keep_awake: bool = True              # the PC doesn't go to sleep while ripping or encoding
     check_episodes: bool = True          # read each disc's episode subtitles and hold them up against TMDB
     check_playback: bool = True          # play a moment at the start, middle and end of each encode (VLC)
-    check_updates: bool = True           # look for new MakeMKV / HandBrake / MKVToolNix once a week
+    check_updates: bool = True           # look for new MakeMKV / HandBrake / MKVToolNix once a week, and a newer DiscRip
     xxx_warning_video: str = ""         # a short warning video joined onto the start of an XXX film
                                          # (TMDB's "adult" films, and any film you press XXX warning for)
     xxx_warning_seconds: int = 20        # the card held still with a burning countdown this long

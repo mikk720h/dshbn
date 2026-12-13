@@ -857,6 +857,85 @@ poll_interval_seconds = 2
             ex.assert_called_once()
         self.win.worker.current = None
 
+    def click(self, label):
+        """Patch QMessageBox so its button `label` is clicked; returns the patches' labels seen."""
+        from PySide6.QtWidgets import QMessageBox
+        seen = []
+
+        def exec_(box):
+            seen.extend(b.text() for b in box.buttons())
+            box._picked = next(b for b in box.buttons() if b.text() == label)
+            return 0
+        return seen, mock.patch.object(QMessageBox, "exec", exec_), \
+            mock.patch.object(QMessageBox, "clickedButton", lambda box: box._picked)
+
+    def test_update_and_restart_when_you_close(self):
+        from discrip import selfupdate
+        self.win._self_update = selfupdate.Update("0.12.1", "0.12.2", 1)
+        seen, ex, clicked = self.click("Update and restart")
+        try:
+            with ex, clicked, mock.patch("PySide6.QtWidgets.QApplication.quit"), \
+                    mock.patch.object(selfupdate, "apply", return_value=(True, "DiscRip is updated to 0.12.2")) as ap:
+                closed = self.win.close()
+        finally:
+            restart, self.win._update_on_quit = self.win.restart_after, False      # tearDown mustn't update
+            self.win._quitting, self.win.restart_after = False, False
+        self.assertTrue(closed)
+        self.assertEqual(sorted(seen), ["Just close", "Keep open", "Update and restart"])
+        ap.assert_called_once()
+        self.assertTrue(restart)
+
+    def test_just_close_does_not_update(self):
+        from discrip import selfupdate
+        self.win._self_update = selfupdate.Update("0.12.1", "0.12.2", 1)
+        seen, ex, clicked = self.click("Just close")
+        with ex, clicked, mock.patch("PySide6.QtWidgets.QApplication.quit"), \
+                mock.patch.object(selfupdate, "apply") as ap:
+            self.assertTrue(self.win.close())
+        ap.assert_not_called()
+        self.assertFalse(self.win.restart_after)
+        self.win._quitting = False
+
+    def test_busy_offers_update_too(self):
+        from discrip import selfupdate
+        self.win._self_update = selfupdate.Update("0.12.1", "0.12.2", 1)
+        self.win.worker.current = object()   # an encode is running
+        seen, ex, clicked = self.click("Keep open")
+        with ex, clicked:
+            self.assertFalse(self.win.close())
+        self.assertIn("Cancel jobs, update and restart", seen)
+        self.assertIn("Update and restart when everything is done", seen)
+        self.win.worker.current = None
+
+    def test_update_when_everything_is_done(self):
+        from discrip import selfupdate
+        self.win._self_update = selfupdate.Update("0.12.1", "0.12.2", 1)
+        self.win.worker.current = object()   # an encode is running
+        seen, ex, clicked = self.click("Update and restart when everything is done")
+        with ex, clicked:
+            self.assertFalse(self.win.close())                 # stays open and carries on
+        self.assertTrue(self.win._update_when_done)
+        waiting = SimpleNamespace(status="pending")
+        self.win.worker.current = None
+        with mock.patch.object(self.win, "close") as close, \
+                mock.patch.object(self.win, "queue", SimpleNamespace(jobs=[waiting])):
+            self.win._check_update_when_done()                 # one encode still waits
+            close.assert_not_called()
+            waiting.status = "done"
+            self.win._check_update_when_done()
+            self.app.processEvents()
+            close.assert_called_once()
+        self.assertTrue(self.win._update_on_quit)
+        self.win._update_on_quit, self.win._quitting = False, False
+
+    def test_no_update_no_question(self):
+        self.win._self_update = None
+        with mock.patch("PySide6.QtWidgets.QMessageBox.exec") as ex, \
+                mock.patch("PySide6.QtWidgets.QApplication.quit"):
+            self.assertTrue(self.win.close())
+        ex.assert_not_called()
+        self.win._quitting = False
+
 
 if __name__ == "__main__":
     unittest.main()

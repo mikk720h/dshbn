@@ -2,6 +2,17 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.12.2 — 2026-12-13
+
+### Added
+- **Update and restart when you close DiscRip.** DiscRip looks on GitHub for a newer version when it starts
+  and every 3 hours after. When there is one, closing it asks: **Update and restart** (it closes, updates
+  its folder and opens again), **Just close** or **Keep open**; while a rip or encode runs, also **Update
+  and restart when everything is done** (it finishes the rip and every encode in the queue first) and
+  **Cancel jobs, update and restart**. Only DiscRip's own files are
+  updated: your own files (`my-preset.json`) stay, and a DiscRip file you changed stops the update, so
+  nothing is lost. (For DiscRip run from its git folder; the built program is updated from the zip.)
+
 ## v0.12.1 — 2026-12-13
 
 ### Fixed

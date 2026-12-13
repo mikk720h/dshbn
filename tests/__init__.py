@@ -50,3 +50,8 @@ os.environ.setdefault("DISCRIP_OFFLINE", "1")      # the tests never download IM
 
 # The fake MakeMKV changes discs without Windows hearing of it: Watch checks the drive on its timer in tests.
 os.environ["DISCRIP_DISC_EVENTS"] = "0"
+
+# Nor look for (or install) a newer DiscRip in this checkout.
+from discrip import selfupdate  # noqa: E402
+
+selfupdate.source_dir = lambda: None

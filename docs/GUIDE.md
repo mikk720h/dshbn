@@ -266,6 +266,14 @@ More in the window:
   (`keep_sizes`) is on: then it's kept, also after a restart.
 * **File → Check for tool updates…** (also weekly by itself, `check_updates`) looks for new versions of
   MakeMKV, HandBrake and MKVToolNix.
+* **A new DiscRip is offered when you close it.** DiscRip looks on GitHub for a newer version when it starts
+  and every 3 hours after (`check_updates`). When there is one, closing DiscRip asks: **Update and restart**
+  (DiscRip closes, updates its folder and opens again), **Just close** or **Keep open**. While a rip or an
+  encode runs, the pop-up also offers **Update and restart when everything is done** (DiscRip carries on,
+  and once the rip and every encode in the queue are finished it closes, updates and opens again by itself;
+  not offered while Watch is on, which never ends by itself) and **Cancel jobs, update and restart**. Only DiscRip's own files are updated: your own files in the folder (`my-preset.json`) stay, and
+  if you changed one of DiscRip's files it isn't updated at all, so nothing of yours is lost. This works when
+  DiscRip runs from its git folder; the built Windows program is updated by downloading the new zip.
 
 #### The Studio window (default from v0.7.0)
 

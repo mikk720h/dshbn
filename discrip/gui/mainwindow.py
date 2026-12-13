@@ -197,6 +197,13 @@ class MainWindow(QMainWindow):
         self.queue_timer.start(2000)
         QTimer.singleShot(0, self.poll_drives)
         QTimer.singleShot(8000, self.check_updates)             # at most once a week, quietly
+        self._self_update = None                                # a newer DiscRip on GitHub (selfupdate.Update)
+        self._update_on_quit = False                            # update DiscRip's folder when it closes
+        self.restart_after = False                              # start DiscRip again once it has closed
+        QTimer.singleShot(12000, self.look_for_update)
+        self.self_update_timer = QTimer(self)
+        self.self_update_timer.timeout.connect(self.look_for_update)
+        self.self_update_timer.start(3 * 3600 * 1000)          # and every 3 hours
         QTimer.singleShot(3000, self._prune_posters)            # posters older than a day go
         QTimer.singleShot(1500, self._offer_watch_again)        # Watch was cut off (a crash, a power cut)
         if cfg.imdb.enabled:                                    # IMDb data files, in the background
@@ -2364,6 +2371,29 @@ class MainWindow(QMainWindow):
                 QMessageBox.information(self, "Tool updates", text)
         QTimer.singleShot(300, poll)
 
+    def look_for_update(self):
+        """Is a newer DiscRip on GitHub? Asked in the background; the answer is offered when you close
+        DiscRip ("Update and restart")."""
+        from discrip import selfupdate
+        if (not self.cfg.behavior.check_updates or selfupdate.source_dir() is None
+                or getattr(self, "_looking_for_update", False)):
+            return
+        self._looking_for_update = True
+        result = {}
+        t = threading.Thread(target=lambda: result.update(found=selfupdate.check()), name="selfupdate", daemon=True)
+        t.start()
+
+        def poll():
+            if t.is_alive():
+                QTimer.singleShot(500, poll)
+                return
+            self._looking_for_update = False
+            found = result.get("found")
+            if found is not None and (self._self_update is None or self._self_update.latest != found.latest):
+                log.info("%s Close DiscRip and pick Update and restart to get it.", found.text())
+            self._self_update = found
+        QTimer.singleShot(500, poll)
+
     def _update_queue_buttons(self):
         job = self.selected_job()
         ok = job is not None and job.status != RUNNING
@@ -3288,6 +3318,7 @@ class MainWindow(QMainWindow):
         self.refresh_queue()
 
     def refresh_queue(self):
+        self._check_update_when_done()
         from discrip.gui import newview
         jobs = list(self.queue.jobs)
         self.queue_table.setRowCount(len(jobs))
@@ -3588,21 +3619,60 @@ class MainWindow(QMainWindow):
         self.raise_()
         self.activateWindow()
 
+    def _check_update_when_done(self):
+        """"Update and restart when everything is done": once no rip runs and the encode queue has
+        nothing running or waiting, close, update and open again."""
+        if not getattr(self, "_update_when_done", False) or self._quitting:
+            return
+        if self.jobs_running() or any(j.status in (PENDING, RUNNING) for j in self.queue.jobs):
+            return
+        self._update_when_done = False
+        log.info("Everything is done: DiscRip updates itself and opens again.")
+        self._update_on_quit = True
+        self._quitting = True
+        QTimer.singleShot(0, self.close)
+
     def jobs_running(self) -> bool:
         return self.busy() or bool(self.worker and self.worker.busy)
 
     def closeEvent(self, event):
-        if self._quitting or not self.jobs_running():
+        update = self._self_update
+        if self._quitting or (not self.jobs_running() and update is None):
             self.shutdown()
             event.accept()
             return
+        if not self.jobs_running():                 # nothing running, a new DiscRip is ready
+            box = QMessageBox(self)
+            box.setWindowTitle("Close DiscRip")
+            box.setText(f"{update.text()}\n\nUpdate and restart gets it now: DiscRip closes, updates "
+                        "itself and opens again.")
+            upd_btn = box.addButton("Update and restart", QMessageBox.AcceptRole)
+            close_btn = box.addButton("Just close", QMessageBox.DestructiveRole)
+            box.addButton("Keep open", QMessageBox.RejectRole)
+            box.setDefaultButton(upd_btn)
+            box.exec()
+            clicked = box.clickedButton()
+            if clicked is upd_btn:
+                self._update_on_quit = True
+                self.shutdown()
+                event.accept()
+            elif clicked is close_btn:
+                self.shutdown()
+                event.accept()
+            else:
+                event.ignore()
+            return
         box = QMessageBox(self)
         box.setWindowTitle("DiscRip is busy")
-        box.setText("A rip or encode is still running.")
-        after_btn = box.addButton("Quit after this rip", QMessageBox.AcceptRole) \
-            if self.rip_thread is not None and self.rip_thread.is_alive() and not self.watching else None
+        box.setText("A rip or encode is still running." + (f"\n\n{update.text()}" if update else ""))
+        ripping = self.rip_thread is not None and self.rip_thread.is_alive() and not self.watching
+        after_btn = box.addButton("Quit after this rip", QMessageBox.AcceptRole) if ripping else None
+        done_upd_btn = box.addButton("Update and restart when everything is done", QMessageBox.AcceptRole) \
+            if update and not self.watching else None      # Watch never ends by itself
         tray_btn = box.addButton("Minimize to tray", QMessageBox.AcceptRole) if self.tray else None
         cancel_btn = box.addButton("Cancel jobs and quit", QMessageBox.DestructiveRole)
+        cancel_upd_btn = box.addButton("Cancel jobs, update and restart", QMessageBox.DestructiveRole) \
+            if update else None
         box.addButton("Keep open", QMessageBox.RejectRole)
         box.exec()
         clicked = box.clickedButton()
@@ -3611,11 +3681,17 @@ class MainWindow(QMainWindow):
             self._quit_after_rip = True
             log.info("DiscRip quits when this rip is done (waiting encodes stay in the queue).")
             return
+        if done_upd_btn is not None and clicked is done_upd_btn:
+            event.ignore()
+            self._update_when_done = True
+            log.info("DiscRip updates itself and opens again when the rip and every encode in the queue are done.")
+            return
         if tray_btn is not None and clicked is tray_btn:
             event.ignore()
             self.hide()
             self.notify("DiscRip", "Still working in the background.")
-        elif clicked is cancel_btn:
+        elif clicked is not None and clicked in (cancel_btn, cancel_upd_btn):
+            self._update_on_quit = clicked is cancel_upd_btn
             self.shutdown()
             event.accept()
         else:
@@ -3638,6 +3714,13 @@ class MainWindow(QMainWindow):
         for t in (self.rip_thread, self.worker):
             if t is not None and t.is_alive():
                 t.join(max(0.1, deadline - time.monotonic()))
+        if self._update_on_quit:                    # "Update and restart": everything has stopped now
+            from discrip import selfupdate
+            ok, msg = selfupdate.apply()
+            (log.info if ok else log.warning)("%s", msg)
+            if not ok:
+                QMessageBox.warning(self, "DiscRip wasn't updated", f"{msg}.\n\nDiscRip opens again as it was.")
+            self.restart_after = True
         log.removeHandler(self._log_handler)
         if self.tray:
             self.tray.hide()
