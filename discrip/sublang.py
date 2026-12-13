@@ -126,7 +126,11 @@ def _ocr(subtitleedit: Tool, files: list[Path], out: Path, on_track=None) -> Non
     at once is what spoilt it. on_track(done, total) as tracks finish, for the rip bar."""
     import os
     import shutil
-    from concurrent.futures import ThreadPoolExecutor, as_completed
+    # Straight from the module that defines them: Python 3.15 imports concurrent.futures' executors
+    # lazily, and some 3.15 builds hand back the placeholder instead ("'lazy_import' object is not
+    # callable"), which stopped every rip that read subtitle pictures, such as a split title.
+    from concurrent.futures._base import as_completed
+    from concurrent.futures.thread import ThreadPoolExecutor
     total, done = len(files), 0
     if on_track:
         on_track(0, total)

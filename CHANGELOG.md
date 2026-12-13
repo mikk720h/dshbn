@@ -2,6 +2,14 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## v0.12.2.1 — 2026-12-13
+
+### Fixed
+- **Splitting a title in the episode review (and any DVD rip that reads subtitle pictures) stopped with "'lazy_import' object is not
+  callable".** On Python 3.15 the tool v0.12.1 uses to read several subtitle tracks at once sometimes came
+  back as a stand-in, so the rip stopped just before the subtitle language check. DiscRip now loads it
+  directly, and the split title is cut and encoded as usual.
+
 ## v0.12.2 — 2026-12-13
 
 ### Added
