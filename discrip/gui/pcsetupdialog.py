@@ -12,7 +12,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit,
                                QPushButton, QVBoxLayout)
 
-from discrip import pcsetup
+from discrip import pcsetup, vlcbluray
 from discrip.config import Config, handbrake_gui_presets
 from discrip.logsetup import log
 from discrip.tomledit import update_toml
@@ -75,6 +75,12 @@ class SetupPcDialog(QDialog):
         self.preset_box.setChecked(bool(names))
         self.preset_box.setEnabled(bool(names))
         lay.addWidget(self.preset_box)
+        self.vlc_box = QCheckBox("Let VLC play Blu-ray discs, with MakeMKV's help (Windows asks for your permission)")
+        self.vlc_box.setToolTip("Copies a file that comes with MakeMKV into VLC's folder. Playing works as long as "
+                                "MakeMKV does: with your key, or in its free period.")
+        self.vlc_box.setChecked(pcsetup.IS_WINDOWS)
+        self.vlc_box.setEnabled(pcsetup.IS_WINDOWS)
+        lay.addWidget(self.vlc_box)
 
         self.log_box = QPlainTextEdit()
         self.log_box.setReadOnly(True)
@@ -104,8 +110,8 @@ class SetupPcDialog(QDialog):
         return [p for b, p in self.boxes if b.isChecked()]
 
     def start(self):
-        progs, presets = self.chosen(), self.preset_box.isChecked()
-        if not progs and not presets:
+        progs, presets, vlc = self.chosen(), self.preset_box.isChecked(), self.vlc_box.isChecked()
+        if not progs and not presets and not vlc:
             return
         if presets and pcsetup.handbrake_window_open():
             QMessageBox.information(self, "Set up this PC", "Close the HandBrake window first: it saves its "
@@ -113,7 +119,7 @@ class SetupPcDialog(QDialog):
             return
         self.start_btn.setEnabled(False)
         self.close_btn.setEnabled(False)
-        self._thread = threading.Thread(target=self._work, args=(progs, presets), name="pcsetup", daemon=True)
+        self._thread = threading.Thread(target=self._work, args=(progs, presets, vlc), name="pcsetup", daemon=True)
         self._thread.start()
         QTimer.singleShot(200, self._poll)
 
@@ -121,7 +127,7 @@ class SetupPcDialog(QDialog):
         log.info("Set up this PC: %s", text)
         self._lines.put(text)
 
-    def _work(self, progs, presets):
+    def _work(self, progs, presets, vlc=False):
         bad = 0
         for p in progs:
             self._say(f"{p.name}: installing or updating…")
@@ -130,6 +136,10 @@ class SetupPcDialog(QDialog):
             self._say(("✓ " if ok else "✗ ") + line)
         if presets:
             bad += not self._load_presets()
+        if vlc:                                     # last: VLC and MakeMKV may just have been installed or updated
+            ok, line = self._vlc_blu_ray()
+            bad += not ok
+            self._say(("✓ " if ok else "✗ ") + line)
         self._lines.put(None if not bad else False)
 
     def _handbrake(self) -> list[str] | None:
@@ -138,6 +148,14 @@ class SetupPcDialog(QDialog):
         from discrip.tools import find_optional
         t = find_optional("handbrake")              # just installed: found in winget's folder
         return list(t.argv) if t else None
+
+    def _vlc_blu_ray(self) -> tuple[bool, str]:
+        from discrip.tools import find_optional
+        from discrip.vlcplay import find_vlc
+        paths = getattr(self.cfg, "paths", None)
+        mk = find_optional("makemkvcon", getattr(paths, "makemkvcon", "") or "") or find_optional("makemkvcon")
+        vlc = find_vlc()
+        return vlcbluray.set_up(Path(mk.argv[0]) if mk else None, Path(vlc) if vlc else None)
 
     def _load_presets(self) -> bool:
         hb = self._handbrake()
