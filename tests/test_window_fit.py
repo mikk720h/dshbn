@@ -98,15 +98,61 @@ eject_when_done = false
 
     def test_opens_with_the_standard_pane_widths(self):
         win = self.open()
-        for width in (1912, 1440, 1300):
-            win.resize(width, 900)
+        for width, standard in ((1536, (210, 260)), (1440, (210, 260)), (1920, (264, 327)), (3072, (426, 528))):
+            win.resize(width, 900)                              # a wider screen: the same share of it
             self.app.processEvents()
             sizes = win.studio_splitter.sizes()
-            self.assertEqual((sizes[0], sizes[2]), (210, 260), width)
+            self.assertEqual((sizes[0], sizes[2]), standard, width)
             win.studio_splitter.setSizes([400, 500, 400])       # dragged; another tab puts them back
             win.tabs.setCurrentIndex(1 - win.tabs.currentIndex())
             self.app.processEvents()
             self.assertEqual(win.studio_splitter.sizes(), sizes)
+
+    def test_fits_every_screen(self):
+        """Nothing scrolls sideways, whatever the screen (sizes after Windows' scaling) and the show."""
+        win = self.open()
+        from PySide6.QtGui import QFontMetrics
+        if QFontMetrics(win.font()).averageCharWidth() > 8:     # a stand-in font (offscreen Windows)
+            self.skipTest("no real font")
+        win.setMinimumSize(1, 1)
+        long = "My Name Is Earl, season 4: " + ", ".join(f"E{i:02d} The title of episode {i}" for i in range(1, 27))
+        win.session_label.setText(long + f"<table><tr><td>{long}</td></tr></table>")     # a tab never opened
+        win.lang_label.setText(long)
+        area = win._studio_panes[1]
+        for width, height in ((900, 560), (1024, 728), (1080, 1880), (1280, 680), (1366, 728), (1536, 824),
+                              (1920, 1040), (2560, 1400), (3440, 1400), (3840, 2120)):
+            win.resize(width, height)
+            for _ in range(3):
+                self.app.processEvents()
+            self.assertEqual(area.horizontalScrollBar().maximum(), 0, (width, height))
+            if width >= 1366:
+                self.assertTrue(win._studio_panes[0].isVisibleTo(win), width)
+
+    def test_kept_panes_follow_the_screen(self):
+        import json
+        self.cfg.behavior.keep_sizes = True
+        self.cfg.state_dir.mkdir(parents=True, exist_ok=True)
+        (self.cfg.state_dir / "layout.json").write_text(json.dumps({"panes": [500, 1500, 500]}))     # a wide screen
+        win = self.open()
+        for width in (1440, 2560):
+            win.resize(width, 900)
+            for _ in range(3):
+                self.app.processEvents()
+            left, middle, right = win.studio_splitter.sizes()
+            self.assertAlmostEqual(left / (left + middle + right), 0.2, places=2)
+            self.assertAlmostEqual(right / (left + middle + right), 0.2, places=2)
+
+    def test_never_bigger_than_the_screen(self):
+        from types import SimpleNamespace
+        from PySide6.QtCore import QRect
+        win = self.open()
+        win.setMinimumSize(1, 1)
+        win.resize(2400, 1300)
+        win._fit_screen(SimpleNamespace(availableGeometry=lambda: QRect(0, 0, 1280, 680)))
+        self.assertLessEqual((win.width(), win.height()), (1280, 680))
+        win._fit_screen(SimpleNamespace(availableGeometry=lambda: QRect(0, 0, 853, 440)))
+        self.assertEqual(win.width(), 853)
+        self.assertLessEqual(win.height(), 440)
 
     def test_fills_the_screen_the_first_time_only(self):
         win = self.open()

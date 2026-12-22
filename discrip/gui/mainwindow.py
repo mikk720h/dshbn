@@ -285,11 +285,12 @@ class MainWindow(QMainWindow):
     HOW_NO_DRIVE = ("<b>No disc drive:</b> plug one in and it is found by itself. You can also drop an ISO file or a "
                     "disc folder on this window to rip that.")
 
-    # The side panes' standard widths (the owner's pick); the middle takes the rest. Used when the window opens
-    # and when another tab puts everything back to normal, so the two always look the same.
-    PANES = [210, 970, 260]
+    # The side panes' standard widths (the owner's pick, on a screen 1536 wide); the middle takes the rest. A
+    # wider screen gives them the same share of the window, a smaller one never makes them narrower than this.
+    PANES = [210, 1022, 260]
 
     def _build_ui(self):
+        from PySide6.QtWidgets import QFrame, QScrollArea
         central = QWidget()
         root = self._build_studio_frame(central)    # the middle pane; header and side panes around it
 
@@ -344,6 +345,7 @@ class MainWindow(QMainWindow):
         langs = QHBoxLayout()                     # the buttons keep their size; the languages' text may be cut
         self.lang_label = QLabel()
         self.lang_label.setTextFormat(Qt.RichText)
+        self.lang_label.setMinimumWidth(1)
         langs.addWidget(self.lang_label, 1)
         self.extra_lang_btn = QPushButton("Extra language…")
         self.extra_lang_btn.setToolTip("Keep one more language (audio + subtitles) on the next rip only")
@@ -360,6 +362,7 @@ class MainWindow(QMainWindow):
         # Rip later: start at a clock time or after a wait
         self.rip_at = None
         self.rip_later_label = QLabel()
+        self.rip_later_label.setMinimumWidth(1)
         g.addWidget(self.rip_later_label, 3, 0, 1, 2)
         self.rip_later_btn = QPushButton("Rip later…")
         self.rip_later_btn.setToolTip("Rip the disc in the drive at a time you choose, or after a wait")
@@ -400,6 +403,7 @@ class MainWindow(QMainWindow):
         self.enc_bar = QProgressBar()
         self.enc_bar.setMinimumHeight(26)
         self.total_label = QLabel("")
+        self.total_label.setMinimumWidth(1)
         # posters: the disc being ripped next to the rip bar, the title being encoded next to the encode bar
         self.rip_poster = QLabel()
         self._plain_palette = None             # the window's colours before the poster tint
@@ -502,7 +506,13 @@ class MainWindow(QMainWindow):
         self.session_label = QLabel()
         self.session_label.setTextFormat(Qt.RichText)
         self.session_label.setAlignment(Qt.AlignTop)
-        sl.addWidget(self.session_label, 1)
+        self.session_label.setWordWrap(True)
+        session_scroll = QScrollArea()             # a long season scrolls here; it never makes the window wider
+        session_scroll.setWidget(self.session_label)
+        session_scroll.setWidgetResizable(True)
+        session_scroll.setFrameShape(QFrame.NoFrame)
+        session_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        sl.addWidget(session_scroll, 1)
         from discrip.gui.resizing import FlowLayout
         sb = FlowLayout()
         self.start_session_btn = QPushButton("Start session…")
@@ -523,6 +533,8 @@ class MainWindow(QMainWindow):
         self.log_view.setMaximumBlockCount(5000)
         self.tabs.addTab(self.log_view, "Log")
         self._build_new_tabs()
+        for i in range(self.tabs.count()):         # a tab you aren't looking at has no say in the window's width
+            self.tabs.widget(i).setMinimumWidth(1)
         root.addWidget(self.tabs, 1)
         self._fill_studio_panes()
         self.setCentralWidget(central)
@@ -533,7 +545,7 @@ class MainWindow(QMainWindow):
         QApplication.instance().installEventFilter(self._let_shrink)
         # The window keeps the size the user gave it: what's inside never makes it grow by itself.
         self.layout().setSizeConstraint(QLayout.SetNoConstraint)
-        self.setMinimumSize(900, 560)
+        self._smallest()
 
         menu = self.menuBar().addMenu("&File")
         act = QAction("Check &subtitles in a file…", self)
@@ -790,6 +802,7 @@ class MainWindow(QMainWindow):
                 self.rip_disc_left = QLabel("")         # a line of its own: a fifth number made the window too wide
                 self.rip_disc_left.setToolTip("Everything still to be ripped from this disc. The time is a guess "
                                               "from the speed so far.")
+                self.rip_disc_left.setMinimumWidth(1)
                 self.rip_disc_left.setVisible(False)
                 texts.addWidget(self.rip_stats)
                 texts.addWidget(self.rip_disc_left)
@@ -847,11 +860,12 @@ class MainWindow(QMainWindow):
         body.setHandleWidth(12)
         body.setChildrenCollapsible(False)
         from PySide6.QtWidgets import QScrollArea
+        from discrip.gui.resizing import FitHeight
         panes, self._studio_panes = [], []
         # Each pane scrolls when the window is too small for it, instead of squeezing its buttons and
         # boxes on top of each other (a window that isn't full screen).
         for width in (250, 0, 300):
-            w = QWidget()
+            w = QWidget() if width else FitHeight()
             lay = QVBoxLayout(w)
             lay.setContentsMargins(0, 0, 0, 0)
             area = QScrollArea()
@@ -3814,6 +3828,8 @@ class MainWindow(QMainWindow):
             self.enc_label.setText(f"Encoding {current.label}  —  paused, press Resume to carry on" if current
                                    else "Encoding: paused, press Resume to carry on")
         self._update_pause_button()
+        if self._boxes_width() != getattr(self, "_boxes_fitted", None):      # longer numbers in the boxes
+            self._fit_width()
         self._show_outside(jobs)
 
     def _show_outside(self, jobs):
@@ -4224,7 +4240,16 @@ class MainWindow(QMainWindow):
     # A window that isn't full screen: below these widths the parts you can do without give their room to
     # the disc in the middle. The left pane (drives, queue, recent) is also in the drive list and the Encode
     # queue tab; Rip later is in the Disc menu; the CPU meter is just for show.
-    NARROW, NARROWER, STACK = 1280, 1200, 1100
+    # The smallest windows do without the disc's picture too.
+    NARROW, NARROWER, STACK, TINY = 1280, 1200, 1100, 900
+
+    def _boxes_width(self) -> int:
+        """The width Ripping and Encoding need beside each other."""
+        if not getattr(self, "_poster_boxes", None):
+            return 0
+        around = self._prog_box.layout().contentsMargins()
+        return (sum(b.minimumSizeHint().width() for b in self._poster_boxes) + max(0, self._sides.spacing())
+                + around.left() + around.right())
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -4235,17 +4260,52 @@ class MainWindow(QMainWindow):
         if not panes:
             return
         w = self.width()
-        panes[0].setVisible(w >= self.NARROW)
-        self._show_need_drive()
+        from PySide6.QtWidgets import QBoxLayout, QStyle
         sides = getattr(self, "_sides", None)
+        beside = self._boxes_fitted = self._boxes_width()   # what the middle needs: text is wider on some PCs
+        room = w - 20 - 12 - self.PANES[2] - self.style().pixelMetric(QStyle.PM_ScrollBarExtent) - 4
+        panes[0].setVisible(w >= self.NARROW and room - 12 - self.PANES[0] >= beside)
+        self.disc_spin.setVisible(w >= self.TINY)
+        if hasattr(self, "resizer"):
+            self.resizer.fit_panes()
+        self._show_need_drive()
         if sides is not None:
-            from PySide6.QtWidgets import QBoxLayout
-            want = QBoxLayout.TopToBottom if w < self.STACK else QBoxLayout.LeftToRight
+            want = QBoxLayout.TopToBottom if w < self.STACK or room < beside else QBoxLayout.LeftToRight
             if sides.direction() != want:
                 sides.setDirection(want)
                 self.set_poster_size(self.rip_poster.width())      # the boxes' heights are worked out again
         if hasattr(self, "studio_status"):
             self.version_btn.setVisible(w >= self.NARROW)
+
+    def _smallest(self, screen=None):
+        """The smallest the window goes: never bigger than the screen it is on (a small screen, big text)."""
+        from PySide6.QtGui import QGuiApplication
+        screen = screen or QGuiApplication.primaryScreen()
+        room = screen.availableGeometry() if screen is not None else None
+        self.setMinimumSize(*((min(900, room.width()), min(560, room.height() - 40)) if room else (900, 560)))
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        handle = self.windowHandle()
+        if handle is not None and not getattr(self, "_follows_screen", False):
+            self._follows_screen = True
+            handle.screenChanged.connect(lambda sc: QTimer.singleShot(0, lambda: self._fit_screen(sc)))
+            self._fit_screen(handle.screen())
+
+    def _fit_screen(self, screen):
+        """On another screen (or opened on a smaller one than last time): never bigger than that screen."""
+        if screen is None or self._quitting:
+            return
+        self._smallest(screen)
+        if self.isMaximized() or self.isFullScreen() or self.isMinimized():
+            return                                    # Windows gives it the screen's own size
+        room, frame = screen.availableGeometry(), self.frameGeometry()
+        extra_w, extra_h = frame.width() - self.width(), frame.height() - self.height()
+        w, h = min(self.width(), room.width() - extra_w), min(self.height(), room.height() - extra_h)
+        if (w, h) != (self.width(), self.height()):
+            self.resize(w, h)
+            self.move(max(room.left(), min(frame.left(), room.right() + 1 - w - extra_w)),
+                      max(room.top(), min(frame.top(), room.bottom() + 1 - h - extra_h)))
 
     def _restore_window(self):
         """Open where it was last time: the same size, place and screen, maximized if it was. A screen that

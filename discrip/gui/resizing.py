@@ -83,11 +83,12 @@ class Resizer(QObject):
         self.fonts: dict[str, float] = {}           # each page's own text size at 100%
         # given, not measured: before the window is shown the panes are still squeezed
         self.split_default = list(split_default or (splitter.sizes() if splitter is not None else []))
+        self.share = self._shares(self.split_default)   # the side panes' part of the window's width
         self.saved = self._load()
         self._save_soon = QTimer(self, singleShot=True, interval=500, timeout=self.save)
         tabs.currentChanged.connect(lambda _: self.snap_back())
         if splitter is not None:
-            splitter.splitterMoved.connect(lambda *_: self._changed())
+            splitter.splitterMoved.connect(self._pane_dragged)
         QApplication.instance().installEventFilter(self)
         if self.keep():
             QTimer.singleShot(0, self.restore)
@@ -125,7 +126,9 @@ class Resizer(QObject):
     # ------------------------------------------------------------------ events
     def eventFilter(self, obj, event):
         t = event.type()
-        if t in (QEvent.Enter, QEvent.Leave) and isinstance(obj, QHeaderView):
+        if t == QEvent.Resize and obj is self.splitter:
+            self.fit_panes()
+        elif t in (QEvent.Enter, QEvent.Leave) and isinstance(obj, QHeaderView):
             rec = self._header(obj)
             if rec is not None:
                 if t == QEvent.Enter:
@@ -153,6 +156,31 @@ class Resizer(QObject):
     def _changed(self):
         if self.keep():
             self._save_soon.start()
+
+    # ------------------------------------------------------------------ side panes
+    @staticmethod
+    def _shares(sizes: list[int]) -> tuple[float, float] | None:
+        """How much of the window the left and right pane take, so it is the same look on any screen."""
+        total = sum(sizes)
+        return (sizes[0] / total, sizes[2] / total) if len(sizes) == 3 and total > 0 else None
+
+    def _pane_dragged(self, *_):
+        now = self._shares(self.splitter.sizes())
+        if now and self.share:                      # a pane that isn't shown keeps the share it had
+            self.share = (now[0] or self.share[0], now[1] or self.share[1])
+        self._changed()
+
+    def fit_panes(self):
+        """The window got another size (or screen): the panes keep their share of it."""
+        if self.splitter is None or self.share is None:
+            return
+        shown = [not self.splitter.widget(i).isHidden() for i in range(3)]
+        room = self.splitter.contentsRect().width() - self.splitter.handleWidth() * (sum(shown) - 1)
+        if room <= 0:
+            return
+        left, right = (max(self.splitter.widget(i).minimumWidth(), round(room * part)) if shown[i] else 0
+                       for i, part in ((0, self.share[0]), (2, self.share[1])))
+        self.splitter.setSizes([left, max(1, room - left - right), right])
 
     # ------------------------------------------------------------------ text size
     def current_tab(self) -> str:
@@ -198,10 +226,11 @@ class Resizer(QObject):
         for key in list(self.zoom):
             self.set_zoom(key, 1.0)
         if self.splitter is not None and self.split_default:
-            left, *_, right = self.split_default
-            room = sum(self.splitter.sizes())
-            self.splitter.setSizes([left, max(1, room - left - right), right]
-                                   if self.splitter.count() == 3 else self.split_default)
+            self.share = self._shares(self.split_default)
+            if self.share is None:
+                self.splitter.setSizes(self.split_default)
+            else:
+                self.fit_panes()
 
     def state(self) -> dict:
         return {"headers": {k: r.sizes() for k, r in self.headers.items() if r.changed},
@@ -231,7 +260,11 @@ class Resizer(QObject):
                 self.set_zoom(key, float(z))
         panes = self.saved.get("panes") or []
         if self.splitter is not None and len(panes) == self.splitter.count() and all(p > 0 for p in panes):
-            self.splitter.setSizes([int(p) for p in panes])
+            self.share = self._shares(panes)            # kept on a bigger screen: the same share of this one
+            if self.share is None:
+                self.splitter.setSizes([int(p) for p in panes])
+            else:
+                self.fit_panes()
         for page in [self.tabs.widget(i) for i in range(self.tabs.count())] + \
                 ([self.splitter.widget(i) for i in range(self.splitter.count())] if self.splitter else []):
             for h in page.findChildren(QHeaderView):
@@ -246,6 +279,18 @@ class Resizer(QObject):
                 self.path.unlink(missing_ok=True)
             self.saved = {}
             self.reset()
+
+
+class FitHeight(QWidget):
+    """The inside of a scrolling pane: takes just the height there is when that's enough, so it doesn't scroll
+    a few pixels for nothing. In a lower window it has the height it likes best, and scrolls."""
+
+    def heightForWidth(self, width):
+        likes = super().heightForWidth(width)
+        there = self.parentWidget().height() if self.parentWidget() is not None else 0
+        if self.layout() is None or likes < 0:
+            return likes
+        return min(likes, there) if there >= self.layout().minimumHeightForWidth(width) else likes
 
 
 class FlowLayout(QLayout):
