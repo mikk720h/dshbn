@@ -30,6 +30,25 @@ class ProcessError(Exception):
         super().__init__(f"{os.path.basename(cmd[0])} exited with code {returncode}" + (f":\n    {last}" if last else ""))
 
 
+class Blocked(OSError):
+    """Windows (Smart App Control, or a rule on the PC) wouldn't let the program start."""
+
+    def __init__(self, program: str):
+        self.program = program
+        super().__init__(f"Windows blocked {program}, so it couldn't start. Windows checks programs it doesn't know "
+                         "online, and often lets them through a little later: try again in a minute")
+
+
+_BLOCKED = (4551, 1260)       # Windows' own numbers: blocked by an application control policy / by a rule
+
+
+def _why(exc: OSError, cmd: list[str]) -> OSError:
+    if getattr(exc, "winerror", None) not in _BLOCKED:
+        return exc
+    log.warning("Windows blocked %s (error %s)", cmd[0], exc.winerror)
+    return Blocked(os.path.basename(cmd[0]))
+
+
 def child_flags() -> dict:
     """Windows: no console window per child (matters for the GUI/windowed build) and its own
     process group, so Ctrl+C reaches only us and we stop the child ourselves.
@@ -42,13 +61,16 @@ def child_flags() -> dict:
 def _popen(cmd: list[str], merge_stderr: bool) -> subprocess.Popen:
     log.debug("run: %s", subprocess.list2cmdline(cmd))
     kwargs = child_flags()
-    p = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT if merge_stderr else subprocess.DEVNULL,
-        stdin=subprocess.DEVNULL,
-        **kwargs,
-    )
+    try:
+        p = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT if merge_stderr else subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            **kwargs,
+        )
+    except OSError as exc:
+        raise _why(exc, cmd) from exc
     with _lock:
         _active.add(p)
     return p
@@ -144,8 +166,11 @@ def stream(cmd: list[str], on_line: Callable[[str], None], *, split_cr: bool = F
 def capture(cmd: list[str], timeout: float | None = None) -> subprocess.CompletedProcess:
     """Run to completion and capture output (used for short info/probe commands)."""
     log.debug("run: %s", subprocess.list2cmdline(cmd))
-    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                          timeout=timeout, stdin=subprocess.DEVNULL, **child_flags())
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=timeout, stdin=subprocess.DEVNULL, **child_flags())
+    except OSError as exc:
+        raise _why(exc, cmd) from exc
 
 
 def _descendants(pid: int) -> list[tuple[int, str]]:

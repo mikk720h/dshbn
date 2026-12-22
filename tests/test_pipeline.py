@@ -207,6 +207,30 @@ class WorkerTests(Base):
             time.sleep(0.05)
         return False
 
+    def test_an_encode_windows_blocks_is_tried_again(self):
+        from discrip import jobqueue, proc
+        real, blocks = jobqueue.encode_job, [2]
+
+        def encode(*a, **kw):
+            if blocks[0]:
+                blocks[0] -= 1
+                raise proc.Blocked("HandBrakeCLI.exe")
+            return real(*a, **kw)
+        job = self.queue.add(self.job(self.raw()))
+        w = EncodeWorker(self.queue, self.cfg, self.tools)
+        w.BLOCKED_WAIT = 0
+        with mock.patch.object(jobqueue, "encode_job", encode):
+            w.start()
+            try:
+                self.assertTrue(self._wait(lambda: self.queue.get(job.id).status == DONE))
+                self.assertEqual(self.queue.get(job.id).attempts, 1)
+                blocks[0] = 99                                          # never let through: it stops trying
+                job = self.queue.add(self.job(self.raw()))
+                self.assertTrue(self._wait(lambda: self.queue.get(job.id).status == FAILED))
+                self.assertIn("Windows blocked HandBrakeCLI.exe", self.queue.get(job.id).error)
+            finally:
+                w.stop()
+
     def test_no_new_encode_while_a_disc_rips(self):
         job = self.queue.add(self.job(self.raw()))
         w = EncodeWorker(self.queue, self.cfg, self.tools)

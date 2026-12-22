@@ -47,6 +47,22 @@ class Encoders(unittest.TestCase):
         self.assertNotIn("qsv_h265", got)
         self.assertEqual(len(got), 13)
 
+    def test_blocked_is_tried_again(self):
+        from discrip import proc
+        run = mock.Mock(side_effect=[proc.Blocked("HandBrakeCLI.exe"), result(out=HELP)])
+        self.assertIn("nvenc_h265_10bit", pcsetup.available_encoders(["hb"], run, wait=0))
+        with self.assertRaises(proc.Blocked):
+            pcsetup.available_encoders(["hb"], mock.Mock(side_effect=proc.Blocked("HandBrakeCLI.exe")), wait=0)
+
+    def test_windows_own_number_is_understood(self):
+        from discrip import proc
+        exc = OSError("An Application Control policy has blocked this file")
+        for number, kind in ((4551, proc.Blocked), (2, OSError)):
+            exc.winerror = number
+            with mock.patch("subprocess.Popen", side_effect=exc), self.assertRaises(OSError) as caught:
+                proc.capture(["C:/x/HandBrakeCLI.exe", "--help"])
+            self.assertIs(type(caught.exception), kind)
+
     def test_pick(self):
         here = pcsetup.encoders_from_help(HELP)
         # a laptop with an NVIDIA card and an AMD chip in the processor: the card
@@ -200,6 +216,33 @@ class Dialog(unittest.TestCase):
             self.assertIn('output_ext = "auto"', text)
             self.assertTrue(dlg.changed_settings)
             dlg.deleteLater()
+
+    def test_a_blocked_handbrake_leaves_the_presets_alone(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PySide6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("no PySide6")
+        self.app = QApplication.instance() or QApplication([])
+        from discrip import proc
+        from discrip.gui import pcsetupdialog as d
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Path(tmp, "presets.json")
+            store.write_text(json.dumps({"PresetList": [preset(enc="nvenc_h265_10bit")]}), encoding="utf-8")
+            before, said = store.read_bytes(), []
+            for answer in ({"side_effect": proc.Blocked("HandBrakeCLI.exe")}, {"return_value": set()}):
+                with mock.patch.object(d.pcsetup, "read_bundle", return_value={"PresetList": [preset()]}), \
+                        mock.patch.object(d, "handbrake_gui_presets", return_value=store), \
+                        mock.patch.object(d.pcsetup, "available_encoders", **answer):
+                    dlg = d.SetupPcDialog(types.SimpleNamespace(source=None), ["HandBrakeCLI"])
+                    with mock.patch.object(dlg, "_say", said.append):
+                        self.assertFalse(dlg._load_presets())
+                    self.assertFalse(dlg.changed)
+                    dlg.deleteLater()
+            self.assertEqual(store.read_bytes(), before)
+            self.assertEqual(len(list(Path(tmp).iterdir())), 1)           # and no backup either
+            self.assertIn("Windows blocked HandBrakeCLI.exe", said[0])
+            self.assertTrue(all("were not changed" in s for s in said))
 
     def test_restart_only_when_something_changed(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

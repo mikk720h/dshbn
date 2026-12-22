@@ -172,7 +172,15 @@ class SetupPcDialog(QDialog):
         if not hb:
             self._say("✗ Presets: HandBrakeCLI isn't installed, so I can't see which graphics card it can use.")
             return False
-        available = pcsetup.available_encoders(hb)
+        from discrip.proc import Blocked
+        try:
+            available = pcsetup.available_encoders(hb)
+            why = "" if available else "HandBrakeCLI didn't say which graphics card it can use"
+        except Blocked as exc:
+            available, why = set(), str(exc)
+        if not available:                         # never guess: that would undo presets that fit this PC
+            self._say(f"✗ Presets: {why}. Your presets were not changed.")
+            return False
         cards = sorted({pcsetup.VENDOR_NAMES[v] for v in pcsetup.VENDOR_ORDER
                         if any(e.startswith(v + "_") for e in available)})
         self._say("Graphics encoders on this PC: " + (", ".join(cards) if cards else "none (the processor encodes)"))

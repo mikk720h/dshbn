@@ -142,12 +142,20 @@ def encoders_from_help(text: str) -> set[str]:
     return names
 
 
-def available_encoders(handbrake_cmd: list[str], run: Runner = _run) -> set[str]:
-    try:
-        r = run([*handbrake_cmd, "--help"], 60)
-    except Exception as exc:                     # noqa: BLE001
-        log.warning("HandBrakeCLI --help: %s", exc)
-        return set()
+def available_encoders(handbrake_cmd: list[str], run: Runner = _run, wait: float = 10) -> set[str]:
+    """The video encoders this PC has; an empty set when HandBrakeCLI doesn't say. Raises proc.Blocked when
+    Windows won't let it start, also not after two more tries `wait` seconds apart."""
+    for tries_left in (2, 1, 0):
+        try:
+            r = run([*handbrake_cmd, "--help"], 60)
+            break
+        except proc.Blocked:
+            if not tries_left:
+                raise
+            time.sleep(wait)
+        except Exception as exc:                 # noqa: BLE001
+            log.warning("HandBrakeCLI --help: %s", exc)
+            return set()
     out = r.stdout if isinstance(r.stdout, str) else (r.stdout or b"").decode("utf-8", "replace")
     return encoders_from_help(out)
 

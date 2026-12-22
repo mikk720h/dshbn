@@ -18,7 +18,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from discrip import handbrake, tracknames, verify
+from discrip import handbrake, proc, tracknames, verify
 from discrip.config import Config
 from discrip.logsetup import log
 from discrip.naming import long_path, unique_path
@@ -688,6 +688,8 @@ class EncodeWorker(threading.Thread):
     the move into the library run on a thread of their own, one file at a time, so the next encode
     starts at once instead of waiting for them."""
 
+    BLOCKED_WAIT = 60           # seconds before another try when Windows won't let HandBrakeCLI start
+
     def __init__(self, queue: EncodeQueue, cfg: Config, tools: Toolset, *,
                  on_progress: EncodeProgressFn | None = None, on_finished: Callable[[Job], None] | None = None,
                  exit_when_idle: bool = False):
@@ -804,7 +806,7 @@ class EncodeWorker(threading.Thread):
             clean_work_folder(self.queue, self.cfg)
         except Exception as exc:  # noqa: BLE001 - tidying up only
             log.debug("work folder not tidied: %s", exc)
-        told = False
+        told, blocked = False, 0
         while not self._stop_event.is_set():
             if self.queue.is_ripping and not self.cfg.behavior.encode_while_ripping:
                 if not told and self.queue.next_pending():
@@ -840,12 +842,21 @@ class EncodeWorker(threading.Thread):
                     self.queue.update(job, status=PENDING, work="")
                     log.info("Encode of %s interrupted; it will resume next time.", job.label)
                     return
+                if isinstance(exc, proc.Blocked) and blocked < 5:
+                    blocked += 1                  # Windows often lets it through a little later
+                    self.queue.update(job, status=PENDING, work="", attempts=job.attempts - 1)
+                    log.warning("%s: %s. DiscRip tries again in %d seconds.", job.label or Path(job.dst).name, exc,
+                                self.BLOCKED_WAIT)
+                    self._stop_event.wait(self.BLOCKED_WAIT)
+                    continue
+                blocked = 0
                 self.queue.update(job, status=FAILED, error=str(exc), work="",
                                   finished=time.strftime("%Y-%m-%d %H:%M:%S"))
                 kept = f" (raw file kept: {job.src})" if Path(job.src).exists() else ""
                 log.error("Encode failed: %s: %s%s", job.label or Path(job.dst).name, exc, kept)
                 self._done(job)
                 continue
+            blocked = 0
             self.queue.update(job, work=str(work), stage="encoded", progress=1.0)
             self.current = None
             self._check_later(job)
