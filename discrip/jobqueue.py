@@ -221,6 +221,21 @@ class EncodeQueue:
             return before - len(self.jobs)
 
 
+SUBTITLE_EXTS = {".srt", ".ass", ".ssa", ".vtt", ".sup", ".sub", ".idx"}
+
+
+def _move_subtitles(old: Path, new: Path) -> None:
+    """Subtitle files named after a film or episode ("Alien.da.srt") follow it, or players don't find them."""
+    for p in list(old.parent.iterdir()):
+        if p.suffix.lower() in SUBTITLE_EXTS and p.name.startswith(old.stem + "."):
+            to = new.with_name(new.stem + p.name[len(old.stem):])
+            try:
+                if not to.exists():
+                    os.replace(p, to)
+            except OSError as exc:
+                log.warning("%s didn't follow to the new name: %s", p.name, exc)
+
+
 def move_output(queue: EncodeQueue, job: Job, new_dst: Path, label: str | None = None,
                 cleanup_levels: int = 1) -> str:
     """Point a job at a new output file; an already encoded file is moved there. Returns a message.
@@ -238,6 +253,7 @@ def move_output(queue: EncodeQueue, job: Job, new_dst: Path, label: str | None =
             return f"{job.label}: {new_dst} already exists, not moved"
         new_dst.parent.mkdir(parents=True, exist_ok=True)
         os.replace(old, new_dst)
+        _move_subtitles(old, new_dst)
         _remove_empty_dirs(old.parent, cleanup_levels)
     queue.update(job, dst=str(new_dst), **({"label": label} if label is not None else {}))
     return f"{label or job.label}: {new_dst}"

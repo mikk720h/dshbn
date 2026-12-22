@@ -40,9 +40,9 @@ class TaskbarTests(unittest.TestCase):
         plain = disc_icon()
         self.assertIs(taskbar.count_icon(plain, 0), plain)
         image = lambda icon: icon.pixmap(32, 32).toImage()                 # noqa: E731
-        three, four = image(taskbar.count_icon(plain, 3)), image(taskbar.count_icon(plain, 4))
+        three, twelve = image(taskbar.count_icon(plain, 3)), image(taskbar.count_icon(plain, 12))
         self.assertNotEqual(three, image(plain))
-        self.assertNotEqual(three, four)
+        self.assertNotEqual(three, twelve)                 # (a wider box, also where the test has no fonts)
 
 
 class WindowTests(unittest.TestCase):

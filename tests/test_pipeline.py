@@ -139,11 +139,13 @@ class QueueTests(Base):
         # rename a finished movie: file and its folder move
         Path(a.dst).parent.mkdir(parents=True)
         Path(a.dst).write_bytes(b"x")
+        Path(a.dst).with_suffix(".da.srt").write_text("1")
         self.queue.update(a, status=DONE)
         from discrip.jobqueue import rename_job
         rename_job(self.queue, a, "Aliens: Director's Cut (1986)")
         new = self.dir / "m" / "Aliens - Director's Cut (1986)" / "Aliens - Director's Cut (1986).mkv"
         self.assertTrue(new.is_file())
+        self.assertTrue(new.with_suffix(".da.srt").is_file())  # its subtitles go with it
         self.assertEqual((Path(a.dst), a.label), (new, "Aliens - Director's Cut (1986)"))
         self.assertFalse((self.dir / "m" / "Alien (1979)").exists())
         self.assertTrue(self.queue.remove(a))
