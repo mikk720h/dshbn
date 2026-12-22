@@ -157,6 +157,24 @@ class QueueTests(Base):
         rename_job(self.queue, d, "Aliens (1986)")
         self.assertTrue((self.dir / "m" / "Aliens (1986)" / "Aliens (1986).mkv").is_file())
         self.assertFalse(tagged.parent.exists())
+        # undo: the old name and the old folder with its id are back, also after a restart
+        from discrip.jobqueue import can_undo_rename, undo_rename
+        again = EncodeQueue(self.queue.path)
+        d = again.get(d.id)
+        self.assertTrue(can_undo_rename(d))
+        undo_rename(again, d)
+        self.assertTrue(tagged.is_file())
+        self.assertEqual((d.dst, d.label), (str(tagged), "Alien"))
+        self.assertFalse((self.dir / "m" / "Aliens (1986)").exists())
+        self.assertFalse(can_undo_rename(d))                   # once
+        rename_job(again, d, "Aliens (1986)")
+        tagged.parent.mkdir()
+        tagged.write_bytes(b"another film")                    # the old name is taken: nothing is overwritten
+        with self.assertRaises(ValueError):
+            undo_rename(again, d)
+        self.assertEqual(tagged.read_bytes(), b"another film")
+        again.update(d, dst=str(self.dir / "moved.mkv"))       # moved by something else since
+        self.assertFalse(can_undo_rename(d))
 
     def test_broken_queue_file_is_moved_aside(self):
         p = self.cfg.state_dir / "queue.json"

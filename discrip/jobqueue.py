@@ -55,6 +55,7 @@ class Job:
     raw_size: int = 0             # the ripped file's size, kept after the raw file is deleted
     xxx: str = ""                 # "wanted": the XXX warning is joined on after the encode; "done"
     work: str = ""                # where the encode is written and checked, in rip_dir, before the library
+    renamed: list[str] = field(default_factory=list)   # your last Rename…: [old file, old label, new file]
     stage: str = ""               # "encoded" (the encode is done, its checks wait), "checking", "moving"
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     status: str = PENDING
@@ -263,8 +264,29 @@ def rename_job(queue: EncodeQueue, job: Job, new_name: str) -> str:
     own_folder = job.kind == "movie" and strip_id(folder.name) == old.stem
     if own_folder:            # a new name is another film: its TMDB id ("[tmdbid-348]") goes too
         folder = folder.parent / new_name
-    return move_output(queue, job, folder / f"{new_name}{old.suffix}", label=new_name,
-                       cleanup_levels=1 if own_folder else 0)
+    label, new = job.label, folder / f"{new_name}{old.suffix}"
+    said = move_output(queue, job, new, label=new_name, cleanup_levels=1 if own_folder else 0)
+    if Path(job.dst) == new != old:
+        queue.update(job, renamed=[str(old), label, str(new)])
+    return said
+
+
+def can_undo_rename(job: Job) -> bool:
+    """Your last rename can be taken back: nothing else has moved the file since."""
+    return len(job.renamed) == 3 and job.dst == job.renamed[2] and job.status != RUNNING
+
+
+def undo_rename(queue: EncodeQueue, job: Job) -> str:
+    """Back to the name (and a film's own folder) from before the last rename."""
+    if not can_undo_rename(job):
+        raise ValueError("There is no rename to undo")
+    old, label, new = job.renamed
+    own_folder = Path(old).parent != Path(new).parent
+    said = move_output(queue, job, Path(old), label=label, cleanup_levels=1 if own_folder else 0)
+    if job.dst != old:
+        raise ValueError(said)                 # another file has the old name now
+    queue.update(job, renamed=[])
+    return said
 
 
 def _remove_empty_dirs(path: Path, levels: int) -> None:

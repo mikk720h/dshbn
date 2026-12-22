@@ -222,6 +222,10 @@ poll_interval_seconds = 2
         with mock.patch("discrip.gui.mainwindow.QInputDialog.getText", return_value=("Bee", True)):
             self.win.rename_job()
         self.assertEqual((Path(b.dst).name, b.label), ("Bee.mkv", "Bee"))
+        self.assertTrue(self.win.undo_rename_btn.isVisibleTo(self.win.undo_rename_btn.parentWidget()))
+        self.win.undo_rename_btn.click()
+        self.assertEqual((Path(b.dst).name, b.label), ("b.mkv", "B"))
+        self.assertFalse(self.win.undo_rename_btn.isVisibleTo(self.win.undo_rename_btn.parentWidget()))
         self.win.clear_failed()
         self.assertEqual(q.jobs, [])
         self.assertFalse(self.win.clear_failed_btn.isEnabled())

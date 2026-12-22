@@ -226,7 +226,7 @@ tracks). If verification fails, the encode is kept as `*.CHECK-ME.mkv` and the r
 `discrip-gui` (or `discrip gui`) does everything the commands do:
 * **Main window:** drive status, a *Detect / Movie / Series* switch, **Rip disc**, rip and encode
   progress with ETA, and the encode queue: retry failed, clear failed, clear finished, and **Rename…** /
-  **Remove** for the selected entry (also on right-click). Renaming a finished movie renames its file and
+  **Remove** for the selected entry (also on right-click), and **Undo rename** for one you renamed. Renaming a finished movie renames its file and
   folder. Removing an entry never deletes files.
 * When DiscRip can't decide, it opens the **title picker** (the same table as the CLI) or the **episode review**
   (drag to reorder, tick/untick, edit numbers and titles).

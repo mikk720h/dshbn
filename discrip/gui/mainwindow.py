@@ -467,6 +467,9 @@ class MainWindow(QMainWindow):
         self.clear_btn = QPushButton("Clear finished")
         self.rename_job_btn = QPushButton("Rename…")
         self.rename_job_btn.setToolTip("Change the file name of the selected encode")
+        self.undo_rename_btn = QPushButton("Undo rename")
+        self.undo_rename_btn.setToolTip("Give the selected encode the name it had before you renamed it")
+        self.undo_rename_btn.setVisible(False)           # only for an encode you renamed
         self.xxx_job_btn = QPushButton("Add XXX warning")
         self.xxx_job_btn.setToolTip("Join your XXX warning video onto the start of the selected film(s), and "
                                     "put \" - XXX\" after the name (right after the encode, or now if it's done)")
@@ -474,6 +477,7 @@ class MainWindow(QMainWindow):
         self.remove_job_btn = QPushButton("Remove")
         self.remove_job_btn.setToolTip("Remove the selected encode from the list (no files are deleted)")
         for b in (self.add_files_btn, self.retry_btn, self.clear_failed_btn, self.clear_btn, self.rename_job_btn,
+                  self.undo_rename_btn,
                   self.xxx_job_btn, self.remove_job_btn):
             qb.addWidget(b)
         self.queue_table.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -1813,6 +1817,7 @@ class MainWindow(QMainWindow):
         self.clear_btn.clicked.connect(lambda: (self.queue.clear_done(), self.refresh_queue()))
         self.clear_failed_btn.clicked.connect(self.clear_failed)
         self.rename_job_btn.clicked.connect(lambda: self.rename_job())
+        self.undo_rename_btn.clicked.connect(lambda: self.undo_rename())
         self.remove_job_btn.clicked.connect(lambda: self.remove_job())
         self.queue_table.customContextMenuRequested.connect(self.queue_menu)
         self.queue_table.cellDoubleClicked.connect(lambda row, col: self._play_row(row))
@@ -2680,6 +2685,8 @@ class MainWindow(QMainWindow):
         job = self.selected_job()
         ok = job is not None and job.status != RUNNING
         self.rename_job_btn.setEnabled(ok)
+        from discrip.jobqueue import can_undo_rename
+        self.undo_rename_btn.setVisible(ok and can_undo_rename(job))
         self.remove_job_btn.setEnabled(ok)
         self.clear_failed_btn.setEnabled(any(j.status == FAILED for j in self.queue.jobs))
         self.retry_btn.setEnabled(any(j.status == FAILED for j in self.queue.jobs))
@@ -2689,7 +2696,9 @@ class MainWindow(QMainWindow):
         if job is None:
             return
         menu = QMenu(self)
+        from discrip.jobqueue import can_undo_rename
         ren = menu.addAction("Rename…")
+        undo = menu.addAction("Undo rename") if can_undo_rename(job) else None
         rem = menu.addAction("Remove from list")
         retry = menu.addAction("Retry") if job.status == FAILED else None
         play = menu.addAction("Play")
@@ -2713,6 +2722,8 @@ class MainWindow(QMainWindow):
         chosen = menu.exec(self.queue_table.viewport().mapToGlobal(pos))
         if chosen is ren:
             self.rename_job(job)
+        elif undo is not None and chosen is undo:
+            self.undo_rename(job)
         elif chosen is rem:
             self.remove_job(job)
         elif chosen is subs:
@@ -3426,6 +3437,17 @@ class MainWindow(QMainWindow):
             log.info("%s", rename_job(self.queue, job, text))
         except (ValueError, OSError) as exc:
             QMessageBox.warning(self, "Not renamed", str(exc))
+        self.refresh_queue()
+
+    def undo_rename(self, job=None):
+        from discrip.jobqueue import undo_rename
+        job = job or self.selected_job()
+        if job is None:
+            return
+        try:
+            log.info("%s", undo_rename(self.queue, job))
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "Rename not undone", str(exc))
         self.refresh_queue()
 
     def remove_job(self, job=None):
