@@ -27,6 +27,7 @@ def config_changes(bundle: dict) -> dict:
     if not hb:
         return {}
     hb["preset_file"] = ""                      # HandBrake's own presets, where they were loaded
+    hb["output_ext"] = "auto"                   # each preset's own file type (the DVD preset makes .mp4)
     if "dvd_preset_name" in hb:
         hb["dvd_preset_file"] = ""
     if "series_preset_name" in hb:

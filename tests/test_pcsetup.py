@@ -70,6 +70,20 @@ class Encoders(unittest.TestCase):
         self.assertEqual(pcsetup.fit_preset(p, {"vce_h265_10bit"}), (p, ""))
 
 
+class Shipped(unittest.TestCase):
+    def test_the_presets_that_come_with_discrip(self):
+        b = pcsetup.read_bundle()
+        blu, dvd = b["PresetList"]
+        self.assertEqual((blu["PresetName"], blu["FileFormat"]), ("blu pgs", "av_mkv"))
+        self.assertEqual((dvd["PresetName"], dvd["FileFormat"]), ("DVD", "av_mp4"))
+        here = pcsetup.encoders_from_help(HELP) - {"vce_h265", "vce_h265_10bit"}
+        for p in (blu, dvd):
+            self.assertEqual(p["AudioList"][0]["AudioEncoder"], "copy")
+            self.assertEqual(p["PictureCropMode"], 0)
+            self.assertEqual(pcsetup.fit_preset(p, here)[0]["VideoEncoder"], "nvenc_h265_10bit")
+        self.assertEqual(b["DiscRip"]["roles"], {"preset_name": "blu pgs", "dvd_preset_name": "DVD"})
+
+
 class Load(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -167,6 +181,7 @@ class Dialog(unittest.TestCase):
             text = toml.read_text(encoding="utf-8")
             self.assertIn('preset_name = "blu pgs"', text)
             self.assertIn('preset_file = ""', text)
+            self.assertIn('output_ext = "auto"', text)
             self.assertTrue(dlg.changed_settings)
             dlg.deleteLater()
 
