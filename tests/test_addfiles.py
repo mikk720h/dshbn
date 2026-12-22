@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from discrip import addfiles
@@ -32,6 +33,24 @@ class GuessTests(unittest.TestCase):
 
 
 class JobTests(unittest.TestCase):
+    def test_new_folders_get_the_year_and_ids(self):
+        def pin(session, key, fetch=None):
+            session.year, session.tmdb_id = 2004, 4607
+            return True
+        with tempfile.TemporaryDirectory() as d, mock.patch("discrip.series.pin_show", side_effect=pin) as asked, \
+                mock.patch("discrip.pipeline.film_imdb_id", return_value="tt0078748"), \
+                mock.patch("discrip.series.tmdb_info", return_value=("eng", "Alien", 348)):
+            cfg = make_config(Path(d), tmdb={"api_key": "k"})
+            ep = Path(addfiles.make_job(cfg, FileEntry(Path("y.mkv"), "episode", "Lost - S01E01 - Pilot")).dst)
+            self.assertEqual(ep.relative_to(cfg.paths.series_dir).parts[0], "Lost (2004) [tmdbid-4607]")
+            ep.parent.mkdir(parents=True)
+            again = Path(addfiles.make_job(cfg, FileEntry(Path("z.mkv"), "episode", "Lost - S01E02 - Pilot")).dst)
+            self.assertEqual(again.parent, ep.parent)
+            asked.assert_called_once()                       # the folder is there: nothing to look up
+            film = Path(addfiles.make_job(cfg, FileEntry(Path("x.mkv"), "movie", "Alien (1979)")).dst)
+            self.assertEqual(film.relative_to(cfg.paths.output_dir).as_posix(),
+                             "Alien (1979) [imdbid-tt0078748] [tmdbid-348]/Alien (1979).mkv")
+
     def test_movie_episode_and_dvd_preset(self):
         with tempfile.TemporaryDirectory() as d:
             cfg = make_config(Path(d), handbrake={"dvd_preset_name": "DVD", "dvd_preset_file": str(Path(d) / "p.json")})

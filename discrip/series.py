@@ -1150,6 +1150,12 @@ def show_name(folder_name: str) -> str:
     return name
 
 
+def folder_tmdb_id(folder_name: str) -> int | None:
+    """4607 of 'Lost (2004) [tmdbid-4607]' (or Plex's '{tmdb-4607}'); None without one."""
+    m = re.search(r"[\[{]tmdb(?:id)?[-=](\d+)[\]}]", folder_name, re.I)
+    return int(m.group(1)) if m else None
+
+
 def show_dir(cfg: Config, show: str, year: int | None = None, tmdb_id: int | None = None) -> Path:
     """<series_dir>/<Show>: the show's own folder. A new one is named the way Jellyfin finds the show
     surely, 'Matador (1978) [tmdbid-1234]' ([behavior] folder_ids; the year and id when known). A
@@ -1161,9 +1167,13 @@ def show_dir(cfg: Config, show: str, year: int | None = None, tmdb_id: int | Non
     bare, own_year = _bare_show(base)
     year = own_year or year
     try:
-        found = [d for d in root.iterdir() if d.is_dir() and _bare_show(d.name)[0] == bare]
+        folders = [d for d in root.iterdir() if d.is_dir()]
     except OSError:
-        found = []
+        folders = []
+    same_id = [d for d in folders if tmdb_id and folder_tmdb_id(d.name) == tmdb_id]
+    if same_id:             # the same show, however its name is spelled ("Agents of S.H.I.E.L.D.")
+        return sorted(same_id, key=lambda d: (_bare_show(d.name)[0] != bare, d.name))[0]
+    found = [d for d in folders if _bare_show(d.name)[0] == bare]
     if own_year:            # a name you gave with its year ("Matador (1978)"): only a folder with that year
         found = [d for d in found if _bare_show(d.name)[1] == own_year]
     elif year:
@@ -1203,10 +1213,11 @@ def file_episodes(name: str) -> tuple[int, list[int]] | None:
     return int(m.group(1)), list(range(first, last + 1))
 
 
-def library_episodes(cfg: Config, show: str, season: int) -> set[int]:
+def library_episodes(cfg: Config, show: str, season: int, year: int | None = None,
+                     tmdb_id: int | None = None) -> set[int]:
     """The episode numbers of a season that are in your library: video files in the show's folder
     (and its season folders) whose names say S01E04, S1.E4 or 1x04. Unfinished encodes don't count."""
-    base = show_dir(cfg, show)
+    base = show_dir(cfg, show, year, tmdb_id)
     found: set[int] = set()
     try:
         files = [f for f in base.rglob("*") if f.is_file()]
@@ -1236,7 +1247,8 @@ def season_length(session: Session) -> int:
 def missing_episodes(cfg: Config, session: Session, on_the_way: set[int] | frozenset = frozenset()) -> list[int]:
     """The season's episodes that are neither in your library nor on their way (`on_the_way`: ripped
     and waiting to be encoded). Empty when the season's length isn't known."""
-    have = library_episodes(cfg, session.show, session.season) | set(on_the_way)
+    have = library_episodes(cfg, session.show, session.season, session.year,
+                            session.tmdb_id) | set(on_the_way)
     return [n for n in range(1, season_length(session) + 1) if n not in have]
 
 

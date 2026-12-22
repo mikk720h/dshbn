@@ -3196,11 +3196,13 @@ class MainWindow(QMainWindow):
         if dlg.exec() != QDialog.Accepted:
             return 0
         added = 0
+        from functools import lru_cache
+        ids = lru_cache(None)(lambda show, season: addfiles._show_ids(self.cfg, show, season))   # asked once a show
         for entry in dlg.values():
             probe = verify.probe(entry.path, self.tools.mkvmerge, self.tools.ffprobe)
             try:
                 job = addfiles.make_job(self.cfg, entry, dlg.delete_box.isChecked(),
-                                        probe.duration if probe else None)
+                                        probe.duration if probe else None, lambda _cfg, *show: ids(*show))
             except ValueError as exc:
                 log.warning("Not added: %s", exc)
                 continue
@@ -3895,7 +3897,8 @@ class MainWindow(QMainWindow):
         key, now = (s.show, s.season), time.monotonic()
         hit = cache.get(key)
         if hit is None or now - hit[0] > 30:
-            hit = cache[key] = (now, series.library_episodes(self.cfg, s.show, s.season))
+            hit = cache[key] = (now, series.library_episodes(self.cfg, s.show, s.season, s.year,
+                                                                        s.tmdb_id))
         return hit[1]
 
     def _missing(self, s) -> list[int]:

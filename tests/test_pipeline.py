@@ -1155,6 +1155,35 @@ class SeriesPipelineTests(Base):
         with self.assertRaises(ValueError):
             pipeline.rename_session(self.cfg, self.queue, self.store, self.store.active(), "  ", 18)
 
+    def test_a_show_tmdb_spells_differently_is_found_through_imdb(self):
+        from discrip import imdb
+        from discrip.series import Session
+        self.cfg.tmdb.api_key, self.cfg.imdb.enabled = "k", True
+        hits = [imdb.ImdbTitle("tt2", "tv", "Agents of SHIELD", 2030, 45, 999),
+                imdb.ImdbTitle("tt1", "tv", "Agents of SHIELD", 2013, 45, 10)]
+        s = Session("Agents of SHIELD", 1, made=2014)              # (never the one newer than the discs)
+        with mock.patch("discrip.series.pin_show", return_value=False), \
+                mock.patch("discrip.imdb.search", return_value=hits), \
+                mock.patch("discrip.pipeline._imdb_to_tmdb", return_value=1403) as asked:
+            self.assertTrue(pipeline.settle_show(self.cfg, s))
+        self.assertEqual((s.year, s.tmdb_id, asked.call_args[0][4]), (2013, 1403, 2013))
+
+    def test_renamed_session_gets_its_own_year_and_id(self):
+        sess = self.store.start("Lsot", 1, year=1999)
+        sess.tmdb_id = 7
+        job = self.queue.add(Job(src="x.mkv", dst=str(self.dir / "tv" / "Lsot" / "Lsot - S01E01.mkv"), preset_file="p",
+                                 preset_name="n", label="Lsot S01E01", disc_key="d"))
+        sess.discs["d"] = {"label": "D", "episodes": [1]}
+
+        def pin(session, key, fetch=None):
+            self.assertIsNone(session.tmdb_id)              # not the old show's
+            session.year, session.tmdb_id = 2004, 4607
+            return True
+        with mock.patch("discrip.series.pin_show", side_effect=pin):
+            pipeline.rename_session(self.cfg, self.queue, self.store, sess, "Lost", 1)
+        self.assertEqual(Path(self.queue.get(job.id).dst).parent.name, "Lost (2004) [tmdbid-4607]")
+        self.assertEqual((self.store.active().year, self.store.active().tmdb_id), (2004, 4607))
+
     def test_review_edits_are_used(self):
         self.store.start("Matador", 1)
 

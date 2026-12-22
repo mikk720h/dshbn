@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from discrip.jobqueue import Job
-from discrip.naming import clean_label, movie_name, movie_path, safe_name
+from discrip.naming import clean_label, id_tag, movie_name, plan_movie_outputs, safe_name
 
 VIDEO_EXTS = {".mkv", ".mp4", ".m4v", ".m2ts", ".mts", ".ts", ".avi", ".mov", ".vob", ".wmv", ".webm", ".mpg",
               ".mpeg"}
@@ -69,24 +69,49 @@ def guess(path: Path) -> FileEntry:
     return FileEntry(path, "episode", f"{show} - {code}" + (f" - {title}" if title else ""))
 
 
-def destination(cfg, entry: FileEntry, ext: str) -> Path:
+def destination(cfg, entry: FileEntry, ext: str, ids=None) -> Path:
     """Where the encode goes. Raises ValueError for an episode name without "Show - S01E02"."""
     if entry.kind == "episode":
         m = NAMED_EPISODE_RE.match(entry.name.strip())
         if not m:
             raise ValueError(f'"{entry.name}": an episode needs a name like "Show - S01E02 - Title"')
         from discrip.series import season_dir
-        return season_dir(cfg, m.group("show"), int(m.group("s"))) / f"{safe_name(entry.name.strip())}.{ext}"
-    display = movie_name(cfg.behavior.naming, override=entry.name.strip())[0]
-    return movie_path(cfg.paths.output_dir, display, ext)
+        year, tmdb_id = (ids or _show_ids)(cfg, m.group("show"), int(m.group("s")))
+        return (season_dir(cfg, m.group("show"), int(m.group("s")), year, tmdb_id)
+                / f"{safe_name(entry.name.strip())}.{ext}")
+    display, name, year = movie_name(cfg.behavior.naming, override=entry.name.strip())
+    return plan_movie_outputs(cfg.paths.output_dir, display, ext, [None], {}, _film_tag(cfg, name, year))[0][1]
 
 
-def make_job(cfg, entry: FileEntry, delete_source: bool = False, duration: float | None = None) -> Job:
+def _show_ids(cfg, show: str, season: int) -> tuple[int | None, int | None]:
+    """(year, TMDB id) for a show's new folder: "Lost (2004) [tmdbid-4607]". Not looked up for a show that
+    has its folder already: that one is used."""
+    from discrip.pipeline import settle_show
+    from discrip.series import Session, show_dir
+    if cfg.behavior.folder_ids == "none" or show_dir(cfg, show).is_dir():
+        return None, None
+    bare = re.match(r"^(.*?)\s*\((\d{4})\)$", show.strip())        # "Heroes (2006)": the show and its year
+    s = Session(bare.group(1) if bare else show, season, year=int(bare.group(2)) if bare else None)
+    settle_show(cfg, s)
+    return s.year, s.tmdb_id
+
+
+def _film_tag(cfg, name: str, year: int | None) -> str:
+    """The film's ids for its folder. Only with a year: a name alone fits too many films."""
+    if cfg.behavior.folder_ids == "none" or not name or not year:
+        return ""
+    from discrip.pipeline import film_imdb_id
+    from discrip.series import tmdb_info
+    found = tmdb_info(cfg.tmdb.api_key, "movie", name, year)[2] if cfg.tmdb.api_key else None
+    return id_tag(cfg.behavior.folder_ids, found, film_imdb_id(cfg, name, year, found))
+
+
+def make_job(cfg, entry: FileEntry, delete_source: bool = False, duration: float | None = None, ids=None) -> Job:
     from discrip import handbrake
     disc = "dvd" if entry.disc == "dvd" else None
     pf, pn = cfg.handbrake.series_preset(disc) if entry.kind == "episode" else cfg.handbrake.movie_preset(disc)
     ext = handbrake.output_ext_for(cfg.handbrake.output_ext, pf, pn)
-    dst = destination(cfg, entry, ext)
+    dst = destination(cfg, entry, ext, ids)
     label = dst.stem if entry.kind == "episode" else movie_name(cfg.behavior.naming, override=entry.name.strip())[0]
     return Job(src=str(entry.path), dst=str(dst), preset_file=str(pf), preset_name=pn,
                expected_duration=int(duration) if duration else None, delete_raw=delete_source,

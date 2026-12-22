@@ -221,6 +221,32 @@ def _imdb_to_tmdb(api_key: str, cache_dir, name: str, kind: str, year: int | Non
     return int(hits[0]["id"]) if hits else None
 
 
+def settle_show(cfg, session, fetch=None) -> bool:
+    """The show's year and TMDB id, which its new folder is named with ("Lost (2004) [tmdbid-4607]"): by name on
+    TMDB; when TMDB spells the name differently, through IMDb. Says so in the log when it can't be told."""
+    from discrip import imdb
+    from discrip.thediscdb import _urllib_fetch
+    if series.pin_show(session, cfg.tmdb.api_key, *([fetch] if fetch else [])):
+        return True
+    if cfg.imdb.enabled:
+        hits = [t for t in imdb.search(cfg.cache_dir, session.show, "tv")
+                if t.year and (not session.year or abs(t.year - session.year) <= 1)
+                and (not session.made or t.year <= session.made)]
+        best = max(hits, key=lambda t: t.votes, default=None)
+        if best is not None:
+            if cfg.tmdb.api_key:
+                try:
+                    session.tmdb_id = _imdb_to_tmdb(cfg.tmdb.api_key, cfg.cache_dir, session.show, "tv", best.year,
+                                                    fetch or _urllib_fetch)
+                except Exception as exc:  # noqa: BLE001 - optional
+                    log.info("TMDB lookup failed: %s", exc)
+            session.year = session.year or best.year
+    if session.tmdb_id is None and cfg.behavior.folder_ids != "none":
+        log.warning("%s wasn't found on TMDB: a new folder for it gets no id in its name%s", session.show,
+                    "" if cfg.tmdb.api_key else " (Settings: the TMDB key is missing)")
+    return session.tmdb_id is not None
+
+
 def _tmdb_film_language(api_key: str, kinds, name: str, year: int | None, cache_dir=None) -> tuple[str, str]:
     """(original language, why it's believable) from TMDB, double-checked: the language has to
     fit the country the film or show is from (Akira: Japanese, Japan), or be one of the languages
@@ -1687,7 +1713,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
     made = discid.disc_year(sc.mount)
     if made and (session.made is None or made < session.made):
         session.made = made                 # nothing of the show is newer than its discs
-    series.pin_show(session, cfg.tmdb.api_key)    # name and year, before the poster is shown
+    settle_show(cfg, session)               # name and year, before the poster is shown
     key = _disc_key(sc)
     result = RipResult(sc.label, "series")
     parts = episode_parts(cfg, sc)
@@ -2187,8 +2213,8 @@ def apply_review(cfg: Config, queue: EncodeQueue, session: series.Session, entry
                           "episode": p.episode, "episode_last": p.episode_last, "episode_title": p.episode_title,
                           "kind": p.kind}
                          for p in plans if p.include]})
-    staging = series.staging_dir(cfg, session.show, session.season)
-    show_folder = series.show_dir(cfg, session.show)
+    staging = series.staging_dir(cfg, session.show, session.season, session.year, session.tmdb_id)
+    show_folder = series.show_dir(cfg, session.show, session.year, session.tmdb_id)
     for d in sorted(staging.glob("**/*"), reverse=True) + [staging, staging.parent]:
         if d.is_dir() and not any(d.iterdir()) and d.name != "" and d != show_folder \
                 and d != Path(cfg.paths.series_dir):
@@ -2213,19 +2239,26 @@ def rename_session(cfg: Config, queue: EncodeQueue | None, store: series.Session
         raise ValueError("The show name can't be empty")
     if (show, season) == (old_show, old_season):
         return []
+    was = (session.year, session.tmdb_id)
     store.rename(session, show, season)
+    if show != old_show:                    # another show has another year and id: a new folder gets the right ones
+        session.year = session.tmdb_id = None
+        settle_show(cfg, session)
+        store.save(session)
+    ids = (session.year, session.tmdb_id)
     messages = [f"Session is now '{show}' season {season}"]
-    old_root = series.show_dir(cfg, old_show)
-    old_dir, new_dir = series.season_dir(cfg, old_show, old_season), series.season_dir(cfg, show, season)
-    old_stage, new_stage = series.staging_dir(cfg, old_show, old_season), series.staging_dir(cfg, show, season)
+    new_dir, new_stage = series.season_dir(cfg, show, season, *ids), series.staging_dir(cfg, show, season, *ids)
+    # the old folder may not be there yet, and be queued with or without the year and id
+    olds = [(series.show_dir(cfg, old_show, *w), series.season_dir(cfg, old_show, old_season, *w),
+             series.staging_dir(cfg, old_show, old_season, *w)) for w in (was, (None, None))]
     ours = set(session.discs) | {e.get("disc_key") for e in session.pending_review}
     code = re.compile(rf"\bS{old_season:02d}E\d", re.I)
     for job in list(queue.jobs if queue else []):
         dst = Path(job.dst)
-        try:
-            dst.relative_to(old_root)
-        except ValueError:
+        old = next((o for o in olds if dst.is_relative_to(o[0])), None)
+        if old is None:
             continue
+        old_root, old_dir, old_stage = old
         try:
             rel, new_base = dst.relative_to(old_stage), new_stage
         except ValueError:
@@ -2422,18 +2455,18 @@ SHOW_CHANGES_DIR = "show-changes"
 _JOB_FIELDS = ("dst", "label", "title_tag", "original_language", "move_to", "move_levels")
 
 
-def _season_jobs(cfg: Config, queue: EncodeQueue | None, show: str, season: int):
+def _season_jobs(cfg: Config, queue: EncodeQueue | None, show: str, season: int, year: int | None = None,
+                 tmdb_id: int | None = None):
     """[(job, first, last, cleanup levels)] for every episode of `show` season `season` in the queue
     whose file is (or goes) in that show's folder."""
-    root = series.show_dir(cfg, show)
+    # the folder may not be there yet, and be queued with or without the year and id
+    roots = {series.show_dir(cfg, show, year, tmdb_id), series.show_dir(cfg, show)}
     series_root = Path(cfg.paths.series_dir)
     out = []
     for job in list(queue.jobs if queue else []):
         if job.kind != "episode" or not job.label.startswith(show):
             continue
-        try:
-            Path(job.move_to or job.dst).relative_to(root)
-        except ValueError:
+        if not any(Path(job.move_to or job.dst).is_relative_to(root) for root in roots):
             continue
         m = _JOB_CODE_RE.search(job.label)
         if not m or int(m.group(1)) != season:
@@ -2449,11 +2482,11 @@ def _season_jobs(cfg: Config, queue: EncodeQueue | None, show: str, season: int)
 def show_change_preview(cfg: Config, queue: EncodeQueue | None, session: series.Session) -> dict:
     """What a show change touches: {"done": files already in your library, "encoding", "waiting",
     "folder"}; for the question before anything is renamed."""
-    jobs = _season_jobs(cfg, queue, session.show, session.season)
+    jobs = _season_jobs(cfg, queue, session.show, session.season, session.year, session.tmdb_id)
     return {"done": sum(j.status == DONE for j, *_ in jobs),
             "encoding": sum(j.status == "running" for j, *_ in jobs),
             "waiting": sum(j.status not in (DONE, "running") for j, *_ in jobs),
-            "folder": str(series.show_dir(cfg, session.show))}
+            "folder": str(series.show_dir(cfg, session.show, session.year, session.tmdb_id))}
 
 
 def _read_text(path: Path) -> str | None:
@@ -2575,7 +2608,7 @@ def switch_show(cfg: Config, queue: EncodeQueue | None, store: series.SessionSto
 
     # 2. every file's new name
     changes = []
-    for job, first, last, levels in _season_jobs(cfg, queue, old_show, season):
+    for job, first, last, levels in _season_jobs(cfg, queue, old_show, season, session.year, session.tmdb_id):
         plan = series.EpisodePlan(None, True, season, first, titles_for(range(first, (last or first) + 1)),
                                   episode_last=last)
         dst = Path(job.dst)

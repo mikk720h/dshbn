@@ -240,6 +240,14 @@ class NamingTests(unittest.TestCase):
             tagged.mkdir()
             self.assertEqual(series.show_dir(cfg, "Firefly"), tagged)       # found without the ids too
             self.assertEqual(series.show_dir(cfg, "firefly", 2002, 1437), tagged)
+            for old, new in (("My Name Is Earl", "My Name Is Earl (2005) [tmdbid-2222]"),
+                             ("Kyle xy", "Kyle XY (2006) [tmdbid-1890]")):        # renamed outside DiscRip
+                (Path(d) / "tv" / new).mkdir()
+                self.assertEqual(series.show_dir(cfg, old).name, new)
+                self.assertEqual(series.show_dir(cfg, old, None, 2222 if "Earl" in old else 1890).name, new)
+            shield = Path(d) / "tv" / "Marvel's Agents of S.H.I.E.L.D. (2013) [tmdbid-1403]"
+            shield.mkdir()
+            self.assertEqual(series.show_dir(cfg, "Agents of SHIELD", 2013, 1403), shield)    # the same id
             # a namesake from another year is another show
             self.assertEqual(series.show_dir(cfg, "Firefly", 2030, 99), Path(d) / "tv" / "Firefly (2030) [tmdbid-99]")
             # renamed to a name with its year: that folder, not the one without (the episodes move)
