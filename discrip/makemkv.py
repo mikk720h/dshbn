@@ -32,6 +32,10 @@ class MakeMKVError(Exception):
     pass
 
 
+class NoTitlesError(MakeMKVError):
+    """MakeMKV went through the disc and found nothing to rip."""
+
+
 def list_drives(tool: Tool) -> list[Drive]:
     res = proc.capture(tool.cmd("-r", "--cache=1", "info", "disc:9999"), timeout=120)
     return [d for d in parse_info(res.stdout.splitlines()).drives if d.present]
@@ -71,7 +75,7 @@ def disc_info(tool: Tool, source: str, min_length: int, extra: list[str] | None 
                            + "\nSet [makemkv] selection_rule in config.toml to a rule your MakeMKV version accepts.")
     if not info.titles:
         hint = next((m.text for m in reversed(info.messages) if _important(m.text)), "")
-        raise MakeMKVError(f"No titles found on {source} (min length {min_length}s). {hint}".strip())
+        raise NoTitlesError(f"No titles found on {source} (min length {min_length}s). {hint}".strip())
     return info
 
 

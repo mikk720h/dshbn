@@ -140,10 +140,15 @@ def scan(cfg: Config, tool: Tool, source: str, extra: list[str], db_client: TheD
         log.info("Scanning %s ...", source)
         try:
             info = makemkv.disc_info(tool, source, 0, extra, on_progress)
-        except makemkv.MakeMKVError:
+        except makemkv.MakeMKVError as exc:
+            from discrip import odddisc
             drive = resolve_drive(tool, source)      # only now: a separate drive listing costs a MakeMKV start
             if drive is not None and not drive.has_disc:
-                raise makemkv.MakeMKVError(f"No disc in {drive.drive_name or source}") from None
+                raise makemkv.MakeMKVError(odddisc.no_disc(drive.drive_name or source)) from None
+            what = odddisc.explain(drive) if isinstance(exc, makemkv.NoTitlesError) else ""
+            if what:
+                log.info("MakeMKV said: %s", exc)
+                raise makemkv.MakeMKVError(what) from None
             raise
     # the scan lists the drives too (DRV lines), so no separate `info disc:9999` run is needed
     drive = drive_from_info(info, source)
