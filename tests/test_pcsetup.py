@@ -116,6 +116,10 @@ class Load(unittest.TestCase):
         self.assertEqual(folder[0]["VideoEncoder"], "nvenc_h265_10bit")
         self.assertEqual(data["PresetList"][1]["PresetName"], "DVD")                       # new: added
         self.assertEqual(len(lines), 2)
+        lines, again = pcsetup.load_into_handbrake(b, self.store, {"nvenc_h265_10bit"} | SOFT)
+        self.assertIsNone(again)                                                           # nothing new: no backup
+        self.assertTrue(all("already loaded" in ln for ln in lines), lines)
+        self.assertEqual(json.loads(self.store.read_text(encoding="utf-8")), data)
 
     def test_load_without_handbrakes_own_file(self):
         _, backup = pcsetup.load_into_handbrake({"VersionMajor": 72, "PresetList": [preset()]}, self.store, SOFT)

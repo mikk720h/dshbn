@@ -277,26 +277,33 @@ def _replace_or_add(items: list, preset: dict) -> bool:
 def load_into_handbrake(bundle: dict, store: Path, available: set[str]) -> tuple[list[str], Path | None]:
     """Put the bundle's presets, fitted to this PC, into HandBrake's own preset store (presets with the
     same name are replaced, the rest are kept; the old file is backed up first).
+    Nothing is written when they are all there already.
     Returns (lines saying what happened, the backup file)."""
     store = Path(store)
     backup = None
     if store.is_file():
         data = json.loads(store.read_text(encoding="utf-8"))
-        backup = store.with_name(f"presets.backup-{time.strftime('%Y-%m-%d-%H%M%S')}.json")
-        shutil.copy2(store, backup)
     else:
         data = {k: v for k, v in bundle.items() if k.startswith("Version")}
         data["PresetList"] = []
-        store.parent.mkdir(parents=True, exist_ok=True)
-    lines = []
+    lines, changed = [], False
     for preset in _walk(bundle.get("PresetList", [])):
         fitted, note = fit_preset(preset, available)
         fitted["Type"] = 1                       # a user preset, which HandBrake lets you change
         fitted["Default"] = False
+        if fitted in _walk(data.get("PresetList", [])):
+            lines.append(f"{preset.get('PresetName')}: already loaded and fitted to this PC")
+            continue
+        changed = True
         if not _replace_or_add(data.setdefault("PresetList", []), fitted):
             data["PresetList"].append(fitted)
         lines.append(note or f"{preset.get('PresetName')}: uses {preset.get('VideoEncoder')}, which this PC has")
-    store.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    if changed:
+        store.parent.mkdir(parents=True, exist_ok=True)
+        if store.is_file():
+            backup = store.with_name(f"presets.backup-{time.strftime('%Y-%m-%d-%H%M%S')}.json")
+            shutil.copy2(store, backup)
+        store.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     return lines, backup
 
 
