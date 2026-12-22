@@ -9,11 +9,13 @@
         "copy:aac",
         "copy:ac3",
         "copy:eac3",
+        "copy:truehd",
         "copy:dts",
         "copy:dtshd",
-        "copy:truehd",
         "copy:flac",
-        "copy:mp3"
+        "copy:mp3",
+        "copy:mp2",
+        "copy:opus"
       ],
       "AudioEncoderFallback": "av_aac",
       "AudioLanguageList": [
@@ -132,7 +134,10 @@
       "AlignAVStart": true,
       "AudioCopyMask": [
         "copy:aac",
-        "copy:ac3"
+        "copy:ac3",
+        "copy:eac3",
+        "copy:mp3",
+        "copy:mp2"
       ],
       "AudioEncoderFallback": "av_aac",
       "AudioLanguageList": [
@@ -171,7 +176,7 @@
       "PictureLeftCrop": 0,
       "PictureRightCrop": 0,
       "PictureTopCrop": 0,
-      "PictureDARWidth": 1440,
+      "PictureDARWidth": 0,
       "PictureDeblockPreset": "off",
       "PictureDeblockTune": "medium",
       "PictureDeblockCustom": "strength=strong:thresh=20:blocksize=8",
@@ -196,8 +201,8 @@
       "PictureItuPAR": false,
       "PictureKeepRatio": true,
       "PicturePAR": "auto",
-      "PicturePARWidth": 3,
-      "PicturePARHeight": 4,
+      "PicturePARWidth": 0,
+      "PicturePARHeight": 0,
       "PictureWidth": 1920,
       "PictureHeight": 1080,
       "PictureUseMaximumSize": true,
