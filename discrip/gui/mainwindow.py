@@ -1780,6 +1780,7 @@ class MainWindow(QMainWindow):
         self.tray = None
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
+        self._tray_count = 0
         self.tray = QSystemTrayIcon(disc_icon(), self)
         self.tray.setToolTip("DiscRip")
         m = QMenu()
@@ -3811,6 +3812,25 @@ class MainWindow(QMainWindow):
             self.enc_label.setText(f"Encoding {current.label}  —  paused, press Resume to carry on" if current
                                    else "Encoding: paused, press Resume to carry on")
         self._update_pause_button()
+        self._show_outside(jobs)
+
+    def _show_outside(self, jobs):
+        """The taskbar button's progress, and the number of waiting encodes on the icon by the clock."""
+        from discrip.gui import taskbar
+        if not hasattr(self, "_taskbar"):
+            self._taskbar = taskbar.TaskbarProgress()
+        reading = self.rip_thread is not None
+        encoding = any(j.status == RUNNING for j in jobs)
+        state, at = taskbar.progress_state(
+            self.rip_bar.value() / 1000 if reading else None, max(0, self.enc_bar.value()) / 1000 if encoding else None,
+            scanning=reading and self.rip_bar.maximum() == 0, paused=proc.user_paused(),
+            trouble=bool(self._stuck or (reading and self._rip_trouble)))
+        self._taskbar.show(int(self.winId()), state, at)
+        waiting = sum(j.status == PENDING for j in jobs)
+        if self.tray and waiting != self._tray_count:
+            self._tray_count = waiting
+            self.tray.setIcon(taskbar.count_icon(disc_icon(), waiting))
+            self.tray.setToolTip("DiscRip" + (f": {waiting} encode{'s' if waiting != 1 else ''} waiting" if waiting else ""))
 
     # ------------------------------------------------------------------ series
     def _store(self):
@@ -4192,6 +4212,8 @@ class MainWindow(QMainWindow):
         log.removeHandler(self._log_handler)
         if self.tray:
             self.tray.hide()
+        if hasattr(self, "_taskbar"):
+            self._taskbar.show(int(self.winId()), 0)
         from PySide6.QtWidgets import QApplication
         QApplication.quit()
 
