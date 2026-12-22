@@ -21,14 +21,13 @@ from discrip import discplatform, makemkv, pipeline, power, proc, series, sounds
 from discrip.config import Config, load_config
 from discrip.gui.bridge import Bridge, GuiUI, QtLogHandler, Request
 from discrip.gui.dialogs import (AddFilesDialog, EpisodeReviewDialog, ExtraLanguageDialog, SettingsDialog, SubtitleCheckDialog,
-                                 WatchLaterDialog, StartSessionDialog, TitlePickerDialog, EditionsDialog,
+                                 RipLaterDialog, StartSessionDialog, TitlePickerDialog, EditionsDialog,
                                  SubtitleLanguageDialog, TrackPickerDialog, TranslateDialog)
 from discrip.jobqueue import DONE, FAILED, PENDING, RUNNING, EncodeQueue, EncodeWorker
 from discrip.logsetup import log
 from discrip.config import describe_extra
 from discrip.progress import EtaEstimator, fmt_duration
 from discrip.tools import ToolNotFound, detect_tools
-from discrip.watcher import watch_loop
 
 STATUS_COLORS = {DONE: "#2e9d42", FAILED: "#d23f3f", RUNNING: "#3b82f6", PENDING: "#888", "held": "#b08a00"}
 DONE_BAR_STYLE = ("QProgressBar { border: 1px solid #888; border-radius: 3px; text-align: center; }"
@@ -48,6 +47,9 @@ QPushButton#primary { background-color: #3b82f6; color: white; border: none; bor
                       padding: 6px 18px; font-weight: bold; }
 QPushButton#primary:hover { background-color: #2f6fe0; }
 QPushButton#primary:disabled { background-color: #9bb8ea; }
+QPushButton#needdrive { background-color: transparent; color: #e5534b; border: 2px solid #e5534b;
+    border-radius: 6px; font-weight: bold; font-size: 15px; padding: 5px 14px; }
+QPushButton#needdrive:hover { background-color: rgba(229, 83, 75, 40); }
 QFrame#tile, QLabel#tile { background-color: palette(alternate-base); border-radius: 8px; }
 QLabel#chip { border: 1px solid palette(mid); border-radius: 6px; padding: 3px 10px;
               color: palette(placeholder-text); }
@@ -215,10 +217,10 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.cfg = cfg
         self.bridge = Bridge()
-        self.stop = threading.Event()             # cancels the current rip / watch loop
+        self.stop = threading.Event()             # cancels the current rip
         self.rip_thread: threading.Thread | None = None
-        self.watching = False
         self._polling = False
+        self._drives_known = False                # MakeMKV has said which drives there are (maybe none)
         self._was_busy = False
         self._quitting = False
         self.drives = []
@@ -240,13 +242,13 @@ class MainWindow(QMainWindow):
             log.setLevel(logging.INFO)
 
         # No checking the drive on a timer while idle: every check spins the disc up (a scan sound every few
-        # seconds). The drive is checked at start, after a rip / Watch, after Settings, and when Windows says a
-        # disc went in or came out (nativeEvent). Watch checks on its own, every poll_interval_seconds.
+        # seconds). The drive is checked at start, after a rip, after Settings, and when Windows says a
+        # disc went in or came out, or a drive was plugged in (nativeEvent).
         self.poll_timer = QTimer(self)
         self.poll_timer.setSingleShot(True)
         self.poll_timer.timeout.connect(self.poll_drives)
         self.delay_timer = QTimer(self)
-        self.delay_timer.timeout.connect(self._tick_watch_later)
+        self.delay_timer.timeout.connect(self._tick_rip_later)
         self.delay_timer.start(1000)
         self.queue_timer = QTimer(self)
         self.queue_timer.timeout.connect(self.refresh_queue)
@@ -267,7 +269,6 @@ class MainWindow(QMainWindow):
         self.self_update_timer.timeout.connect(lambda: self.look_for_update())
         self.self_update_timer.start(3 * 3600 * 1000)          # and every 3 hours
         QTimer.singleShot(3000, self._prune_posters)            # posters older than a day go
-        QTimer.singleShot(1500, self._offer_watch_again)        # Watch was cut off (a crash, a power cut)
         if cfg.imdb.enabled:                                    # IMDb data files, in the background
             QTimer.singleShot(20000, lambda: __import__("discrip.imdb").imdb.ensure_index(self.cfg.cache_dir))
         self.refresh_queue()
@@ -277,6 +278,12 @@ class MainWindow(QMainWindow):
         self._report_tools()
 
     # ------------------------------------------------------------------ layout
+    HOW_TO_RIP = ("<b>How to rip:</b> put a disc in the drive, wait for <i>Disc inserted</i>, then press "
+                  "<b>Rip disc</b>. Encoding starts by itself and the finished file lands in your Movies (or TV) "
+                  "folder.")
+    HOW_NO_DRIVE = ("<b>No disc drive:</b> plug one in and it is found by itself. You can also drop an ISO file or a "
+                    "disc folder on this window to rip that.")
+
     def _build_ui(self):
         central = QWidget()
         root = self._build_studio_frame(central)    # the middle pane; header and side panes around it
@@ -318,16 +325,8 @@ class MainWindow(QMainWindow):
         modes.addWidget(eps_box)
         g.addLayout(modes, 1, 1, 1, 4)
         self.rip_btn = QPushButton("Rip disc")
-        self.watch_btn = QPushButton("Watch")
-        self.watch_btn.setCheckable(True)
-        self.watch_btn.setToolTip("Keep going: rip every disc you insert, eject it, encode in the background")
-        self.last_disc_btn = QPushButton("Last disc")
-        self.last_disc_btn.setCheckable(True)
-        self.last_disc_btn.setToolTip("This is the last disc: Watch stops once it is ripped, instead of waiting "
-                                      "for another one. With Shut down the PC when done ticked, the PC then "
-                                      "shuts down when the encodes are finished.")
-        self.last_disc_btn.setVisible(False)          # only while watching
-        self.last_disc = threading.Event()
+        self.need_drive_btn = QPushButton("Need disc drive")     # in place of the rip buttons without a drive
+        self.need_drive_btn.setVisible(False)
         self.cancel_btn = QPushButton("Cancel")
         self.cancel_btn.setEnabled(False)
         self.pause_btn = QPushButton("Pause")
@@ -353,15 +352,12 @@ class MainWindow(QMainWindow):
                                       "then pick the one the next rip keeps")
         langs.addWidget(self.disc_subs_btn)
         g.addLayout(langs, 2, 1, 1, 4)
-        # Rip later / Watch later: start at a clock time or after a wait (one plan at a time)
-        self.watch_at = None
-        self.later_action = ""                       # "rip" | "watch"
-        self.watch_later_label = QLabel()
-        g.addWidget(self.watch_later_label, 3, 0, 1, 2)
+        # Rip later: start at a clock time or after a wait
+        self.rip_at = None
+        self.rip_later_label = QLabel()
+        g.addWidget(self.rip_later_label, 3, 0, 1, 2)
         self.rip_later_btn = QPushButton("Rip later…")
         self.rip_later_btn.setToolTip("Rip the disc in the drive at a time you choose, or after a wait")
-        self.watch_later_btn = QPushButton("Watch later…")
-        self.watch_later_btn.setToolTip("Start Watch at a time you choose, or after a wait")
         self._show_languages()
         g.setColumnStretch(2, 0)
         # "Finish setting up" checklist: only visible while something required is missing.
@@ -381,9 +377,7 @@ class MainWindow(QMainWindow):
         sl.addLayout(sb)
         root.addWidget(self.setup_box)
         root.addWidget(top)
-        self.help_label = QLabel("<b>How to rip:</b> put a disc in the drive, wait for <i>Disc inserted</i>, then "
-                                 "press <b>Rip disc</b>. Encoding starts by itself and the finished file lands in "
-                                 "your Movies (or TV) folder. <b>Watch</b> does this for every disc you insert.")
+        self.help_label = QLabel(self.HOW_TO_RIP)
         self.help_label.setWordWrap(True)
         root.addWidget(self.help_label)
 
@@ -480,8 +474,7 @@ class MainWindow(QMainWindow):
         self.queue_table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.shutdown_box = QCheckBox("Shut down the PC when everything is done")
         self.shutdown_box.setToolTip("When the rip and every encode are finished, Windows shuts down after a "
-                                     "60-second warning (you can cancel it). In Watch mode, press Last disc: Watch "
-                                     "then ends after that disc.")
+                                     "60-second warning (you can cancel it).")
         self._work_seen = False
         self.notes_btn = QPushButton("Notes…")
         self.notes_btn.setToolTip("A little notepad for mistakes you spot, to fix later (saved as you type)")
@@ -598,11 +591,9 @@ class MainWindow(QMainWindow):
                 a.triggered.connect(slot)
                 m.addAction(a)
             return m
-        add("&Disc", (("&Rip disc\tCtrl+R", self.rip_btn.click), ("&Watch\tCtrl+W", self.watch_btn.click),
+        add("&Disc", (("&Rip disc\tCtrl+R", self.rip_btn.click),
                       ("&Pause / Resume\tCtrl+P", self.pause_btn.click),
-                      ("Rip &later…", self.rip_later_btn.click), ("Watch l&ater…", self.watch_later_btn.click),
-                      ("This is the &last disc", lambda: self.last_disc_btn.setChecked(True)
-                       if self.watching else None),
+                      ("Rip &later…", self.rip_later_btn.click),
                       (None, None), ("&Continue a show…", self.continue_show),
                       (None, None), ("&Extra language…", self.extra_lang_btn.click),
                       ("Check &subtitles on disc…", self.disc_subs_btn.click)))
@@ -620,6 +611,9 @@ class MainWindow(QMainWindow):
                       (None, None), ("&Close and install new things", self.install_new_things),
                       ("Put DiscRip on the &desktop", self.put_on_desktop),
                       (None, None), ("&Keyboard shortcuts…", self.show_shortcuts)))
+        # greyed out without a disc drive (_show_need_drive)
+        self._drive_actions = [a for a in bar.actions()[1].menu().actions()
+                               if a.text().startswith(("&Rip disc", "Rip &later", "Check &subtitles"))]
         self.studio_menu_buttons = []
         at = self._studio_header.indexOf(self.version_btn) + 1
         for i, a in enumerate(bar.actions()):
@@ -636,7 +630,7 @@ class MainWindow(QMainWindow):
 
     # Keys that work anywhere in the window (shown in the menus too). A plain letter would go off while you type
     # in a box, so they all hold Ctrl; Delete only works while the encode queue has the focus.
-    SHORTCUTS = (("F1", "The guide"), ("Ctrl+R", "Rip disc"), ("Ctrl+W", "Watch on / off"), ("Ctrl+P", "Pause / Resume"),
+    SHORTCUTS = (("F1", "The guide"), ("Ctrl+R", "Rip disc"), ("Ctrl+P", "Pause / Resume"),
                  ("Ctrl+,", "Settings"), ("Ctrl+N", "Notes"), ("Ctrl+1 … Ctrl+6", "Go to a tab"),
                  ("Ctrl+F", "Search the encode queue"),
                  ("Delete", "Remove the selected encode from the queue"), ("Ctrl+Q", "Quit"))
@@ -654,7 +648,6 @@ class MainWindow(QMainWindow):
                 button.click()
 
         key("Ctrl+R", lambda: press(self.rip_btn))
-        key("Ctrl+W", lambda: press(self.watch_btn))
         key("Ctrl+P", lambda: press(self.pause_btn))
         key("Ctrl+,", self.open_settings)
         key("Ctrl+N", self.show_notes)
@@ -1007,7 +1000,7 @@ class MainWindow(QMainWindow):
         self.version_btn.clicked.connect(self._version_clicked)
         h.addWidget(self.version_btn)
         h.addStretch()
-        self.studio_status = QLabel("")                  # Watching drive E: / Ripping / Encoding / Idle
+        self.studio_status = QLabel("")                  # Ripping from E: / Encoding / Idle
         self.studio_status.setObjectName("chip")
         self.studio_status.setTextFormat(Qt.RichText)
         self.studio_cpu = QLabel("")
@@ -1018,14 +1011,17 @@ class MainWindow(QMainWindow):
             h.addWidget(chip)
         h.addSpacing(8)
         self.rip_btn.setObjectName("primary")
-        for b in (self.rip_btn, self.watch_btn, self.last_disc_btn, self.pause_btn, self.cancel_btn):
+        for b in (self.rip_btn, self.pause_btn, self.cancel_btn):
             h.addWidget(b)
         line = QFrame()
         line.setFrameShape(QFrame.VLine)
         h.addWidget(line)
         self._header_line = line
         h.addWidget(self.rip_later_btn)
-        h.addWidget(self.watch_later_btn)
+        self.need_drive_btn.setObjectName("needdrive")
+        self.need_drive_btn.setMinimumHeight(self.rip_btn.sizeHint().height() + 6)
+        self.need_drive_btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        h.addWidget(self.need_drive_btn, 100)            # takes all the room the buttons leave
 
         left = self._studio_left
         left.setSpacing(6)
@@ -1128,7 +1124,7 @@ class MainWindow(QMainWindow):
         from discrip.gui.newview import WAIT_C, WORK_C, DriveCard, drive_kind, fmt_speed, times_speed
         reading = getattr(self.disc_spin, "state", "") == "spinning"
         drives = list(self.drives)
-        self.studio_drives.setText("" if drives else f"<span style='color:{WAIT_C}'>Looking for drives…</span>")
+        self.studio_drives.setText("" if drives else f"<span style='color:{WAIT_C}'>{'No disc drive' if self.no_drive else 'Looking for drives…'}</span>")
         self.studio_drives.setVisible(not drives)
         while len(self._drive_cards) < len(drives):
             card = DriveCard()
@@ -1137,7 +1133,7 @@ class MainWindow(QMainWindow):
         fmt = getattr(self, "_disc_details", {}).get("format", "")
         for card, d in zip(self._drive_cards, drives):
             title = f"{d.device.rstrip(chr(92)) + ' ' if d.device else ''}{drive_kind(d.drive_name)}"
-            here = d.source == self.source and (self.rip_thread is not None or self.watching)
+            here = d.source == self.source and self.rip_thread is not None
             if not d.has_disc:
                 card.show_drive(title, "", "No disc", "empty")
                 card.setToolTip(d.drive_name)
@@ -1166,15 +1162,13 @@ class MainWindow(QMainWindow):
         reading = (getattr(self, "_disc", None) or {}).get("stage") == "rip" and not proc.user_paused()
         if proc.user_paused():
             text, colour = "Paused", WAIT_C
-        elif self.watching:
-            text, colour = f"Watching drive {drive}" + (" · last disc" if self.last_disc.is_set() else ""), WORK_C
         elif self.rip_thread is not None:
             text, colour = f"Ripping from {drive}", WORK_C
         elif any(j.status == RUNNING for j in jobs):
             text, colour = "Encoding", WORK_C
         else:
             text, colour = "Idle", WAIT_C
-        if reading and (self.watching or self.rip_thread is not None):   # how fast the drive reads
+        if reading and self.rip_thread is not None:   # how fast the drive reads
             from discrip.gui.newview import RipSpeed, fmt_speed
             if getattr(self, "_rip_speed", None) is None:
                 self._rip_speed = RipSpeed(self.cfg.paths.rip_dir, progress=self._ripped_bytes)
@@ -1186,7 +1180,8 @@ class MainWindow(QMainWindow):
         self.studio_status.setText(f"<span style='color:{colour}'>●</span> {text}")
         cpu = self._cpu.sample()
         self.studio_cpu.setText(f"CPU {cpu:.0f}%" if cpu is not None else "")
-        self.studio_cpu.setVisible(cpu is not None and self.width() >= self.NARROWER)
+        self.studio_cpu.setVisible(cpu is not None and self.width() >= self.NARROWER
+                                   and not self.need_drive_btn.isVisibleTo(self))
 
     def _studio_names(self):
         """The show's name over the disc card: the same as over the Ripping side."""
@@ -1754,7 +1749,7 @@ class MainWindow(QMainWindow):
             pending = getattr(self, "_pending_show_text", "")
             self.rip_sub.setText(" · ".join(x for x in (d.get("note", ""), pending) if x))
         elif self.rip_thread is None:
-            self.rip_title.setText("Put a disc in")
+            self.rip_title.setText("No disc drive" if self.no_drive else "Put a disc in")
             s = self._store().active()
             self.rip_sub.setText(f"{s.show} season {s.season}: next episode {s.next_episode}" if s else "")
         current = (self.worker.current if self.worker else None) or next((j for j in jobs if j.status == RUNNING), None)
@@ -1797,17 +1792,14 @@ class MainWindow(QMainWindow):
         b.disc_ripped.connect(self._on_disc_ripped)
         b.identified.connect(self._on_identified)
         b.details.connect(self._on_details)
-        b.watch_finished.connect(self.on_watch_finished)
-        self.last_disc_btn.toggled.connect(self.toggle_last_disc)
         b.notify.connect(self.notify)
         self.rip_btn.clicked.connect(self.start_rip)
-        self.watch_btn.toggled.connect(self.toggle_watch)
+        self.need_drive_btn.clicked.connect(self.look_for_drive)
         self.cancel_btn.clicked.connect(self.cancel)
         self.pause_btn.toggled.connect(self.toggle_pause)
         self.extra_lang_btn.clicked.connect(self.pick_extra_language)
         self.clear_lang_btn.clicked.connect(lambda: (self.set_extra_languages([]), self.set_subtitle_pick([])))
         self.disc_subs_btn.clicked.connect(self.check_disc_subtitles)
-        self.watch_later_btn.clicked.connect(self.watch_later_clicked)
         self.rip_later_btn.clicked.connect(self.rip_later_clicked)
         self.retry_btn.clicked.connect(lambda: (self.queue.retry_failed(), self.refresh_queue()))
         self.clear_btn.clicked.connect(lambda: (self.queue.clear_done(), self.refresh_queue()))
@@ -1837,7 +1829,7 @@ class MainWindow(QMainWindow):
         return data or self.cfg.makemkv.drive
 
     def busy(self) -> bool:
-        return (self.rip_thread is not None and self.rip_thread.is_alive()) or self.watching             or getattr(self, "_sampling", False)
+        return (self.rip_thread is not None and self.rip_thread.is_alive()) or getattr(self, "_sampling", False)
 
     def _set_busy(self, busy: bool):
         missing = getattr(self, "setup_missing", [])
@@ -1846,11 +1838,9 @@ class MainWindow(QMainWindow):
         self.rip_btn.setToolTip(why or "Rip the disc in the drive, then encode and file it")
         self.cancel_btn.setEnabled(busy)
         self._update_pause_button()
-        if not self.watching:
-            self.watch_btn.setEnabled(not busy and not missing)
-            self.watch_btn.setToolTip(why or "Keep going: rip every disc you insert, eject it, encode in the background")
+        self._show_need_drive()
         if self._was_busy and not busy:
-            self.poll_timer.start(1500)            # one look at the drive now the rip / Watch is over
+            self.poll_timer.start(1500)            # one look at the drive now the rip is over
         self._was_busy = busy
 
     def nativeEvent(self, event_type, message):
@@ -1866,6 +1856,8 @@ class MainWindow(QMainWindow):
                     log.warning("Windows wanted to restart or shut down; DiscRip asked it to wait (%s).",
                                 self._restart_guard.reason)
                     return True, 0
+                if msg.message == 0x0219 and msg.wParam == 0x0007 and self.no_drive:   # DBT_DEVNODES_CHANGED:
+                    self.poll_timer.start(3000)        # something was plugged in; maybe the missing drive
                 if msg.message == 0x0219 and msg.wParam in (0x8000, 0x8004) and msg.lParam:
                     if ctypes.c_uint32.from_address(msg.lParam + 4).value == 2:
                         self.poll_timer.start(2000)    # a moment for the drive to settle; repeats coalesce
@@ -1874,7 +1866,7 @@ class MainWindow(QMainWindow):
         return False, 0                                # Qt handles the message as usual
 
     def _report_tools(self):
-        """Refresh the setup checklist; Rip/Watch only work once everything required is there."""
+        """Refresh the setup checklist; Rip disc only works once everything required is there."""
         from discrip.setupcheck import missing_required, setup_items
         items = setup_items(self.cfg, self.tools)
         self.setup_missing = missing_required(items)
@@ -1948,9 +1940,12 @@ class MainWindow(QMainWindow):
         self._polling = False
         if isinstance(drives, Exception):
             self.drive_status.setText(f"Can't list drives: {drives}")
+            self._drives_known = True              # a drive seen earlier still counts
+            self._show_need_drive()
             return
         current = self.source
         self.drives = drives
+        self._drives_known = True
         self.drive_combo.blockSignals(True)
         self.drive_combo.clear()
         for d in drives:
@@ -1967,6 +1962,48 @@ class MainWindow(QMainWindow):
             self.drive_status.setText("No disc")
         self._update_disc_spin()
         self._show_studio_drives()
+        self._show_need_drive()
+        self._refresh_new()
+        self._studio_names()
+
+    @property
+    def no_drive(self) -> bool:
+        """MakeMKV has looked and found no disc drive (False while it hasn't answered yet)."""
+        return self._drives_known and not self.drives
+
+    def look_for_drive(self):
+        """A press on Need disc drive: look again."""
+        self.drive_status.setText("Looking for drives…")
+        self.poll_drives()
+
+    def _show_need_drive(self):
+        """Without a disc drive there is nothing to rip: one wide Need disc drive takes the place of the top
+        bar's buttons. A disc file dropped on the window still rips, with Pause and Cancel back for that long;
+        Pause is there too while something encodes."""
+        if not hasattr(self, "studio_cpu") or not hasattr(self, "_drive_actions"):
+            return                                       # the window is still being built
+        busy, none, wide = self.busy(), self.no_drive, self.width() >= self.NARROWER
+        need = none and not busy
+        self.need_drive_btn.setVisible(need)
+        self.need_drive_btn.setToolTip("DiscRip can't see a disc drive. Plug one in and it is found by itself, or "
+                                       "press here to look again.\nYou can also drop an ISO file or a disc folder "
+                                       "on the window to rip that.")
+        self.rip_btn.setVisible(not none)
+        self.cancel_btn.setVisible(not need)
+        self.pause_btn.setVisible(not need or self.pause_btn.isEnabled())
+        planned = self.rip_at is not None                # a delayed start stays in view
+        self.rip_later_btn.setVisible(planned or (wide and not none))
+        self._header_line.setVisible(self.rip_later_btn.isVisibleTo(self))
+        self.studio_status.setVisible(wide and not need)
+        if need or not wide:
+            self.studio_cpu.hide()                       # shown again by the next refresh when there's room
+        for a in self._drive_actions:
+            a.setEnabled(not none)
+        self.disc_subs_btn.setEnabled(not none)
+        self.help_label.setText(self.HOW_NO_DRIVE if none else self.HOW_TO_RIP)
+        if self._disc is None:
+            self.timeline_label.setText("Plug in a disc drive, or drop an ISO file or a disc folder here." if none
+                                        else "Put a disc in and press <b>Rip disc</b>.")
 
     # ------------------------------------------------------------------ ripping
     def _ensure_tools(self, *names) -> bool:
@@ -2056,7 +2093,7 @@ class MainWindow(QMainWindow):
             self.set_extra_languages(dlg.values() or [])
 
     def start_rip(self, source: str | None = None):
-        if self.busy() or not self._ensure_tools("makemkvcon", "handbrake"):
+        if self.busy() or (not source and self.no_drive) or not self._ensure_tools("makemkvcon", "handbrake"):
             return
         self.stop.clear()
         ui = GuiUI(self.bridge, self.stop, interactive=True)
@@ -2106,11 +2143,6 @@ class MainWindow(QMainWindow):
             self.rip_label.setText(status)
             self._refresh_disc_tab()
             return
-        if self.watching and (self._disc or {}).get("stage") not in ("scan", "rip"):
-            # Watch: the next disc is being read (the last one is encoding or done)
-            self._disc = {"label": "", "stage": "scan", "jobs": [], "since": time.strftime("%Y-%m-%d %H:%M:%S")}
-            self._rip_moved = None
-            self._show_timeline()
         if self._disc is not None and self._disc["stage"] == "scan" and not status.startswith("Scanning"):
             self._disc["stage"] = "rip"
             self._show_timeline()
@@ -2267,135 +2299,11 @@ class MainWindow(QMainWindow):
                + (f" Note: {result.warning}" if getattr(result, "warning", "") else ""))
         self.notify("DiscRip", msg)
 
-    def toggle_watch(self, on: bool):
-        if on:
-            if self.busy() or not self._ensure_tools("makemkvcon", "handbrake"):
-                self.watch_btn.setChecked(False)
-                return
-            self.stop.clear()
-            self.last_disc.clear()
-            self.watching = True
-            self._set_busy(True)
-            self.watch_btn.setText("Watching…")
-            self.last_disc_btn.setChecked(False)
-            self.last_disc_btn.setVisible(True)
-            self._warn_restart_waiting()
-            ui = GuiUI(self.bridge, self.stop, interactive=False)
-            cfg, tools, queue, bridge, source, mode = self.cfg, self.tools, self.queue, self.bridge, self.source, self.mode
-
-            def on_result(result, error):
-                bridge.queue_changed.emit()
-                if error is not None:
-                    bridge.notify.emit("DiscRip", f"Disc failed: {error}")
-                elif result and not result.skipped:
-                    bridge.disc_ripped.emit(result)
-                    bridge.notify.emit("DiscRip", "Rip done — insert the next disc."
-                                       + (f" Flagged: {result.flagged}" if result.flagged else "")
-                                       + (f" Note: {result.warning}" if result.warning else ""))
-
-            def run():
-                try:
-                    watch_loop(cfg, tools, queue, source, self.stop, ui=ui, mode=mode, on_result=on_result,
-                               skip_title=self._skip_title, last=self.last_disc)
-                except Exception as exc:  # noqa: BLE001
-                    log.error("Watch stopped: %s", exc)
-                bridge.watch_finished.emit()
-
-            self._watch_mark(True)
-            self.rip_thread = threading.Thread(target=run, name="watch", daemon=True)
-            self.rip_thread.start()
-            log.info("Watching %s — insert discs; Cancel stops.", source)
-        elif self.watching:
-            self.cancel()
-
-    def _watch_mark(self, on: bool):
-        """watching.json in the data folder while Watch is on: still there at the next start means Watch
-        was cut off (a crash, a power cut), not stopped by you, and is offered again."""
-        mark = self.cfg.state_dir / "watching.json"
-        try:
-            if on:
-                mark.parent.mkdir(parents=True, exist_ok=True)
-                mark.write_text(json.dumps({"since": time.strftime("%Y-%m-%d %H:%M"), "source": self.source}),
-                                encoding="utf-8")
-            else:
-                mark.unlink(missing_ok=True)
-        except OSError as exc:
-            log.debug("watch mark: %s", exc)
-
-    def _offer_watch_again(self, wait: int = 60):
-        """At start: Watch was on when DiscRip stopped without you stopping it. Carry on watching? Yes
-        by itself after `wait` seconds, for when nobody is at the PC (encodes resume anyway)."""
-        mark = self.cfg.state_dir / "watching.json"
-        try:
-            since = json.loads(mark.read_text(encoding="utf-8")).get("since", "")
-        except (OSError, ValueError):
-            return
-        mark.unlink(missing_ok=True)
-        if self.watching or self.busy():
-            return
-        box = QMessageBox(self)
-        box.setWindowTitle("DiscRip")
-        box.setIcon(QMessageBox.Question)
-        text = (f"DiscRip was watching for discs{' since ' + since if since else ''} when it stopped (a crash or "
-                f"a power cut?). The encodes carry on by themselves.\n\nCarry on watching for discs?")
-        box.setText(text + f"\n\n(Yes in {wait} s.)")
-        yes = box.addButton("Carry on watching", QMessageBox.AcceptRole)
-        box.addButton("No", QMessageBox.RejectRole)
-        left = [wait]
-        timer = QTimer(box)
-
-        def tick():
-            left[0] -= 1
-            box.setText(text + f"\n\n(Yes in {left[0]} s.)")
-            if left[0] <= 0:
-                timer.stop()
-                box.done(0)
-                yes.click()
-        timer.timeout.connect(tick)
-        timer.start(1000)
-        self._watch_again_box = box
-        box.buttonClicked.connect(lambda b: (timer.stop(), log.info("Carrying on watching for discs.")
-                                             if b is yes else None,
-                                             self.watch_btn.setChecked(True) if b is yes else None))
-        box.setModal(False)
-        box.show()
-
-    def toggle_last_disc(self, on: bool):
-        """Last disc: Watch ends after the disc that is ripping now (or the next one you put in)."""
-        if on:
-            self.last_disc.set()
-            self.watch_btn.setText("Watching: last disc")
-            ripping = (getattr(self, "_disc", None) or {}).get("stage") in ("scan", "rip")
-            log.info("Last disc: Watch stops after %s%s.", "this disc" if ripping else "the next disc you put in",
-                     " and the PC shuts down when the encodes are done" if self.shutdown_box.isChecked() else "")
-        else:
-            self.last_disc.clear()
-            if self.watching:
-                self.watch_btn.setText("Watching…")
-                log.info("Not the last disc after all: Watch keeps waiting for discs.")
-
-    def on_watch_finished(self):
-        self.watching = False
-        self._watch_mark(False)
-        self.last_disc.clear()
-        self.last_disc_btn.blockSignals(True)
-        self.last_disc_btn.setChecked(False)
-        self.last_disc_btn.blockSignals(False)
-        self.last_disc_btn.setVisible(False)
-        self.rip_thread = None
-        self.watch_btn.blockSignals(True)
-        self.watch_btn.setChecked(False)
-        self.watch_btn.blockSignals(False)
-        self.watch_btn.setText("Watch")
-        self.watch_btn.setEnabled(True)
-        self._set_busy(False)
-        self.rip_label.setText("Ripping: idle")
-        self.refresh_session()
-
     def _update_pause_button(self):
         """Pause works while something rips or encodes (or waits to); Resume always while paused."""
         working = self.busy() or any(j.status in (RUNNING, PENDING) for j in list(self.queue.jobs))
         self.pause_btn.setEnabled(working or proc.user_paused())
+        self._show_need_drive()
         self._update_disc_spin()
 
     def _update_disc_spin(self):
@@ -2403,9 +2311,7 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "disc_spin"):
             return
         d = next((d for d in getattr(self, "drives", []) if d.source == self.source), None)
-        reading = self.rip_thread is not None and (       # Watch waits between discs: no disc read then
-            not self.watching or (getattr(self, "_disc", None) or {}).get("stage") in ("scan", "rip"))
-        if reading and not proc.user_paused():
+        if self.rip_thread is not None and not proc.user_paused():
             self.disc_spin.set_state("spinning")
         elif self.rip_thread is not None or (d is not None and d.has_disc):
             self.disc_spin.set_state("still")
@@ -2432,7 +2338,7 @@ class MainWindow(QMainWindow):
         self.refresh_queue()
 
     def cancel(self):
-        """Stop the rip/watch: kills makemkvcon; MakeMKV settings are restored by the rip thread."""
+        """Stop the rip: kills makemkvcon; MakeMKV settings are restored by the rip thread."""
         self.stop.set()
         proc.terminate_matching("makemkvcon")   # encodes keep running; they're in the queue
         proc.terminate_matching("mkvmerge")     # cutting a title into episodes
@@ -2694,9 +2600,6 @@ class MainWindow(QMainWindow):
         title = "Close and install new things"
         if getattr(self, "_installing_new", False):
             return
-        if self.watching:
-            QMessageBox.information(self, title, "DiscRip is watching for discs. Stop Watch first, then try again.")
-            return
         self._installing_new = True
         log.info("Looking for new things on GitHub…")
         result = {}
@@ -2902,7 +2805,7 @@ class MainWindow(QMainWindow):
 
     def skip_title(self):
         """Skip this title: MakeMKV is stopped, the title left out, and the rip goes on with the next one."""
-        if self.rip_thread is None and not self.watching:
+        if self.rip_thread is None:
             return
         log.warning("Skip this title: stopping MakeMKV on this title; the rip goes on with the next one")
         self._skip_title.press()
@@ -2926,7 +2829,7 @@ class MainWindow(QMainWindow):
         """Both bars red while something may have gone wrong; otherwise a finished bar is green."""
         why = "\n".join(r for r in (self._rip_suspect, self._enc_suspect, self._stuck) if r)
         if hasattr(self, "trouble_row"):          # rip bar red while ripping: skip for now, or stop
-            ripping = self.rip_thread is not None or self.watching
+            ripping = self.rip_thread is not None
             self.trouble_row.setVisible(ripping and bool(self._rip_trouble or "Ripping looks stuck" in self._stuck))
         for bar in (self.rip_bar, self.enc_bar):
             from discrip.gui.newview import RUN_BAR_STYLE
@@ -2946,8 +2849,8 @@ class MainWindow(QMainWindow):
         now, why = time.monotonic(), []
         if proc.user_paused():                     # paused by you: standing still is the point
             return ""
-        reading = (getattr(self, "_disc", None) or {}).get("stage") in ("scan", "rip")   # not Watch waiting
-        if self.rip_thread is not None and reading and self._rip_moved                 and now - self._rip_moved[1] > RIP_STUCK_SECONDS:            # for the next disc
+        reading = (getattr(self, "_disc", None) or {}).get("stage") in ("scan", "rip")
+        if self.rip_thread is not None and reading and self._rip_moved                 and now - self._rip_moved[1] > RIP_STUCK_SECONDS:
             why.append(f"Ripping looks stuck: no progress for {fmt_duration(now - self._rip_moved[1])}")
         if self._enc_moved and now - self._enc_moved[2] > ENC_STUCK_SECONDS:
             why.append(f"Encoding looks stuck: no progress for {fmt_duration(now - self._enc_moved[2])}")
@@ -3242,60 +3145,46 @@ class MainWindow(QMainWindow):
         self.refresh_queue()
         return added
 
-    # ------------------------------------------------------------------ watch later
-    def watch_later_clicked(self):
-        self._later_clicked("watch")
-
+    # ------------------------------------------------------------------ rip later
     def rip_later_clicked(self):
-        self._later_clicked("rip")
-
-    def _later_clicked(self, action):
-        if self.watch_at is not None and self.later_action == action:   # its button cancels the plan
-            self.schedule_watch(None)
+        if self.rip_at is not None:                   # the same button cancels the plan
+            self.schedule_rip(None)
             return
-        dlg = WatchLaterDialog(self, "Watch" if action == "watch" else "the rip")
+        dlg = RipLaterDialog(self)
         if dlg.exec() == QDialog.Accepted:
-            self.schedule_watch(dlg.target(), action)
+            self.schedule_rip(dlg.target())
 
-    def schedule_watch(self, when, action: str = "watch"):
-        """Plan Watch (or one rip) for `when`; None cancels the plan."""
-        had = self.later_action
-        self.watch_at = when
-        self.later_action = action if when is not None else ""
-        self.watch_later_btn.setText("Watch later…")
-        self.rip_later_btn.setText("Rip later…")
+    def schedule_rip(self, when):
+        """Plan a rip for `when`; None cancels the plan."""
+        had, self.rip_at = self.rip_at, when
+        self.rip_later_btn.setText("Rip later…" if when is None else "Cancel delayed start")
         if when is None:
-            self.watch_later_label.setText("")
-            if had:
-                log.info("Delayed %s cancelled.", "Watch" if had == "watch" else "rip")
+            self.rip_later_label.setText("")
+            if had is not None:
+                log.info("Delayed rip cancelled.")
             return
-        (self.watch_later_btn if action == "watch" else self.rip_later_btn).setText("Cancel delayed start")
-        log.info("%s starts at %s.", "Watch" if action == "watch" else "The rip", when.strftime("%H:%M"))
-        self._tick_watch_later()
+        log.info("The rip starts at %s.", when.strftime("%H:%M"))
+        self._tick_rip_later()
 
-    def _tick_watch_later(self, now=None):
+    def _tick_rip_later(self, now=None):
         from datetime import datetime
         from discrip.delay import left_text
-        if self.watch_at is None:
+        if self.rip_at is None:
             return
         now = now or datetime.now()
-        what = "Watch" if self.later_action == "watch" else "The rip"
-        if self.watching:                             # started by hand meanwhile
-            self.schedule_watch(None)
-            return
-        if now < self.watch_at:
-            self.watch_later_label.setText(f"{what} starts at <b>{self.watch_at:%H:%M}</b> "
-                                           f"(in {left_text(self.watch_at, now)})")
+        if now < self.rip_at:
+            self.rip_later_label.setText(f"The rip starts at <b>{self.rip_at:%H:%M}</b> "
+                                         f"(in {left_text(self.rip_at, now)})")
             return
         if self.busy():
-            self.watch_later_label.setText(f"{what} starts as soon as the current rip is done")
+            self.rip_later_label.setText("The rip starts as soon as the current rip is done")
             return
-        action = self.later_action
-        self.schedule_watch(None)
-        if action == "rip":
-            self.start_rip()
-        else:
-            self.watch_btn.setChecked(True)           # -> toggle_watch(True)
+        if self.no_drive:
+            self.rip_later_label.setText("The rip starts as soon as there is a disc drive")
+            return
+        self.rip_at = None
+        self.schedule_rip(None)
+        self.start_rip()
 
     # ------------------------------------------------------------------ shut down when done
     def _check_shutdown(self, jobs):
@@ -3801,8 +3690,7 @@ class MainWindow(QMainWindow):
 
     def _hold_windows(self):
         """While something rips or encodes, ask Windows to wait with a restart (Settings: keep the PC awake)."""
-        ripping = self.rip_thread is not None and self.rip_thread.is_alive() and \
-            (not self.watching or self.queue.is_ripping)
+        ripping = self.rip_thread is not None and self.rip_thread.is_alive()
         encoding = bool(self.worker and self.worker.busy)
         what = " and ".join(w for w, on in (("ripping a disc", ripping), ("encoding", encoding)) if on)
         reason = f"DiscRip is {what}. Restarting now would interrupt it." \
@@ -4012,7 +3900,7 @@ class MainWindow(QMainWindow):
     def _show_missing(self, s, why: str = "") -> bool:
         """A quick look at what's missing from the season, when its last disc is in or you end the show;
         nothing is shown when every episode is in the library or on its way (or the season's length isn't
-        known). Not a window you must answer: Watch carries on behind it."""
+        known). Not a window you must answer."""
         try:
             if not series.season_length(s) or not self._missing(s):
                 return False
@@ -4032,8 +3920,8 @@ class MainWindow(QMainWindow):
         return True
 
     def _missing_at_last_disc(self, result):
-        """The box set's last disc (or Watch's Last disc) is ripped: what's missing, if anything."""
-        if not (getattr(result, "last_disc", False) or self.last_disc.is_set()):
+        """The box set's last disc is ripped: what's missing, if anything."""
+        if not getattr(result, "last_disc", False):
             return
         s = self._store().active()
         if s is not None:
@@ -4180,10 +4068,10 @@ class MainWindow(QMainWindow):
         box = QMessageBox(self)
         box.setWindowTitle("DiscRip is busy")
         box.setText("A rip or encode is still running." + (f"\n\n{update.text()}" if update else ""))
-        ripping = self.rip_thread is not None and self.rip_thread.is_alive() and not self.watching
+        ripping = self.rip_thread is not None and self.rip_thread.is_alive()
         after_btn = box.addButton("Quit after this rip", QMessageBox.AcceptRole) if ripping else None
         done_upd_btn = box.addButton("Update and restart when everything is done", QMessageBox.AcceptRole) \
-            if update and not self.watching else None      # Watch never ends by itself
+            if update else None
         tray_btn = box.addButton("Minimize to tray", QMessageBox.AcceptRole) if self.tray else None
         cancel_btn = box.addButton("Cancel jobs and quit", QMessageBox.DestructiveRole)
         cancel_upd_btn = box.addButton("Cancel jobs, update and restart", QMessageBox.DestructiveRole) \
@@ -4247,7 +4135,7 @@ class MainWindow(QMainWindow):
 
     # A window that isn't full screen: below these widths the parts you can do without give their room to
     # the disc in the middle. The left pane (drives, queue, recent) is also in the drive list and the Encode
-    # queue tab; Rip later / Watch later are in the Disc menu; the CPU meter is just for show.
+    # queue tab; Rip later is in the Disc menu; the CPU meter is just for show.
     NARROW, NARROWER, STACK = 1280, 1200, 1100
 
     def resizeEvent(self, event):
@@ -4260,10 +4148,7 @@ class MainWindow(QMainWindow):
             return
         w = self.width()
         panes[0].setVisible(w >= self.NARROW)
-        for b in (self.rip_later_btn, self.watch_later_btn):   # a delayed start stays in view
-            b.setVisible(w >= self.NARROWER or b.text() == "Cancel delayed start")
-        if hasattr(self, "_header_line"):
-            self._header_line.setVisible(self.rip_later_btn.isVisibleTo(self) or self.watch_later_btn.isVisibleTo(self))
+        self._show_need_drive()
         sides = getattr(self, "_sides", None)
         if sides is not None:
             from PySide6.QtWidgets import QBoxLayout
@@ -4272,10 +4157,7 @@ class MainWindow(QMainWindow):
                 sides.setDirection(want)
                 self.set_poster_size(self.rip_poster.width())      # the boxes' heights are worked out again
         if hasattr(self, "studio_status"):
-            self.studio_status.setVisible(w >= self.NARROWER)
             self.version_btn.setVisible(w >= self.NARROW)
-        if hasattr(self, "studio_cpu") and w < self.NARROWER:
-            self.studio_cpu.hide()                      # shown again by the next refresh when there's room
 
     def _restore_window(self):
         """Open where it was last time: the same size, place and screen, maximized if it was. A screen that

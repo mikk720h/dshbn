@@ -224,7 +224,7 @@ tracks). If verification fails, the encode is kept as `*.CHECK-ME.mkv` and the r
 
 ### Desktop GUI
 `discrip-gui` (or `discrip gui`) does everything the commands do:
-* **Main window:** drive status, a *Detect / Movie / Series* switch, **Rip disc** and **Watch**, rip and encode
+* **Main window:** drive status, a *Detect / Movie / Series* switch, **Rip disc**, rip and encode
   progress with ETA, and the encode queue: retry failed, clear failed, clear finished, and **Rename…** /
   **Remove** for the selected entry (also on right-click). Renaming a finished movie renames its file and
   folder. Removing an entry never deletes files.
@@ -244,7 +244,10 @@ More in the window:
 * **Pause / Resume** freezes ripping, cutting and encoding exactly where they are; Resume carries on from the
   same spot. Anything that would start while you're paused waits too. A pause is not counted as a stall, a
   hard-to-read spot or in the time left.
-* **Rip later… / Watch later…** start at a clock time or after a wait (`--at` / `--in` on the command line).
+* **Need disc drive** takes the place of the buttons along the top when DiscRip can't see a disc drive. Plug one
+  in and it is found by itself, or press the bar to look again. An ISO file or disc folder dropped on the window
+  still rips.
+* **Rip later…** starts the rip at a clock time or after a wait (`--at` / `--in` on the command line).
 * **Add files…** (or drop files and folders on the window) encodes video files you already have. Drag
   entries in the queue to change the order; double-click a finished one to play it.
 * **Posters** of the movie or show while it rips and encodes. The bars turn **green** when everything is done

@@ -75,7 +75,7 @@ class SetupPcDialog(QDialog):
         self.preset_box.setChecked(bool(names))
         self.preset_box.setEnabled(bool(names))
         lay.addWidget(self.preset_box)
-        self.vlc_box = QCheckBox("Let VLC play Blu-ray discs, with MakeMKV's help (Windows asks for your permission)")
+        self.vlc_box = QCheckBox("Let VLC play Blu-ray discs, also with DiscRip closed (Windows asks for your permission)")
         self.vlc_box.setToolTip("Copies a file that comes with MakeMKV into VLC's folder. Playing works as long as "
                                 "MakeMKV does: with your key, or in its free period.")
         self.vlc_box.setChecked(pcsetup.IS_WINDOWS)

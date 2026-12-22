@@ -100,7 +100,7 @@ eject_when_done = false
         win = self.open()
         from PySide6.QtGui import QShortcut
         keys = {s.key().toString() for s in win.findChildren(QShortcut)}
-        for k in ("Ctrl+R", "Ctrl+W", "Ctrl+P", "Ctrl+F", "Ctrl+1", "Del"):
+        for k in ("Ctrl+R", "Ctrl+P", "Ctrl+F", "Ctrl+1", "Del"):
             self.assertIn(k, keys)
         with mock.patch.object(win, "start_rip") as rip:
             sc = next(s for s in win.findChildren(QShortcut) if s.key().toString() == "Ctrl+R")

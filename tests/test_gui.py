@@ -27,6 +27,11 @@ PRESET = FIXTURES / "handbrake" / "my-preset.json"
 
 
 @unittest.skipUnless(HAVE_QT, "PySide6 not installed")
+def _drive(**kw):
+    return SimpleNamespace(**{"source": "disc:0", "device": "E:", "drive_name": "BD-RE", "disc_name": "", "has_disc": False,
+                              "index": 0, **kw})
+
+
 class GuiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -278,24 +283,6 @@ poll_interval_seconds = 2
         self.assertIn("E04 Shindig — on FIREFLYUS_D1", text)
         self.assertIn("Missing from your library: E04 Shindig (on FIREFLYUS_D1)", self.win.session_label.text())
 
-    def test_last_disc_lets_watch_end_and_the_pc_shut_down(self):
-        win = self.win
-        self.assertTrue(win.last_disc_btn.isHidden())                     # only while watching
-        win.shutdown_box.setChecked(True)
-        win.watching = True                                               # as toggle_watch does
-        win.last_disc_btn.setVisible(True)
-        with mock.patch("discrip.gui.mainwindow.power.schedule_shutdown", return_value=False) as sched:
-            win._check_shutdown([])
-            sched.assert_not_called()                                     # Watch never ends by itself
-            win.last_disc_btn.setChecked(True)
-            self.assertTrue(win.last_disc.is_set())                       # the watch loop ends after this disc
-            self.assertEqual(win.watch_btn.text(), "Watching: last disc")
-            win.on_watch_finished()                                       # ... and it did
-            self.assertTrue(win.last_disc_btn.isHidden())
-            self.assertFalse(win.last_disc.is_set())                      # the next Watch starts afresh
-            win._check_shutdown([])
-            sched.assert_called_once()                                    # nothing left: the PC shuts down
-
     def test_series_tab_shows_the_language_answer_and_asks_again(self):
         from discrip import series
         store = series.SessionStore(self.cfg.state_dir)
@@ -321,23 +308,10 @@ poll_interval_seconds = 2
         win.notes_btn.click()
         self.assertIs(win._notes, notes)                                  # one notepad, brought back
 
-    def test_watch_cut_off_is_offered_again(self):
-        win = self.win
-        win._watch_mark(True)                                             # Watch on ... then a power cut
-        with mock.patch.object(win.watch_btn, "setChecked") as start:
-            win._offer_watch_again(wait=1)
-            box = win._watch_again_box
-            self.assertIn("was watching for discs", box.text())
-            self.assertFalse((self.cfg.state_dir / "watching.json").exists())   # asked once only
-            box.buttons()[0].click()                                      # Carry on watching
-            start.assert_called_with(True)
-        win._offer_watch_again()                                          # no mark: nothing asked
-        self.assertIs(win._watch_again_box, box)
-
-    def test_watch_waiting_for_the_next_disc_is_not_stuck(self):
+    def test_only_a_disc_being_read_can_be_stuck(self):
         from discrip.gui import mainwindow
         win = self.win
-        win.rip_thread = SimpleNamespace(is_alive=lambda: False)          # Watch is on, between discs
+        win.rip_thread = SimpleNamespace(is_alive=lambda: False)          # the rip is winding up
         win._rip_moved = (1.0, time.monotonic() - mainwindow.RIP_STUCK_SECONDS - 60)
         win._disc = {"name": "Firefly", "stage": "encode"}                # the last disc rips no more
         self.assertNotIn("Ripping looks stuck", win._stuck_why())
@@ -524,60 +498,81 @@ poll_interval_seconds = 2
         cancel = next(b for b in notice.buttons() if b.text() == "Cancel shutdown")
         cancel.click()
         self.assertEqual(len(POWER_CALLS), 2)                     # the cancel command
-        self.win.watching = True                                  # watch mode never "finishes"
-        self.win.shutdown_box.setChecked(True)
-        self.win.refresh_queue()
-        self.assertEqual(len(POWER_CALLS), 2)
-        self.win.watching = False
 
-    def test_watch_later(self):
+    def test_rip_later(self):
         from datetime import datetime, timedelta
-        from discrip.gui.dialogs import WatchLaterDialog
-        dlg = WatchLaterDialog()
+        from discrip.gui.dialogs import RipLaterDialog
+        dlg = RipLaterDialog()
         dlg.in_spin.setValue(3)
         now = datetime(2026, 11, 22, 20, 0)
         self.assertEqual(dlg.target(now), now + timedelta(hours=3))
         self.assertEqual(dlg.in_spin.maximum(), 24)
-        when = datetime.now() + timedelta(hours=2)
-        self.win.schedule_watch(when)
-        self.assertIn(f"{when:%H:%M}", self.win.watch_later_label.text())
-        self.assertEqual(self.win.watch_later_btn.text(), "Cancel delayed start")
-        self.win.watch_btn.blockSignals(True)                     # don't really start watching here
-        try:
-            with mock.patch.object(type(self.win), "busy", return_value=True):
-                self.win._tick_watch_later(now=when + timedelta(seconds=1))
-            self.assertFalse(self.win.watch_btn.isChecked())      # a rip is running: waits for it
-            self.assertIn("as soon as", self.win.watch_later_label.text())
-            self.win._tick_watch_later(now=when + timedelta(seconds=2))
-            self.assertTrue(self.win.watch_btn.isChecked())       # time's up: Watch starts
-            self.assertIsNone(self.win.watch_at)
-        finally:
-            self.win.watch_btn.setChecked(False)
-            self.win.watch_btn.blockSignals(False)
-        self.win.schedule_watch(when)
-        self.win.watch_later_btn.click()                          # the same button cancels
-        self.assertIsNone(self.win.watch_at)
-        self.assertEqual(self.win.watch_later_btn.text(), "Watch later…")
-
-    def test_rip_later(self):
-        from datetime import datetime, timedelta
+        win = self.win
+        win.on_drives([_drive()])
         when = datetime.now() + timedelta(hours=1)
-        self.win.schedule_watch(when, "rip")
-        self.assertIn("The rip starts at", self.win.watch_later_label.text())
-        self.assertEqual((self.win.rip_later_btn.text(), self.win.watch_later_btn.text()),
-                         ("Cancel delayed start", "Watch later…"))
-        self.win.schedule_watch(when, "watch")                    # one plan at a time: replaced
-        self.assertEqual((self.win.rip_later_btn.text(), self.win.watch_later_btn.text()),
-                         ("Rip later…", "Cancel delayed start"))
-        self.win.schedule_watch(when, "rip")
-        with mock.patch.object(self.win, "start_rip") as start:
-            self.win._tick_watch_later(now=when + timedelta(seconds=1))
-        start.assert_called_once()                                # time's up: the rip starts
-        self.assertIsNone(self.win.watch_at)
-        self.assertFalse(self.win.watch_btn.isChecked())
-        self.win.schedule_watch(when, "rip")
-        self.win.rip_later_btn.click()                            # its own button cancels
-        self.assertIsNone(self.win.watch_at)
+        win.schedule_rip(when)
+        self.assertIn(f"The rip starts at <b>{when:%H:%M}", win.rip_later_label.text())
+        self.assertEqual(win.rip_later_btn.text(), "Cancel delayed start")
+        with mock.patch.object(win, "start_rip") as start:
+            with mock.patch.object(type(win), "busy", return_value=True):
+                win._tick_rip_later(now=when + timedelta(seconds=1))
+            self.assertIn("as soon as the current rip", win.rip_later_label.text())
+            win.on_drives([])                                     # the drive is gone: waits for one
+            win._tick_rip_later(now=when + timedelta(seconds=2))
+            self.assertIn("as soon as there is a disc drive", win.rip_later_label.text())
+            start.assert_not_called()
+            win.on_drives([_drive()])
+            win._tick_rip_later(now=when + timedelta(seconds=3))
+            start.assert_called_once()                            # time's up: the rip starts
+        self.assertIsNone(win.rip_at)
+        self.assertEqual(win.rip_later_btn.text(), "Rip later…")
+        win.schedule_rip(when)
+        win.rip_later_btn.click()                                 # the same button cancels
+        self.assertIsNone(win.rip_at)
+
+    def test_no_disc_drive_turns_the_top_bar_into_need_disc_drive(self):
+        win = self.win
+        shown = lambda b: b.isVisibleTo(win)                      # noqa: E731
+        buttons = (win.rip_btn, win.cancel_btn, win.pause_btn, win.rip_later_btn)
+        win.resize(1440, 920)
+        win.on_drives([_drive()])
+        self.assertTrue(all(map(shown, buttons)))
+        self.assertFalse(shown(win.need_drive_btn))
+        win.on_drives([])
+        self.assertTrue(shown(win.need_drive_btn))
+        self.assertEqual(win.rip_title.text(), "No disc drive")
+        self.assertFalse(any(map(shown, buttons)))
+        self.assertFalse(any(a.isEnabled() for a in win._drive_actions))
+        self.assertEqual(len(win._drive_actions), 3)
+        with mock.patch("discrip.gui.mainwindow.pipeline.rip_disc") as rip:
+            win.start_rip()                                       # Ctrl+R, the menu: nothing to rip from
+            rip.assert_not_called()
+        self.assertIsNone(win.rip_thread)
+        win.rip_thread = SimpleNamespace(is_alive=lambda: True)   # an ISO file dropped on the window rips
+        win._set_busy(True)
+        self.assertFalse(shown(win.need_drive_btn))
+        self.assertTrue(shown(win.cancel_btn) and shown(win.pause_btn))
+        self.assertFalse(shown(win.rip_btn))
+        win.rip_thread = None
+        win._set_busy(False)
+        self.assertTrue(shown(win.need_drive_btn))
+        with mock.patch.object(type(win), "poll_drives") as look:
+            win.need_drive_btn.click()                            # look again
+            look.assert_called_once()
+        win.on_drives([_drive()])                                 # plugged in
+        self.assertTrue(all(map(shown, buttons)))
+        self.assertTrue(all(a.isEnabled() for a in win._drive_actions))
+
+    def test_a_disc_file_rips_without_a_drive(self):
+        win = self.win
+        win.on_drives([])
+        with mock.patch("discrip.gui.mainwindow.pipeline.rip_disc", side_effect=RuntimeError("stop here")) as rip, \
+                mock.patch.object(win, "_ensure_tools", return_value=True), \
+                mock.patch("discrip.gui.mainwindow.QMessageBox"):
+            win.start_rip("iso:film.iso")
+            win.rip_thread.join(10)
+            self.app.processEvents()
+        self.assertEqual(rip.call_args.args[3].source, "iso:film.iso")
 
     def test_window_look(self):
         from discrip.gui import theme

@@ -27,8 +27,7 @@ class Bridge(QObject):
     request = Signal(object)                          # Request
     drives = Signal(object)                           # list[Drive] or Exception
     rip_finished = Signal(object, object)             # RipResult | None, Exception | None
-    watch_finished = Signal()
-    disc_ripped = Signal(object)                      # RipResult (Rip disc and Watch)
+    disc_ripped = Signal(object)                      # RipResult
     identified = Signal(str, object, str, str)        # name, year, "movie"/"tv", note ("disc 2 of 6")
     details = Signal(object)                          # {"format", "found", "language"} of the disc
     notify = Signal(str, str)                         # title, text
@@ -43,7 +42,7 @@ class Request:
 
 
 class GuiUI(UI):
-    """pipeline.UI for the GUI. interactive=False (watch mode) never asks, like the CLI's watch."""
+    """pipeline.UI for the GUI. interactive=False never asks, like the CLI's watch."""
 
     def __init__(self, bridge: Bridge, stop: threading.Event, interactive: bool = True):
         self.bridge, self.stop, self.interactive = bridge, stop, interactive

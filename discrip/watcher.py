@@ -1,6 +1,6 @@
 """The watch loop: wait for a disc, rip it, eject, repeat — encodes run in a background worker.
 
-UI-independent and stoppable with an Event, so the CLI (`discrip watch`) and the GUI share it.
+UI-independent and stoppable with an Event, for the command line's `discrip watch` (the window has no Watch).
 """
 
 from __future__ import annotations
@@ -28,10 +28,8 @@ def watch_loop(cfg: Config, tools: Toolset, queue: EncodeQueue, source: str, sto
                ui: pipeline.UI | None = None, mode: str = "auto",
                on_disc: Callable[[Drive], None] | None = None,
                on_result: Callable[[pipeline.RipResult | None, Exception | None], None] | None = None,
-               max_discs: int | None = None, skip_title: "pipeline.SkipTitle | None" = None,
-               last: threading.Event | None = None) -> int:
-    """Rip discs until `stop` is set. Returns the number of discs handled. `last` set (Last disc, pressed
-    while a disc rips or while waiting for one): Watch ends after that disc, so the PC can shut down."""
+               max_discs: int | None = None, skip_title: "pipeline.SkipTitle | None" = None) -> int:
+    """Rip discs until `stop` is set. Returns the number of discs handled."""
     ui = ui or pipeline.UI()
     interval = cfg.behavior.poll_interval_seconds
     from discrip import ripmark
@@ -62,9 +60,6 @@ def watch_loop(cfg: Config, tools: Toolset, queue: EncodeQueue, source: str, sto
         if result is not None or error is not None:
             from discrip import sounds
             sounds.disc_done(cfg, ok=error is None)
-        if last is not None and last.is_set():
-            log.info("That was the last disc: Watch stops here (the encodes carry on).")
-            break
         discplatform.wait_for_removal(tools.makemkvcon, source, drive, interval, stop, busy)
         pending = queue.counts().get("pending", 0)
         if pending:

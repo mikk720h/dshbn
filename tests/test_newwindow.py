@@ -345,8 +345,7 @@ eject_when_done = false
         from discrip.gui.newview import RingDisc
         win = self._open()
         self.assertIsInstance(win.disc_spin, RingDisc)
-        self.assertIs(win.rip_btn.parentWidget(), win.watch_btn.parentWidget())   # all in the top bar
-        self.assertIs(win.rip_btn.parentWidget(), win.rip_later_btn.parentWidget())
+        self.assertIs(win.rip_btn.parentWidget(), win.rip_later_btn.parentWidget())   # all in the top bar
         self.assertEqual(win.rip_btn.objectName(), "primary")
         menus = [b.text() for b in win.studio_menu_buttons]                # the menus are in the top bar
         self.assertEqual(menus, ["&File", "&Disc", "&Queue", "&Settings", "&Help"])

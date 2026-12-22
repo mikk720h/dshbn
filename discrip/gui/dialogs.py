@@ -523,12 +523,12 @@ class AddFilesDialog(QDialog):
         self.accept()
 
 
-class WatchLaterDialog(QDialog):
-    """Start Watch (or one rip) at a clock time, or after a wait of 1-24 hours."""
+class RipLaterDialog(QDialog):
+    """Start a rip at a clock time, or after a wait of 1-24 hours."""
 
-    def __init__(self, parent=None, what: str = "Watch"):
+    def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle(f"Start {what} later")
+        self.setWindowTitle("Start the rip later")
         form = QFormLayout(self)
         self.at_radio = QRadioButton("At")
         self.in_radio = QRadioButton("In")
@@ -541,7 +541,7 @@ class WatchLaterDialog(QDialog):
         self.in_spin.setSuffix(" hours")
         self.at_edit.editingFinished.connect(lambda: self.at_radio.setChecked(True))
         self.in_spin.valueChanged.connect(lambda _: self.in_radio.setChecked(True))
-        form.addRow(QLabel(f"{what} starts by itself then (or as soon as DiscRip is free)."))
+        form.addRow(QLabel("The rip starts by itself then (or as soon as DiscRip is free)."))
         form.addRow(self.at_radio, self.at_edit)
         form.addRow(self.in_radio, self.in_spin)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -1176,7 +1176,6 @@ class SettingsDialog(QDialog):
             ("Window look", combo("behavior", "theme", "auto", ["auto", "light", "dark"])),
             ("Poster size", slider("behavior", "poster_size", 150, 80, 400, "px")),
             ("Encode while still ripping", check("behavior", "encode_while_ripping", False)),
-            ("Watch: check the drive every (s)", spin("behavior", "poll_interval_seconds", 5, 1, 600)),
             ("Keep the PC awake while ripping/encoding", check("behavior", "keep_awake", True)),
             ("Check each encode plays (start, middle, end; needs VLC)", check("behavior", "check_playback", True)),
             ("Check which episode each file is (reads its subtitles; needs Tesseract)",

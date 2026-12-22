@@ -104,7 +104,8 @@ def set_up(makemkv: Path | None, vlc: Path | None, run: Callable[[str], int] = _
         return False, f"{what}: {exc}"
     if is_set_up(source, vlc):
         log.info("%s: %s is in %s as %s", what, source.name, vlc.parent, NAME)
-        return True, f"{what}: VLC can now open Blu-ray discs (Media → Open Disc → Blu-ray)"
+        return True, f"{what}: VLC can now open Blu-ray discs by itself (Media → Open Disc → Blu-ray). Keep MakeMKV installed: " \
+                     "VLC uses it to unlock them"
     if code == 5:
         return False, f"{what}: Windows needs your permission to change VLC's folder. Press Start again and answer Yes."
     return False, f"{what}: MakeMKV's file couldn't be put in {vlc.parent}. Close VLC and try again."
