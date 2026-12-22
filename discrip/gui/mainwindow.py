@@ -2554,6 +2554,21 @@ class MainWindow(QMainWindow):
         if self.worker:
             self.worker.cfg, self.worker.tools = self.cfg, self.tools
         self._report_tools()
+        if dlg.restart_wanted:
+            self.restart_discrip()
+
+    def restart_discrip(self):
+        """Close and open again, but never in the middle of a rip or an encode."""
+        if self.jobs_running():
+            self._restart_when_free = True
+            QMessageBox.information(self, "Restart DiscRip", "Something is ripping or encoding. DiscRip restarts by "
+                                    "itself as soon as that is done.")
+            return
+        self._restart_when_free = False
+        log.info("DiscRip closes and opens again.")
+        self._quitting = True
+        self.restart_after = True
+        self.close()
 
     def look_for_update(self, asked: bool = False):
         """Is a newer DiscRip on GitHub? Asked in the background; the answer is offered when you close
@@ -4048,6 +4063,10 @@ class MainWindow(QMainWindow):
     def _check_update_when_done(self):
         """"Update and restart when everything is done": once no rip runs and the encode queue has
         nothing running or waiting, close, update and open again."""
+        if getattr(self, "_restart_when_free", False) and not self._quitting and not self.jobs_running():
+            self._restart_when_free = False         # encodes still waiting carry on after the restart
+            QTimer.singleShot(0, self.restart_discrip)
+            return
         if not getattr(self, "_update_when_done", False) or self._quitting:
             return
         if self.jobs_running() or any(j.status in (PENDING, RUNNING) for j in self.queue.jobs):

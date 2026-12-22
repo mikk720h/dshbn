@@ -42,6 +42,8 @@ PROGRAMS = (
     Program("VLC", "VideoLAN.VLC", "plays a title so you can see what it is"),
 )
 
+NEWEST = "is already the newest"      # how install() ends its line when nothing was changed
+
 Runner = Callable[[list[str], float], "proc.subprocess.CompletedProcess"]
 
 
@@ -92,7 +94,7 @@ def install(p: Program, run: Runner = _run) -> tuple[bool, str]:
     if r.returncode in _WINGET_OK:
         now = installed_version(p, run)
         if have is not None and now == have:
-            return True, f"{p.name}: {have or 'installed'} is already the newest"
+            return True, f"{p.name}: {have or 'installed'} {NEWEST}"
         if have is not None:
             return True, f"{p.name}: updated from {have or '?'} to {now or 'the newest'}"
         return True, f"{p.name}: installed {now or ''}".rstrip()

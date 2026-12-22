@@ -43,6 +43,8 @@ class SetupPcDialog(QDialog):
         self.handbrake_cmd = handbrake_cmd
         self.bundle = pcsetup.read_bundle()
         self.changed_settings = False
+        self.changed = False                    # something is new on this PC: Restart DiscRip shows up
+        self.restart_wanted = False
         self._lines: queue.Queue = queue.Queue()
         self._thread: threading.Thread | None = None
 
@@ -98,8 +100,13 @@ class SetupPcDialog(QDialog):
         self.start_btn = QPushButton("Start")
         self.start_btn.setDefault(True)
         self.start_btn.clicked.connect(self.start)
+        self.restart_btn = QPushButton("Restart DiscRip")
+        self.restart_btn.setToolTip("Close DiscRip and open it again, so it uses what was just changed")
+        self.restart_btn.clicked.connect(self.restart)
+        self.restart_btn.setVisible(False)          # only once something was changed
         self.close_btn = QPushButton("Close")
         self.close_btn.clicked.connect(self.accept)
+        row.addWidget(self.restart_btn)
         row.addWidget(self.start_btn)
         row.addWidget(self.close_btn)
         lay.addLayout(row)
@@ -118,6 +125,7 @@ class SetupPcDialog(QDialog):
                                     "presets when it closes and would undo the new ones.")
             return
         self.start_btn.setEnabled(False)
+        self.restart_btn.setEnabled(False)
         self.close_btn.setEnabled(False)
         self._thread = threading.Thread(target=self._work, args=(progs, presets, vlc), name="pcsetup", daemon=True)
         self._thread.start()
@@ -133,12 +141,14 @@ class SetupPcDialog(QDialog):
             self._say(f"{p.name}: installing or updating…")
             ok, line = pcsetup.install(p)
             bad += not ok
+            self.changed |= ok and not line.endswith(pcsetup.NEWEST)
             self._say(("✓ " if ok else "✗ ") + line)
         if presets:
             bad += not self._load_presets()
         if vlc:                                     # last: VLC and MakeMKV may just have been installed or updated
             ok, line = self._vlc_blu_ray()
             bad += not ok
+            self.changed |= ok and not line.endswith(vlcbluray.ALREADY)
             self._say(("✓ " if ok else "✗ ") + line)
         self._lines.put(None if not bad else False)
 
@@ -167,11 +177,13 @@ class SetupPcDialog(QDialog):
                         if any(e.startswith(v + "_") for e in available)})
         self._say("Graphics encoders on this PC: " + (", ".join(cards) if cards else "none (the processor encodes)"))
         store = handbrake_gui_presets() or self._default_store()
+        before = pcsetup.read_bundle(store)
         try:
             lines, backup = pcsetup.load_into_handbrake(self.bundle, store, available)
         except (OSError, ValueError) as exc:
             self._say(f"✗ Presets: couldn't write {store} ({exc})")
             return False
+        self.changed |= pcsetup.read_bundle(store) != before
         for ln in lines:
             self._say("✓ " + ln)
         if backup:
@@ -179,7 +191,11 @@ class SetupPcDialog(QDialog):
         changes = config_changes(self.bundle)
         if changes and self.cfg.source:
             path = Path(self.cfg.source)
-            path.write_text(update_toml(path.read_text(encoding="utf-8"), changes), encoding="utf-8")
+            old = path.read_text(encoding="utf-8")
+            new = update_toml(old, changes)
+            if new != old:
+                path.write_text(new, encoding="utf-8")
+                self.changed = True
             self.changed_settings = True
             self._say("✓ DiscRip now uses these presets (Settings → HandBrake).")
         return True
@@ -196,13 +212,26 @@ class SetupPcDialog(QDialog):
             except queue.Empty:
                 break
             if line is None or line is False:
-                self.log_box.appendPlainText("\nAll done. Restart DiscRip if a program was installed."
-                                             if line is None else "\nDone, but something didn't work (✗ above).")
-                self.start_btn.setEnabled(True)
+                self._finished(ok=line is None)
                 self.close_btn.setEnabled(True)
                 return
             self.log_box.appendPlainText(line)
         QTimer.singleShot(200, self._poll)
+
+    def _finished(self, ok: bool):
+        text = "All done." if ok else "Done, but something didn't work (✗ above)."
+        if self.changed:
+            text += " Press Restart DiscRip to use what was changed."
+        elif ok:
+            text += " Nothing had to be changed."
+        self.log_box.appendPlainText("\n" + text)
+        self.restart_btn.setVisible(self.changed)
+        self.restart_btn.setEnabled(True)
+        self.start_btn.setEnabled(True)
+
+    def restart(self):
+        self.restart_wanted = True
+        self.accept()
 
     def reject(self):
         if self._thread and self._thread.is_alive():

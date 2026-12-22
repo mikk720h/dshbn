@@ -919,6 +919,21 @@ poll_interval_seconds = 2
         self.win._update_on_quit = self.win._quitting = False
         return info, warn, close, updating
 
+    def test_restart_waits_for_a_running_job(self):
+        win = self.win
+        with mock.patch.object(win, "close") as close, mock.patch("discrip.gui.mainwindow.QMessageBox"):
+            with mock.patch.object(type(win), "jobs_running", return_value=True):
+                win.restart_discrip()
+                win._check_update_when_done()
+            close.assert_not_called()
+            self.assertFalse(win.restart_after)
+            with mock.patch.object(type(win), "jobs_running", return_value=False):
+                win._check_update_when_done()                     # it's done: now it restarts
+                self.app.processEvents()
+            close.assert_called_once()
+            self.assertTrue(win.restart_after)
+        win._quitting = False
+
     def test_close_and_install_new_things(self):
         from discrip import selfupdate
         new = selfupdate.Update("0.12.1", "0.12.2", 1)

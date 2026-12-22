@@ -23,6 +23,7 @@ from discrip import proc
 from discrip.logsetup import log
 
 
+ALREADY = "already set up"         # how set_up() ends its line when nothing was changed
 NAME = "libmmbd.dll"               # what the file is called in VLC's folder, for a 64-bit VLC too
 LOOPS = "libmmbd64.dll"            # the name that makes VLC go round in circles
 
@@ -97,7 +98,7 @@ def set_up(makemkv: Path | None, vlc: Path | None, run: Callable[[str], int] = _
     if source is None:
         return False, f"{what}: MakeMKV's file for VLC wasn't found in {Path(makemkv).parent}. Updating MakeMKV may help."
     if is_set_up(source, vlc):
-        return True, f"{what}: already set up"
+        return True, f"{what}: {ALREADY}"
     try:
         code = run(copy_script(source, vlc.parent))
     except (OSError, subprocess.SubprocessError) as exc:

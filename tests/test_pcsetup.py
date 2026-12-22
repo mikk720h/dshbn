@@ -186,12 +186,44 @@ class Dialog(unittest.TestCase):
                 dlg = d.SetupPcDialog(cfg, ["HandBrakeCLI"])
                 self.assertTrue(dlg.preset_box.isChecked())
                 self.assertTrue(dlg._load_presets())
+                self.assertTrue(dlg.changed)
+                dlg.changed = False
+                self.assertTrue(dlg._load_presets())                  # the same again: nothing new
+                self.assertFalse(dlg.changed)
             text = toml.read_text(encoding="utf-8")
             self.assertIn('preset_name = "blu pgs"', text)
             self.assertIn('preset_file = ""', text)
             self.assertIn('output_ext = "auto"', text)
             self.assertTrue(dlg.changed_settings)
             dlg.deleteLater()
+
+    def test_restart_only_when_something_changed(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PySide6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("no PySide6")
+        self.app = QApplication.instance() or QApplication([])
+        from discrip.gui import pcsetupdialog as d
+        prog = pcsetup.PROGRAMS[1]
+        dlg = d.SetupPcDialog(types.SimpleNamespace(source=None), None)
+
+        def run(line, vlc, ok=True):
+            with mock.patch.object(d.pcsetup, "install", return_value=(ok, line)), \
+                    mock.patch.object(dlg, "_vlc_blu_ray", return_value=(True, vlc)):
+                dlg._work([prog], False, True)
+            dlg._poll()
+            return dlg.restart_btn.isVisibleTo(dlg)
+        already = "Blu-ray in VLC: already set up"
+        self.assertFalse(run("HandBrakeCLI: 1.12.0 is already the newest", already))
+        self.assertIn("Nothing had to be changed", dlg.log_box.toPlainText())
+        self.assertFalse(run("HandBrakeCLI: winget stopped", already, ok=False))
+        self.assertTrue(run("HandBrakeCLI: updated from 1.11.0 to 1.12.0", already))
+        self.assertIn("Press Restart DiscRip", dlg.log_box.toPlainText())
+        dlg.restart_btn.click()
+        self.assertTrue(dlg.restart_wanted)
+        self.assertFalse(dlg.isVisible())
+        dlg.deleteLater()
 
 
 if __name__ == "__main__":
