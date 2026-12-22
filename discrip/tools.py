@@ -92,6 +92,16 @@ def _flatpak_handbrake_installed() -> bool:
     return False
 
 
+def _winget_paths(exe: str) -> list[Path]:
+    """Where winget puts a "portable" program (HandBrakeCLI is one), found even before DiscRip restarts
+    and picks up the new PATH."""
+    local = os.environ.get("LOCALAPPDATA")
+    if not local:
+        return []
+    base = Path(local, "Microsoft", "WinGet")
+    return [base / "Links" / f"{exe}.exe", *sorted((base / "Packages").glob(f"*/{exe}.exe"))]
+
+
 def split_command(text: str) -> list[str]:
     """Split a command line from config.toml. Quotes group words on both OSes; on Windows
     backslashes are path separators, not escapes ('"C:\\Program Files\\x.exe" --flag')."""
@@ -128,7 +138,7 @@ def find_tool(name: str, override: str = "") -> Tool:
         found = shutil.which(n)
         if found:
             return Tool(name, (found,))
-    for p in (win_paths if IS_WINDOWS else linux_paths):
+    for p in (win_paths + _winget_paths(path_names[0]) if IS_WINDOWS else linux_paths):
         if p.is_file():
             return Tool(name, (str(p),))
     if name == "handbrake" and _flatpak_handbrake_installed():

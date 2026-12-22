@@ -495,6 +495,10 @@ class MainWindow(QMainWindow):
         act = QAction("Check for tool &updates…", self)
         act.triggered.connect(lambda: self.check_updates(quiet=False))
         menu.addAction(act)
+        act = QAction("Set up this &PC…", self)
+        act.setToolTip("Install or update MakeMKV, HandBrake and the rest, and load the presets")
+        act.triggered.connect(self.setup_pc)
+        menu.addAction(act)
         act = QAction("&Continue a show…", self)
         act.triggered.connect(self.continue_show)
         menu.addAction(act)
@@ -543,7 +547,8 @@ class MainWindow(QMainWindow):
                        (None, None), ("&Retry failed", self.retry_btn.click),
                        ("Clear &failed", self.clear_failed_btn.click), ("Clear fi&nished", self.clear_btn.click)))
         add("&Settings", (("&Settings…\tCtrl+,", self.open_settings),
-                          ("Check for tool &updates…", lambda: self.check_updates(quiet=False))))
+                          ("Check for tool &updates…", lambda: self.check_updates(quiet=False)),
+                          ("Set up this &PC…", self.setup_pc)))
         repo = "https://github.com/mikk720h/dshbn"
         add("&Help", (("&Project page", lambda: QDesktopServices.openUrl(QUrl(repo))),
                       ("&New versions", lambda: QDesktopServices.openUrl(QUrl(repo + "/releases"))),
@@ -2441,6 +2446,31 @@ class MainWindow(QMainWindow):
             if res and (not quiet or any(r.newer for r in res)):
                 QMessageBox.information(self, "Tool updates", text)
         QTimer.singleShot(300, poll)
+
+    def setup_pc(self):
+        """Install or update the programs (winget) and load DiscRip's presets, fitted to this PC."""
+        if self.busy():
+            QMessageBox.information(self, "Set up this PC", "Try again when the disc is ripped.")
+            return
+        if self.worker and self.worker.busy:
+            QMessageBox.information(self, "Set up this PC", "Try again when the encode is finished: HandBrake "
+                                    "can't be updated while it's working.")
+            return
+        from discrip.gui.pcsetupdialog import SetupPcDialog
+        hb = list(self.tools.handbrake.argv) if self.tools.handbrake else None
+        dlg = SetupPcDialog(self.cfg, hb, self)
+        dlg.exec()
+        if dlg.changed_settings and self.cfg.source:
+            try:
+                cfg, _ = load_config(self.cfg.source)
+            except Exception as exc:  # noqa: BLE001
+                QMessageBox.warning(self, "Settings", str(exc))
+                return
+            self.cfg = cfg
+        self.tools = detect_tools(self.cfg)
+        if self.worker:
+            self.worker.cfg, self.worker.tools = self.cfg, self.tools
+        self._report_tools()
 
     def look_for_update(self):
         """Is a newer DiscRip on GitHub? Asked in the background; the answer is offered when you close

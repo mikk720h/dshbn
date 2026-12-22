@@ -15,6 +15,8 @@ ICON = ROOT / "packaging" / "discrip.ico"          # made by build.py
 icon = [str(ICON)] if ICON.exists() else None
 
 datas = [(str(ROOT / "config.example.toml"), ".")]
+if (ROOT / "discrip" / "presets").is_dir():         # the HandBrake presets "Set up this PC" loads
+    datas.append((str(ROOT / "discrip" / "presets"), "discrip/presets"))
 # Only the Qt parts the GUI uses; keeps the build far smaller than "all of PySide6". QtMultimedia stays:
 # the XXX warning's countdown is drawn and recorded with it (it needs Qt6Network.dll too).
 gui_excludes = ["PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.Qt3DCore", "PySide6.QtQuick",
