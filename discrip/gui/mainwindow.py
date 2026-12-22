@@ -2713,7 +2713,8 @@ class MainWindow(QMainWindow):
         if job is None:
             return
         menu = QMenu(self)
-        from discrip.jobqueue import can_undo_rename
+        from discrip.jobqueue import can_undo_rename, find_moved
+        find_moved(self.queue, job)                # its folder may have been renamed outside DiscRip
         ren = menu.addAction("Rename…")
         undo = menu.addAction("Undo rename") if can_undo_rename(job) else None
         rem = menu.addAction("Remove from list")
@@ -3132,7 +3133,8 @@ class MainWindow(QMainWindow):
     def _play_row(self, row: int):
         item = self.queue_table.item(row, 0)
         job = self.queue.get(item.data(Qt.UserRole)) if item else None
-        if job is not None and job.status == DONE and Path(job.dst).is_file():
+        from discrip.jobqueue import find_moved
+        if job is not None and job.status == DONE and find_moved(self.queue, job):
             self.play_file(Path(job.dst))
 
     @staticmethod
@@ -3545,11 +3547,14 @@ class MainWindow(QMainWindow):
         """Right-click → Check episodes…: which episode each file really is, by its subtitles. One file
         picked: every episode of its season in that folder."""
         from discrip import epcheck
-        files = [Path(j.dst) for j in jobs if Path(j.dst).is_file()]
+        from discrip.jobqueue import find_moved
+        files = [Path(j.dst) for j in jobs if find_moved(self.queue, j)]
         if len(files) == 1:
             se = epcheck.episode_of(files[0])
             files = epcheck.season_files(files[0].parent, se[0]) if se else files
         if not files:
+            QMessageBox.information(self, "Check episodes", "The files aren't where DiscRip put them any more, so they "
+                                    "can't be checked. Were they moved to another folder?")
             return
         log.info("Checking which episodes %d file(s) are, by their subtitles (about 10 seconds a file)…", len(files))
         self.statusBar().showMessage(f"Checking episodes: reading the subtitles of {len(files)} file(s)…")

@@ -323,20 +323,28 @@ class Season:
 
 
 def find_season(cfg, show_dir: Path, season: int, fetch: Callable | None = None) -> Season | None:
-    """The TMDB show of a show's folder: from a series session of that show, else a TMDB search by the
-    folder's name."""
+    """The TMDB show of a show's folder: from a series session of that show, else the id in the folder's name
+    ("Lost (2004) [tmdbid-4607]"), else a TMDB search by the name."""
     from discrip import series
+    from discrip.naming import strip_id
+    known, plain = series.folder_tmdb_id(show_dir.name), strip_id(show_dir.name).strip()
+    name = re.sub(r"\s*\(\d{4}\)\s*$", "", plain)
+
+    def its(s) -> bool:
+        return bool(s.tmdb_id) and (s.tmdb_id == known if known else
+                                    series.same_show(s.show, plain) or series.same_show(s.show, name))
     for s in series.SessionStore(cfg.state_dir).all():
-        if s.tmdb_id and s.season == season and series.same_show(s.show, show_dir.name):
+        if s.season == season and its(s):
             discs = [sorted(d["episodes"]) for d in s.discs.values() if d.get("episodes") and not d.get("forgotten")]
             return Season(s.tmdb_id, season, dict(s.episode_titles), discs, list(s.episode_runtimes or []))
     for s in series.SessionStore(cfg.state_dir).all():
-        if s.tmdb_id and series.same_show(s.show, show_dir.name):
+        if its(s):
             return Season(s.tmdb_id, season, {})
+    if known:
+        return Season(known, season, {})
     if not cfg.tmdb.api_key:
         return None
-    name = re.sub(r"\s*\(\d{4}\)\s*$", "", show_dir.name)
-    year = re.search(r"\((\d{4})\)\s*$", show_dir.name)
+    year = re.search(r"\((\d{4})\)\s*$", plain)
     found = series.tmdb_search(cfg.tmdb.api_key, "tv", name, int(year.group(1)) if year else None, fetch)
     return Season(int(found["id"]), season, {}) if found else None
 

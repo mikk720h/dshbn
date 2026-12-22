@@ -33,6 +33,10 @@ class GuessTests(unittest.TestCase):
 
 
 class JobTests(unittest.TestCase):
+    def test_show_from_a_folder_with_its_id(self):
+        entry = addfiles.guess(Path("tv/Lost (2004) [tmdbid-4607]/Season 01/S01E02 - Tabula Rasa.mkv"))
+        self.assertEqual(entry.name, "Lost - S01E02 - Tabula Rasa")
+
     def test_new_folders_get_the_year_and_ids(self):
         def pin(session, key, fetch=None):
             session.year, session.tmdb_id = 2004, 4607

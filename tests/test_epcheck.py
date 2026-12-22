@@ -206,5 +206,55 @@ class VobSubTests(unittest.TestCase):
         self.assertEqual(entries, [(3723.004, 0x1800)])
 
 
+class RenamedFolderTests(unittest.TestCase):
+    """Folders named like "My Name Is Earl (2005) [tmdbid-2317]"."""
+
+    def test_the_show_is_found_from_the_folder(self):
+        from unittest import mock
+        from discrip import series
+        from tests.helpers import make_config
+        with tempfile.TemporaryDirectory() as d:
+            cfg = make_config(Path(d), tmdb={"api_key": "k"})
+            folder = Path(d) / "tv" / "My Name Is Earl (2005) [tmdbid-2317]"
+            with mock.patch.object(series, "tmdb_search", side_effect=AssertionError("the id is in the name")):
+                self.assertEqual(epcheck.find_season(cfg, folder, 4).tmdb_id, 2317)
+            store = series.SessionStore(cfg.state_dir)
+            s = store.start("My Name Is Earl", 4)
+            s.tmdb_id, s.episode_titles = 2317, {"1": "The Magic Hour"}
+            store.save(s)
+            self.assertEqual(epcheck.find_season(cfg, folder, 4).titles, {"1": "The Magic Hour"})
+            only_year = folder.with_name("My Name Is Earl (2005)")
+            self.assertEqual(epcheck.find_season(cfg, only_year, 4).titles, {"1": "The Magic Hour"})
+            with mock.patch.object(series, "tmdb_search", return_value={"id": 4607}) as search:
+                epcheck.find_season(cfg, folder.with_name("Lost (2004)"), 1)
+            self.assertEqual(search.call_args[0][2:4], ("Lost", 2004))
+
+    def test_a_finished_entry_finds_its_renamed_folder(self):
+        from discrip.jobqueue import DONE, PENDING, EncodeQueue, Job, find_moved
+        with tempfile.TemporaryDirectory() as d:
+            tv = Path(d) / "tv"
+            queue = EncodeQueue(Path(d) / "queue.json")
+            job = lambda name, status=DONE: queue.add(Job(src="x", dst=str(tv / name), preset_file="p",   # noqa: E731
+                                                          preset_name="n", status=status))
+            new = tv / "My Name Is Earl (2005) [tmdbid-2317]"
+            (new / "Season 04").mkdir(parents=True)
+            for f in ("S4.E1.mkv", "Season 04/S4.E2.mkv"):
+                (new / f).write_bytes(b"x")
+            for f in ("S4.E1.mkv", "Season 04/S4.E2.mkv"):
+                j = job(f"My name is Earl/{f}")
+                self.assertTrue(find_moved(queue, j))
+                self.assertEqual(Path(j.dst), new / f)
+                self.assertTrue(find_moved(queue, j))
+            for j in (job("My Name Is Earl/S4.E9.mkv"), job("My Name Is Earl (1999)/S4.E1.mkv"),
+                      job("Earl/S4.E1.mkv"), job("My Name Is Earl/S4.E1.mkv", PENDING)):
+                was = j.dst
+                self.assertFalse(find_moved(queue, j))
+                self.assertEqual(j.dst, was)
+            twin = tv / "My Name Is Earl (2030)"                    # two that fit: not guessed
+            twin.mkdir()
+            (twin / "S4.E1.mkv").write_bytes(b"x")
+            self.assertFalse(find_moved(queue, job("My Name Is Earl/S4.E1.mkv")))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -259,6 +259,40 @@ def move_output(queue: EncodeQueue, job: Job, new_dst: Path, label: str | None =
     return f"{label or job.label}: {new_dst}"
 
 
+def find_moved(queue: EncodeQueue, job: Job) -> bool:
+    """A finished file whose folder was renamed outside DiscRip ("My Name Is Earl" is now "My Name Is Earl
+    (2005) [tmdbid-2317]"): the queue entry points at it again. True when the file is there (also when it
+    never moved). Only the same name, and only when just one folder fits; nothing on the disk is touched."""
+    from discrip.series import _bare_show, folder_tmdb_id
+    dst = Path(job.dst)
+    try:
+        if dst.is_file():
+            return True
+        if job.status != DONE:
+            return False
+        gone = dst.parent                       # the highest folder that isn't there any more
+        while not gone.parent.is_dir():
+            if gone.parent == gone:
+                return False
+            gone = gone.parent
+        if gone.is_dir():
+            return False                        # the folder is there, the file isn't
+        name, year = _bare_show(gone.name)
+        tmdb_id, rest, hits = folder_tmdb_id(gone.name), dst.relative_to(gone), []
+        for d in gone.parent.iterdir():
+            other, its_year = _bare_show(d.name)
+            same = other == name and (not year or not its_year or year == its_year)
+            if (same or (tmdb_id and folder_tmdb_id(d.name) == tmdb_id)) and (d / rest).is_file():
+                hits.append(d / rest)
+    except (OSError, ValueError):
+        return False
+    if len(hits) != 1:
+        return False
+    log.info("%s is in %s now", dst.name, hits[0].parent)
+    queue.update(job, dst=str(hits[0]))
+    return True
+
+
 def move_output_later(queue: EncodeQueue, job: Job, new_dst: Path, label: str | None = None,
                       cleanup_levels: int = 1) -> str:
     """move_output, or, for a job being encoded right now, the new name at once and the move as soon

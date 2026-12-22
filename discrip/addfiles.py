@@ -63,7 +63,8 @@ def guess(path: Path) -> FileEntry:
         folder = path.parent
         if re.fullmatch(r"(?i)season\s*\d+|s\d+|specials", folder.name):
             folder = folder.parent
-        show = _clean(folder.name)
+        from discrip.series import show_name
+        show = _clean(show_name(folder.name))        # without the year and id of "Lost (2004) [tmdbid-4607]"
     title = _clean(stem[m.end():])
     code = f"S{season:02d}E{ep:02d}" + (f"-E{int(ep2):02d}" if ep2 else "")
     return FileEntry(path, "episode", f"{show} - {code}" + (f" - {title}" if title else ""))
