@@ -79,6 +79,10 @@ force_language_override = false    # pass language flags on the CLI even if the 
 # A black-and-white film is encoded in grayscale (HandBrake --grayscale): no bits spent on colour that
 # isn't there. A few small frames are looked at with VLC (once per disc for a series); without VLC it's skipped.
 grayscale_for_bw = true
+# DVDs of old TV shows are often interlaced (comb lines when things move) or telecined (NTSC film).
+# For a DVD, HandBrake looks at every frame and fixes only the ones that need it; Blu-rays and presets
+# that already deinterlace are left alone.
+fix_interlaced_dvds = true
 dvd_preset_name = ""               # movies from a DVD use this preset (blank = preset_name)
 dvd_preset_file = ""               # blank = the same file as preset_file
 series_preset_name = ""            # TV series (blank or "auto" = by disc type, like movies)

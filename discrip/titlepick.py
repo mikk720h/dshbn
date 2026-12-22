@@ -438,6 +438,28 @@ def pick_titles(info: DiscInfo, *, langs: LanguagesConfig, min_length: int, mode
     return Pick([c.title for c in top], "ambiguous", flagged=why, candidates=cands)
 
 
+CUT_OVERLAP = 0.6           # titles sharing this much of their pieces are cuts of one film, not two films
+
+
+def cut_notes(cands: list[Candidate]) -> dict[int, str]:
+    """{title id: note} for titles that are cuts of one film (seamless branching: they share most of
+    their pieces and differ in length): "same film as title 3, 12 min longer". {} when none are."""
+    live = [c for c in cands if not c.skip and c.title.segments]
+    notes: dict[int, str] = {}
+    for c in live:
+        for o in live:
+            if o is c:
+                continue
+            overlap = segment_overlap(c.title, o.title)
+            diff = (c.title.duration or 0) - (o.title.duration or 0)
+            if overlap is None or overlap < CUT_OVERLAP or abs(diff) < 60:
+                continue
+            note = (f"same film as title {o.title.id}, {abs(diff) // 60} min "
+                    f"{'longer: a longer cut' if diff > 0 else 'shorter: probably the theatrical cut'}")
+            notes.setdefault(c.title.id, note)
+    return notes
+
+
 def is_label_name(name: str, label: str) -> bool:
     """Is `name` only the disc label read as a name ('Jd Mtm Euro' or 'Jd Mtm' for 'JD_MTM_EURO'),
     not a real one? Spacing, case and the label's noise (regions, disc numbers) don't count."""

@@ -97,7 +97,7 @@ def check(cfg, sc, pick, name: str, year: int | None, queue=None, display: str =
             out.verdict = "switched"
             return out
     share = main.duration / film
-    disc = label_disc(sc.label) or (sc.db.disc_index if sc.db and sc.db.disc_count >= 2 else None)
+    disc = label_disc(getattr(sc, "disc_label", sc.label)) or label_disc(sc.label) or (sc.db.disc_index if sc.db and sc.db.disc_count >= 2 else None)
     if len(pick.titles) == 1 and PART_RANGE[0] <= share <= PART_RANGE[1] \
             and (disc == 1 or HALF_RANGE[0] <= share <= HALF_RANGE[1]):
         out.verdict = "part1"

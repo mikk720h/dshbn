@@ -11,8 +11,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer
-from PySide6.QtWidgets import QApplication, QHeaderView, QSplitter, QWidget
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QTimer
+from PySide6.QtWidgets import QApplication, QHeaderView, QLayout, QSplitter, QWidget
 
 ZOOM_STEP = 0.1
 ZOOM_MIN, ZOOM_MAX = 0.8, 2.5
@@ -240,3 +240,66 @@ class Resizer(QObject):
                 self.path.unlink(missing_ok=True)
             self.saved = {}
             self.reset()
+
+
+class FlowLayout(QLayout):
+    """A row of buttons that goes on in a second row when the window is too narrow for them all,
+    instead of making the window wider (Qt's own flow-layout example, without the extras)."""
+
+    def __init__(self, parent=None, spacing: int = 6):
+        super().__init__(parent)
+        self._items = []
+        self._gap = spacing
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, i):
+        return self._items[i] if 0 <= i < len(self._items) else None
+
+    def takeAt(self, i):
+        return self._items.pop(i) if 0 <= i < len(self._items) else None
+
+    def expandingDirections(self):
+        return Qt.Orientations(0)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        return self._place(QRect(0, 0, width, 0), move=False)
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self._place(rect, move=True)
+
+    def sizeHint(self):
+        w = sum(i.sizeHint().width() for i in self._items if not i.isEmpty())
+        w += self._gap * max(0, sum(not i.isEmpty() for i in self._items) - 1)
+        h = max((i.sizeHint().height() for i in self._items if not i.isEmpty()), default=0)
+        return QSize(w, h)
+
+    def minimumSize(self):
+        size = QSize()
+        for i in self._items:
+            if not i.isEmpty():
+                size = size.expandedTo(i.minimumSize())
+        return size
+
+    def _place(self, rect, move):
+        x, y, line = rect.x(), rect.y(), 0
+        for item in self._items:
+            if item.isEmpty():
+                continue
+            hint = item.sizeHint()
+            if x > rect.x() and x + hint.width() > rect.right() + 1:
+                x, y, line = rect.x(), y + line + self._gap, 0
+            if move:
+                item.setGeometry(QRect(QPoint(x, y), hint))
+            x += hint.width() + self._gap
+            line = max(line, hint.height())
+        return y + line - rect.y()

@@ -56,6 +56,39 @@ TITLES_QUERY = """query Titles($h: String!) {
 }"""
 
 
+# A release by the barcode on its case (TheDiscDB keeps each release's UPC, as in its release.json "Upc").
+BARCODE_QUERY = """query Barcode($u: String!) {
+  mediaItems(first: 3, where: { releases: { some: { upc: { eq: $u } } } }) {
+    nodes { title year type releases { slug title year upc discs { index name } } }
+  }
+}"""
+
+
+def barcode_digits(text: str) -> str:
+    """'0 24543 71119 3' -> '024543711193'; '' when it isn't a barcode (8, 12 or 13 digits)."""
+    digits = re.sub(r"[\s\-]", "", text or "")
+    return digits if digits.isdigit() and len(digits) in (8, 12, 13) else ""
+
+
+def barcode_forms(digits: str) -> list[str]:
+    """The ways one barcode is written: a UPC-A of 12 digits is the EAN-13 with a 0 in front."""
+    forms = [digits]
+    if len(digits) == 13 and digits.startswith("0"):
+        forms.append(digits[1:])
+    elif len(digits) == 12:
+        forms.append("0" + digits)
+    return forms
+
+
+@dataclass
+class BarcodeHit:
+    title: str
+    year: int | None
+    type: str                    # movie | series
+    release: str = ""            # "2013 Blu-ray"
+    discs: int = 0
+
+
 class LookupError_(Exception):
     """Network/API failure (as opposed to 'not in the database')."""
 
@@ -371,6 +404,42 @@ class TheDiscDB:
                 return None  # label search can miss; don't record "unknown" from it
         self._write_cache(content_hash, disc)
         return disc
+
+    def lookup_barcode(self, barcode: str) -> BarcodeHit | None:
+        """The film or show of a release, by the barcode on its case; None when TheDiscDB doesn't know it.
+        Raises LookupError_ when TheDiscDB can't be reached. Answers are kept (unknown ones for a week)."""
+        digits = barcode_digits(barcode)
+        if not digits:
+            return None
+        cache = self.cache_dir / f"barcode-{digits}.json"
+        try:
+            data = json.loads(cache.read_text(encoding="utf-8"))
+            if data.get("hit") or self.now() - data.get("checked", 0) < NEGATIVE_MAX_AGE:
+                return BarcodeHit(**data["hit"]) if data.get("hit") else None
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+        hit = None
+        for form in barcode_forms(digits):
+            nodes = (self._graphql(BARCODE_QUERY, {"u": form}, IDENTIFY_TIMEOUT).get("mediaItems") or {}).get("nodes") or []
+            for node in nodes:
+                release = next((r for r in node.get("releases") or [] if str(r.get("upc") or "") == form), None)
+                hit = BarcodeHit(title=node.get("title") or "", year=_opt_int(node.get("year")),
+                                 type=str(node.get("type") or "").lower(),
+                                 release=" ".join(str(x) for x in ((release or {}).get("year"),
+                                                                   (release or {}).get("title")) if x),
+                                 discs=len((release or {}).get("discs") or []))
+                break
+            if hit:
+                break
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps({"hit": asdict(hit) if hit else None, "checked": int(self.now())}),
+                         encoding="utf-8")
+        if hit:
+            log.info("Barcode %s: %s (%s), %s, %d disc(s) [TheDiscDB]", digits, hit.title, hit.year,
+                     hit.release or "release", hit.discs)
+        else:
+            log.info("Barcode %s isn't in TheDiscDB", digits)
+        return hit
 
     def episodes_before(self, disc: DbDisc) -> int | None:
         """How many episodes of this disc's season are on the release's earlier discs, from

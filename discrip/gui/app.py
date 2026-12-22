@@ -16,11 +16,14 @@ def run(cfg: Config) -> int:
 
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("DiscRip")
+    if not _only_one(cfg):
+        return 0
     app.setQuitOnLastWindowClosed(False)   # closing to the tray keeps us running
     from discrip.gui import theme
     theme.apply(app, cfg.behavior.theme)
     win = MainWindow(cfg)
     win.show()
+    _first.window = win
 
     # Ctrl+C / SIGTERM / logout: shut down cleanly (kill children, restore MakeMKV settings,
     # re-queue a running encode). Python only sees signals while it runs code, so a tiny timer
@@ -47,6 +50,72 @@ def run(cfg: Config) -> int:
             from discrip.logsetup import log
             log.warning("DiscRip couldn't start again by itself: %s. Start it yourself.", exc)
     return code
+
+
+class _First:
+    """The DiscRip that's already open: a second start brings its window to the front instead of
+    opening another one (two DiscRips would both grab the drive and the encode queue)."""
+    server = None
+    window = None
+
+    def show(self):
+        w = self.window
+        if w is None:
+            return
+        if w.isMinimized():
+            w.showNormal()
+        w.show()
+        w.raise_()
+        w.activateWindow()
+
+
+_first = _First()
+
+
+def _server_name(cfg: Config) -> str:
+    """One name per DiscRip folder (and user), so a test or a second setup with its own folder isn't stopped."""
+    import getpass
+    import hashlib
+    try:
+        user = getpass.getuser()
+    except Exception:  # noqa: BLE001 - no user name: the folder alone will do
+        user = ""
+    key = f"{user}|{cfg.state_dir.resolve()}".lower()
+    return "DiscRip-" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
+
+
+def _only_one(cfg: Config) -> bool:
+    """False when another DiscRip is open (it's told to show itself); True when this one is the first,
+    which then listens for later starts."""
+    from PySide6.QtNetwork import QLocalServer, QLocalSocket
+    name = _server_name(cfg)
+    sock = QLocalSocket()
+    sock.connectToServer(name)
+    if sock.waitForConnected(500):
+        sock.write(b"show")
+        sock.flush()
+        sock.waitForBytesWritten(500)
+        sock.disconnectFromServer()
+        from discrip.logsetup import log
+        log.info("DiscRip is open already: its window is brought to the front instead of opening another.")
+        return False
+    server = QLocalServer()
+    server.setSocketOptions(QLocalServer.UserAccessOption)
+    if not server.listen(name):
+        QLocalServer.removeServer(name)            # left over from a DiscRip that crashed
+        if not server.listen(name):
+            return True                            # can't listen: run anyway, just without the check
+    server.newConnection.connect(lambda: _on_second_start(server))
+    _first.server = server
+    return True
+
+
+def _on_second_start(server):
+    while server.hasPendingConnections():
+        conn = server.nextPendingConnection()
+        conn.readyRead.connect(lambda c=conn: c.readAll())
+        conn.disconnected.connect(conn.deleteLater)
+    _first.show()
 
 
 def main() -> int:

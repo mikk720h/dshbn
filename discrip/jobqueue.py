@@ -338,6 +338,13 @@ def encode_job(job: Job, cfg: Config, tools: Toolset, on_progress: EncodeProgres
         extra = handbrake.track_args(extra, job.audio_tracks, job.subtitle_tracks, preset)
     if _black_and_white(job, cfg, src):
         extra = [*extra, "--grayscale"]
+    if cfg.handbrake.fix_interlaced_dvds:                # smoother motion on interlaced/telecined DVDs only
+        from discrip import interlace
+        try:
+            preset = handbrake.load_preset(Path(job.preset_file), job.preset_name)
+        except handbrake.HandBrakeError:
+            preset = {}
+        extra = [*extra, *interlace.args_for(src, preset, tools.mkvmerge)]
     work = work_path(cfg, job)
     job.work = str(work)
     clock = {"at": None, "f": 0.0, "f0": None, "busy": 0.0}

@@ -123,6 +123,7 @@ class RipResult:
     skipped: str = ""               # reason the disc was not ripped
     note: str = ""                  # e.g. "disc 2 of 6"
     season_done: str = ""           # "Heroes season 3": every episode is in, so the session was ended
+    last_disc: bool = False         # the box set's last disc (TheDiscDB): what's missing is shown
     warning: str = ""               # a small heads-up, not a red flag (the last disc ends short of the season)
 
 
@@ -1110,16 +1111,24 @@ EDITION_CHOICES = ("Standard Cut", "Theatrical Cut", "Cinematic Cut", "Director'
                    "Alternative Cut")
 
 
-def suggest_edition(known: str, first: bool) -> str:
+def suggest_edition(known: str, first: bool, shortest: bool = False) -> str:
     """The choice a version starts on in the question: TheDiscDB's name put in a choice's words when it
-    is one ("Theatrical Release" -> Theatrical Cut), else TheDiscDB's own name; Standard Cut for the
-    first title and Director's Cut for the others when TheDiscDB knows nothing."""
+    is one ("Theatrical Release" -> Theatrical Cut), else TheDiscDB's own name. When TheDiscDB knows
+    nothing: the clearly shortest of the cuts is the Theatrical Cut (cuts added later make a film longer)
+    and the others Director's Cut; cuts of about the same length are Standard Cut, then Director's Cut."""
     k = (known or "").casefold()
     for word, choice in (("director", "Director's Cut"), ("extended", "Extended Cut"), ("theatrical", "Theatrical Cut"),
                          ("cinema", "Cinematic Cut"), ("alternat", "Alternative Cut"), ("standard", "Standard Cut")):
         if word in k:
             return choice
-    return known.strip() if known and known.strip() else ("Standard Cut" if first else "Director's Cut")
+    if known and known.strip():
+        return known.strip()
+    if shortest:
+        return "Theatrical Cut"
+    return "Standard Cut" if first else "Director's Cut"
+
+
+CUT_DIFFERENCE = 120        # seconds: cuts closer than this in length aren't told apart by their length
 
 
 def name_editions(ui, display: str, titles: list, editions: dict[int, str]) -> dict[int, str]:
@@ -1131,7 +1140,11 @@ def name_editions(ui, display: str, titles: list, editions: dict[int, str]) -> d
     are 'title N'."""
     if len(titles) < 2:
         return editions
-    suggested = {t.id: suggest_edition(editions.get(t.id, ""), i == 0) for i, t in enumerate(titles)}
+    lengths = [t.duration or 0 for t in titles]
+    shortest = min(titles, key=lambda t: t.duration or 0) \
+        if max(lengths) - min(lengths) >= CUT_DIFFERENCE and not any(editions.get(t.id) for t in titles) else None
+    suggested = {t.id: suggest_edition(editions.get(t.id, ""), i == 0 and shortest is None, t is shortest)
+                 for i, t in enumerate(titles)}
     answer = ui.ask_editions(display, titles, suggested)
     if not answer:
         return editions
@@ -1873,6 +1886,8 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
         log.info("%s: %s", session.show, progress)
     if sc.db and sc.db.disc_index and sc.db.disc_count:
         result.note = f"disc {sc.db.disc_index} of {sc.db.disc_count}"
+    if sc.db and sc.db.disc_count >= 2 and sc.db.disc_index == sc.db.disc_count:
+        result.last_disc = True
     if not skipped_plans and sc.db and sc.db.disc_count >= 2 and sc.db.disc_index == sc.db.disc_count:  # the box's last disc
         result.warning = series.last_disc_warning(session)
         if result.warning:
@@ -2195,7 +2210,10 @@ def other_shows(cfg: Config, session: series.Session, query: str = "", fetch=Non
     five other shows of that name (most voted for first), then shows newer than the discs (marked
     "newer": a show is never newer than its disc). `query`: a name, or an IMDb number / link."""
     query = (query or session.show).strip()
-    if series.IMDB_ID_RE.search(query):
+    from discrip.thediscdb import barcode_digits
+    if barcode_digits(query):                    # the barcode on the box set's case
+        found = barcode_candidates(cfg, query, "tv", fetch)
+    elif series.IMDB_ID_RE.search(query):
         found = series.tmdb_by_imdb(cfg.tmdb.api_key, "tv", query, fetch)
     else:
         found = series.tmdb_candidates(cfg.tmdb.api_key, "tv", query, fetch, limit=15)
@@ -2210,6 +2228,38 @@ def other_shows(cfg: Config, session: series.Session, query: str = "", fetch=Non
     return now + others[:5] + newer[:3]
 
 
+def barcode_candidates(cfg: Config, barcode: str, kind: str, fetch=None, client=None) -> list[dict]:
+    """Wrong film / Wrong show with the barcode from the case (8, 12 or 13 digits): the release's film or
+    show from TheDiscDB, with TMDB's poster when TMDB has it. A film's barcode in the show list (or the
+    other way round) is shown but marked, like an IMDb number of the wrong kind. [] when it's unknown."""
+    from discrip.thediscdb import LookupError_, barcode_digits
+    from discrip.lookup import _langs
+    from discrip import identify
+    digits = barcode_digits(barcode)
+    try:
+        hit = (client or identify.thediscdb_client(cfg)).lookup_barcode(digits)
+    except LookupError_ as exc:
+        log.warning("Barcode %s: TheDiscDB can't be reached (%s)", digits, exc)
+        return []
+    if hit is None or not hit.title:
+        return []
+    hit_kind = "tv" if hit.type in ("series", "tv", "show") else "movie"
+    found = series.tmdb_candidates(cfg.tmdb.api_key, hit_kind, hit.title, fetch, limit=8, langs=_langs(cfg))
+    same_year = [c for c in found if hit.year and c.get("year") and abs(c["year"] - hit.year) <= 1]
+    found = [dict(c) for c in (same_year or found)[:1]] or [{"id": None, "name": hit.title, "year": hit.year, "original": "",
+                                          "poster_path": ""}]
+    where = f"{hit.release}, {hit.discs} disc{'s' if hit.discs != 1 else ''}" if hit.discs else hit.release
+    for c in found:
+        c["overview"] = f"By the barcode {digits} ({where or 'TheDiscDB'})." + (
+            f" {c['overview']}" if c.get("overview") else "")
+        if hit_kind != kind:
+            c.update(id=None, mark="tv" if hit_kind == "tv" else "film",
+                     overview=f"This barcode is {'a TV series' if hit_kind == 'tv' else 'a film'}, not "
+                              f"{'a film' if kind == 'movie' else 'a series'}: rip the disc again and pick "
+                              f"{'Series' if hit_kind == 'tv' else 'Movie'}")
+    return found
+
+
 def film_candidates(cfg: Config, query: str, fetch=None) -> list[dict]:
     """The Wrong film list for a name (or an IMDb number / link): TMDB's films, else IMDb's (its data
     files: no posters), and last the name just as you typed it (marked "typed"), so a film nobody
@@ -2219,6 +2269,9 @@ def film_candidates(cfg: Config, query: str, fetch=None) -> list[dict]:
     if not query:
         return []
     from discrip.lookup import _langs
+    from discrip.thediscdb import barcode_digits
+    if barcode_digits(query):                    # the barcode on the case: TheDiscDB knows the release
+        return barcode_candidates(cfg, query, "movie", fetch)
     m = series.IMDB_ID_RE.search(query)
     if m:
         found = series.tmdb_by_imdb(cfg.tmdb.api_key, "movie", query, fetch, langs=_langs(cfg))

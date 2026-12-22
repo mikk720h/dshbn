@@ -32,9 +32,18 @@ class TitlePickerDialog(QDialog):
         self.setWindowTitle("Which title is the movie?")
         self.resize(900, 420)
         self.candidates = candidates
+        from discrip.titlepick import cut_notes
+        cuts = cut_notes(candidates)
         lay = QVBoxLayout(self)
         lay.addWidget(QLabel(f"<b>DiscRip can't decide on its own:</b> {why}.<br>"
                              "Select the title(s) to rip (Ctrl+click for several)."))
+        if cuts:
+            ids = ", ".join(str(i) for i in sorted(cuts))
+            note = QLabel(f"Titles {ids} are <b>cuts of the same film</b>: they play the same pieces of the disc, "
+                          "with scenes added or left out. Select all of them to keep every cut; Jellyfin then "
+                          "shows one film with a version menu.")
+            note.setWordWrap(True)
+            lay.addWidget(note)
         self.table = QTableWidget(len(candidates), len(self.COLS))
         self.table.setHorizontalHeaderLabels(self.COLS)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -44,7 +53,7 @@ class TitlePickerDialog(QDialog):
             t = c.title
             vals = (str(t.id), fmt_duration(t.duration), str(t.chapters), t.size_human or f"{t.size_bytes / 1e9:.1f} GB",
                     t.source_file, {True: "yes", False: "NO", None: "–"}[c.in_order], ", ".join(c.audio_langs),
-                    ", ".join(c.sub_langs), c.db_name, c.skip)
+                    ", ".join(c.sub_langs), c.db_name, c.skip or cuts.get(t.id, ""))
             for col, v in enumerate(vals):
                 self.table.setItem(r, col, QTableWidgetItem(v))
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
@@ -1110,6 +1119,8 @@ class SettingsDialog(QDialog):
             ("Output format", combo("handbrake", "output_ext", "mkv", ["auto", "mkv", "mp4", "m4v", "webm"])),
             ("Always pass language options", check("handbrake", "force_language_override", False)),
             ("Black-and-white films in grayscale (checked with VLC)", check("handbrake", "grayscale_for_bw", True)),
+            ("Fix interlaced and telecined DVDs (only the frames that need it)",
+             check("handbrake", "fix_interlaced_dvds", True)),
         ), "HandBrake")
         self.fields[("handbrake", "preset_file")].setPlaceholderText("blank = the presets you made in HandBrake")
         for key in ("series_preset_file", "dvd_preset_file"):

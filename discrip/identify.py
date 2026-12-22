@@ -28,10 +28,26 @@ class DiscScan:
     notes: list[str] = field(default_factory=list)
     stats: dict = field(default_factory=dict)   # read_errors while ripping
     lost: list[int] = field(default_factory=list)   # lengths of titles the scan lost to read errors
+    meta_title: str | None = None    # the title a Blu-ray gives itself (BDMV/META), see discid.meta_title
+
+    @property
+    def disc_label(self) -> str:
+        """The label burnt on the disc, as it is ('DISC1', 'HIMYM_S1_D1')."""
+        return self.info.label or (self.drive.disc_name if self.drive else "")
 
     @property
     def label(self) -> str:
-        return self.info.label or (self.drive.disc_name if self.drive else "")
+        """The name to search for: the disc's label, unless it says nothing ('DISC1', 'BD_ROM'); then the
+        title the Blu-ray gives itself, from its own files or as MakeMKV read it."""
+        label = self.disc_label
+        if not discid.is_generic_label(label):
+            return label
+        if self.meta_title:
+            return self.meta_title
+        name = (self.info.name or "").strip()
+        if name and not discid.is_generic_label(name):
+            return name
+        return label
 
 
 def resolve_drive(tool: Tool, source: str) -> Drive | None:
@@ -147,6 +163,11 @@ def scan(cfg: Config, tool: Tool, source: str, extra: list[str], db_client: TheD
             _keep_scan(cfg, source, extra, sc)
     if not sc.kind:
         sc.kind = kind_from_info(info)
+    if sc.kind != "dvd":
+        sc.meta_title = discid.meta_title(sc.mount)
+    if sc.label != sc.disc_label:
+        log.info("The disc's label '%s' says nothing, so the title the Blu-ray gives itself is used: '%s'",
+                 sc.disc_label, sc.label)
     if sc.kind == "dvd" and sc.mount:
         from discrip import dvdifo
         dvdifo.mark_cut_short(info, sc.mount)       # an episode MakeMKV reads only the start of

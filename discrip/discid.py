@@ -173,3 +173,50 @@ def disc_year(mount) -> int | None:
     if not years:
         return None
     return max(set(years), key=years.count)                  # the date most files share
+
+
+# A disc label that says nothing about the film: the name a disc-authoring program gives when nobody
+# typed one. Such a label is no use for a search, so the Blu-ray's own title (below) is used instead.
+_GENERIC_LABEL = re.compile(
+    r"(?:disc|disk|bd|bd_?rom|bluray|blu_?ray|bd_?video|dvd|dvd_?video|dvd_?rom|video|movie|feature|film|"
+    r"volume|vol|untitled|no_?name|new_?volume|logical_?volume_?id|cdrom|main|title)?[ _\-.]*\d*",
+    re.IGNORECASE)
+
+
+def is_generic_label(label: str) -> bool:
+    """True for 'DISC1', 'BD_ROM', 'BLURAY', 'VOLUME_1', '20101103' or an empty label."""
+    return _GENERIC_LABEL.fullmatch((label or "").strip()) is not None
+
+
+# Blu-ray titles in the disc's own metadata, BDMV/META/DL/bdmt_<language>.xml: <di:name>Alien</di:name>.
+# English first, then Danish, then any other language.
+META_LANGUAGES = ("eng", "dan")
+
+
+def meta_title(mount) -> str | None:
+    """The title a Blu-ray gives itself in BDMV/META/DL (what a player shows in its menu), or None
+    for a DVD, a Blu-ray without it, or a disc that isn't mounted."""
+    if mount is None:
+        return None
+    folder = Path(mount) / "BDMV" / "META" / "DL"
+    try:
+        files = {p.name.lower(): p for p in folder.iterdir() if p.is_file()}
+    except OSError:
+        return None
+    order = [f"bdmt_{lang}.xml" for lang in META_LANGUAGES]
+    order += sorted(n for n in files if n.startswith("bdmt_") and n.endswith(".xml") and n not in order)
+    for name in order:
+        p = files.get(name)
+        if p is None:
+            continue
+        try:
+            text = p.read_bytes()[:200_000].decode("utf-8", "replace")
+        except OSError:
+            continue
+        m = re.search(r"<(?:\w+:)?name>\s*([^<]+?)\s*</(?:\w+:)?name>", text)
+        if m:
+            import html
+            title = re.sub(r"\s+", " ", html.unescape(m.group(1))).strip()
+            if title and not is_generic_label(title):
+                return title
+    return None

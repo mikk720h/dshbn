@@ -22,10 +22,11 @@ gui_excludes = ["PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide
                 "PySide6.QtPdf", "PySide6.QtSql", "PySide6.QtBluetooth", "PySide6.QtPositioning"]
 
 
-# Qt files DiscRip never uses (it draws plain widgets, needs no OpenGL, QML, PDF or Qt networking;
+# Qt files DiscRip never uses (it draws plain widgets, needs no OpenGL, QML, PDF or Qt's HTTPS;
 # its own HTTPS goes through Python's ssl, whose libcrypto/libssl stay). About 60 MB less.
-# Qt6Network.dll stays: QtMultimedia needs it.
-UNUSED = ("opengl32sw.dll", "qt6quick", "qt6qml", "qt6pdf", "qt6opengl", "qtnetwork.pyd",
+# Qt6Network.dll and QtNetwork.pyd stay: QtMultimedia needs the one, and the check that only one DiscRip
+# is open (QLocalServer, gui/app.py) the other.
+UNUSED = ("opengl32sw.dll", "qt6quick", "qt6qml", "qt6pdf", "qt6opengl",
           "qt6virtualkeyboard", "qdirect2d", "plugins/tls/", "plugins/networkinformation/",
           "plugins/platforminputcontexts/", "plugins/generic/", "qtiff", "qwebp", "qicns", "qtga", "qwbmp",
           "qjpeg", "qpdf", "libcrypto-3-x64", "libssl-3-x64", "pyside6/translations/")

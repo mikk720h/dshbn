@@ -176,6 +176,7 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(disc_icon())
         self.resize(1440, 920)
         self._build_ui()
+        self._restore_window()
         self._build_tray()
         self._connect()
         self._log_handler = QtLogHandler(self.bridge)
@@ -222,13 +223,17 @@ class MainWindow(QMainWindow):
         g = self._build_studio_disc()
         top = self._studio_disc_card
         self.drive_combo = QComboBox()
-        self.drive_combo.setMinimumWidth(320)
+        self.drive_combo.setMinimumWidth(220)
+        self.drive_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.drive_combo.setMinimumContentsLength(24)       # a long drive name is cut, not the window
         self.drive_status = QLabel("Looking for drives…")
+        self.drive_status.setWordWrap(True)
         g.addWidget(QLabel("Drive:"), 0, 0)
         g.addWidget(self.drive_combo, 0, 1)
         g.addWidget(self.drive_status, 0, 2, 1, 3)
         g.addWidget(QLabel("Disc is a:"), 1, 0)
-        modes = QHBoxLayout()
+        from discrip.gui.resizing import FlowLayout
+        modes = FlowLayout(spacing=10)              # "Episodes on disc" goes under the modes when narrow
         self.mode_group = QButtonGroup(self)
         for i, (key, text) in enumerate((("auto", "Detect"), ("movie", "Movie"), ("series", "Series"))):
             rb = QRadioButton(text)
@@ -237,16 +242,20 @@ class MainWindow(QMainWindow):
             modes.addWidget(rb)
             if key == "auto":
                 rb.setChecked(True)
-        modes.addSpacing(16)
-        modes.addWidget(QLabel("Episodes on disc:"))
+        eps_box = QWidget()
+        eps = QHBoxLayout(eps_box)
+        eps.setContentsMargins(16, 0, 0, 0)
+        eps_label = QLabel("Episodes on disc:")
+        eps_label.setMinimumWidth(eps_label.sizeHint().width())
+        eps.addWidget(eps_label)
         self.episodes_spin = QSpinBox()
         self.episodes_spin.setRange(0, 60)
         self.episodes_spin.setSpecialValueText("find out")
         self.episodes_spin.setToolTip("Series: when you know how many episodes the disc has, the play-all title is "
                                       "cut into that many (if they aren't separate titles). Next rip only.")
-        modes.addWidget(self.episodes_spin)
-        modes.addStretch()
-        g.addLayout(modes, 1, 1)
+        eps.addWidget(self.episodes_spin)
+        modes.addWidget(eps_box)
+        g.addLayout(modes, 1, 1, 1, 4)
         self.rip_btn = QPushButton("Rip disc")
         self.watch_btn = QPushButton("Watch")
         self.watch_btn.setCheckable(True)
@@ -267,20 +276,22 @@ class MainWindow(QMainWindow):
         # One-time extra language (e.g. a German disc): only for the next "Rip disc".
         self.extra_languages: list[str] = []
         g.addWidget(QLabel("Languages:"), 2, 0)
+        langs = QHBoxLayout()                     # the buttons keep their size; the languages' text may be cut
         self.lang_label = QLabel()
         self.lang_label.setTextFormat(Qt.RichText)
-        g.addWidget(self.lang_label, 2, 1)
+        langs.addWidget(self.lang_label, 1)
         self.extra_lang_btn = QPushButton("Extra language…")
         self.extra_lang_btn.setToolTip("Keep one more language (audio + subtitles) on the next rip only")
-        g.addWidget(self.extra_lang_btn, 2, 2)
+        langs.addWidget(self.extra_lang_btn)
         self.clear_lang_btn = QPushButton("Clear")
         self.clear_lang_btn.setToolTip("Back to the languages and subtitle rules from Settings")
-        g.addWidget(self.clear_lang_btn, 2, 3)
+        langs.addWidget(self.clear_lang_btn)
         self.subtitle_pick: list[int] = []
         self.disc_subs_btn = QPushButton("Check subtitles on disc…")
         self.disc_subs_btn.setToolTip("Rip a 4-minute sample, look at every subtitle track (and play it in VLC), "
                                       "then pick the one the next rip keeps")
-        g.addWidget(self.disc_subs_btn, 2, 4)
+        langs.addWidget(self.disc_subs_btn)
+        g.addLayout(langs, 2, 1, 1, 4)
         # Rip later / Watch later: start at a clock time or after a wait (one plan at a time)
         self.watch_at = None
         self.later_action = ""                       # "rip" | "watch"
@@ -380,8 +391,10 @@ class MainWindow(QMainWindow):
         for c in range(5):                     # Status, Name, Length, Size, Encoded fit their text
             hh.setSectionResizeMode(c, QHeaderView.ResizeToContents)
         hh.setSectionResizeMode(5, QHeaderView.Stretch)      # Destination takes the rest
+        ql.addLayout(self._build_queue_filter())
         ql.addWidget(self.queue_table)
-        qb = QHBoxLayout()
+        from discrip.gui.resizing import FlowLayout
+        qb = FlowLayout()                       # the buttons go on in a second row in a narrow window
         self.add_files_btn = QPushButton("Add files…")
         self.add_files_btn.setToolTip("Encode video files you already have (a folder: File > Add a folder…). "
                                       "You can also drop files or folders on the window.")
@@ -402,7 +415,6 @@ class MainWindow(QMainWindow):
                   self.xxx_job_btn, self.remove_job_btn):
             qb.addWidget(b)
         self.queue_table.setContextMenuPolicy(Qt.CustomContextMenu)
-        qb.addStretch()
         self.shutdown_box = QCheckBox("Shut down the PC when everything is done")
         self.shutdown_box.setToolTip("When the rip and every encode are finished, Windows shuts down after a "
                                      "60-second warning (you can cancel it). In Watch mode, press Last disc: Watch "
@@ -426,7 +438,8 @@ class MainWindow(QMainWindow):
         self.session_label.setTextFormat(Qt.RichText)
         self.session_label.setAlignment(Qt.AlignTop)
         sl.addWidget(self.session_label, 1)
-        sb = QHBoxLayout()
+        from discrip.gui.resizing import FlowLayout
+        sb = FlowLayout()
         self.start_session_btn = QPushButton("Start session…")
         self.continue_session_btn = QPushButton("Continue a show…")
         self.continue_session_btn.setToolTip("Carry on with a show you ripped before: see which episodes are "
@@ -437,7 +450,6 @@ class MainWindow(QMainWindow):
         self.review_btn = QPushButton("Review unattended discs…")
         for b in (self.start_session_btn, self.continue_session_btn, self.rename_session_btn, self.end_session_btn, self.review_btn):
             sb.addWidget(b)
-        sb.addStretch()
         sl.addLayout(sb)
         self.tabs.addTab(sw, "Series")
         # log tab
@@ -450,6 +462,7 @@ class MainWindow(QMainWindow):
         self._fill_studio_panes()
         self.setCentralWidget(central)
         self._make_resizable()
+        self._fit_width()
         QTimer.singleShot(2000, self._prepare_xxx_card)
         self._let_shrink = _LetTextShrink(self)
         QApplication.instance().installEventFilter(self._let_shrink)
@@ -498,6 +511,7 @@ class MainWindow(QMainWindow):
         act.triggered.connect(self.quit_app)
         menu.addAction(act)
         self._build_studio_menus()
+        self._make_shortcuts()
 
     def _build_studio_menus(self):
         """The studio window's menus (File, Disc, Queue, Settings, Help) sit in its top bar, by the name,
@@ -517,7 +531,8 @@ class MainWindow(QMainWindow):
                 a.triggered.connect(slot)
                 m.addAction(a)
             return m
-        add("&Disc", (("&Rip disc", self.rip_btn.click), ("&Watch", self.watch_btn.click),
+        add("&Disc", (("&Rip disc\tCtrl+R", self.rip_btn.click), ("&Watch\tCtrl+W", self.watch_btn.click),
+                      ("&Pause / Resume\tCtrl+P", self.pause_btn.click),
                       ("Rip &later…", self.rip_later_btn.click), ("Watch l&ater…", self.watch_later_btn.click),
                       ("This is the &last disc", lambda: self.last_disc_btn.setChecked(True)
                        if self.watching else None),
@@ -527,12 +542,13 @@ class MainWindow(QMainWindow):
         add("&Queue", (("&Add files…", self.add_files_clicked), ("Add a &folder…", self.add_folder_clicked),
                        (None, None), ("&Retry failed", self.retry_btn.click),
                        ("Clear &failed", self.clear_failed_btn.click), ("Clear fi&nished", self.clear_btn.click)))
-        add("&Settings", (("&Settings…", self.open_settings),
+        add("&Settings", (("&Settings…\tCtrl+,", self.open_settings),
                           ("Check for tool &updates…", lambda: self.check_updates(quiet=False))))
         repo = "https://github.com/mikk720h/dshbn"
         add("&Help", (("&Project page", lambda: QDesktopServices.openUrl(QUrl(repo))),
                       ("&New versions", lambda: QDesktopServices.openUrl(QUrl(repo + "/releases"))),
-                      ("&Report a problem", lambda: QDesktopServices.openUrl(QUrl(repo + "/issues")))))
+                      ("&Report a problem", lambda: QDesktopServices.openUrl(QUrl(repo + "/issues"))),
+                      (None, None), ("&Keyboard shortcuts…", self.show_shortcuts)))
         self.studio_menu_buttons = []
         at = self._studio_header.indexOf(self._studio_name) + 1
         for i, a in enumerate(bar.actions()):
@@ -546,6 +562,46 @@ class MainWindow(QMainWindow):
             self.studio_menu_buttons.append(b)
         self._studio_header.insertSpacing(at, 12)
         bar.hide()                                       # the menus are in the top bar now
+
+    # Keys that work anywhere in the window (shown in the menus too). A plain letter would go off while you type
+    # in a box, so they all hold Ctrl; Delete only works while the encode queue has the focus.
+    SHORTCUTS = (("Ctrl+R", "Rip disc"), ("Ctrl+W", "Watch on / off"), ("Ctrl+P", "Pause / Resume"),
+                 ("Ctrl+,", "Settings"), ("Ctrl+N", "Notes"), ("Ctrl+1 … Ctrl+6", "Go to a tab"),
+                 ("Ctrl+F", "Search the encode queue"),
+                 ("Delete", "Remove the selected encode from the queue"), ("Ctrl+Q", "Quit"))
+
+    def _make_shortcuts(self):
+        from PySide6.QtGui import QKeySequence, QShortcut
+
+        def key(keys, slot, parent=self, context=Qt.WindowShortcut):
+            sc = QShortcut(QKeySequence(keys), parent, activated=slot)
+            sc.setContext(context)
+            return sc
+
+        def press(button):
+            if button.isEnabled():                      # a greyed-out button stays greyed out
+                button.click()
+
+        key("Ctrl+R", lambda: press(self.rip_btn))
+        key("Ctrl+W", lambda: press(self.watch_btn))
+        key("Ctrl+P", lambda: press(self.pause_btn))
+        key("Ctrl+,", self.open_settings)
+        key("Ctrl+N", self.show_notes)
+        key("Ctrl+Q", self.quit_app)
+        key("Ctrl+F", self._focus_queue_search)
+        for n in range(1, 10):
+            key(f"Ctrl+{n}", lambda i=n - 1: self.tabs.setCurrentIndex(i) if i < self.tabs.count() else None)
+        key(QKeySequence.Delete, lambda: press(self.remove_job_btn), self.queue_table,
+            Qt.WidgetWithChildrenShortcut)
+
+    def _focus_queue_search(self):
+        self.tabs.setCurrentWidget(self.queue_table.parentWidget())
+        self.queue_search.setFocus()
+        self.queue_search.selectAll()
+
+    def show_shortcuts(self):
+        rows = "".join(f"<tr><td><b>{k}</b>&nbsp;&nbsp;</td><td>{what}</td></tr>" for k, what in self.SHORTCUTS)
+        QMessageBox.information(self, "Keyboard shortcuts", f"<table>{rows}</table>")
 
     def show_notes(self):
         """The notepad for mistakes to fix later; one window, brought to the front when open already."""
@@ -583,6 +639,7 @@ class MainWindow(QMainWindow):
             t.setWordWrap(True)
         self._poster_boxes = []
         sides = QHBoxLayout()
+        self._sides = sides                       # Ripping beside Encoding; above it in a narrow window
         for head, poster, title, sub, label, bar in (
                 ("Ripping", self.rip_poster, self.rip_title, self.rip_sub, self.rip_label, self.rip_bar),
                 ("Encoding", self.enc_poster, self.enc_title, self.enc_sub, self.enc_label, self.enc_bar)):
@@ -672,16 +729,29 @@ class MainWindow(QMainWindow):
         body.setContentsMargins(10, 10, 10, 10)
         body.setHandleWidth(12)
         body.setChildrenCollapsible(False)
-        panes = []
+        from PySide6.QtWidgets import QScrollArea
+        panes, self._studio_panes = [], []
+        # Each pane scrolls when the window is too small for it, instead of squeezing its buttons and
+        # boxes on top of each other (a window that isn't full screen).
         for width in (250, 0, 300):
             w = QWidget()
             lay = QVBoxLayout(w)
             lay.setContentsMargins(0, 0, 0, 0)
+            area = QScrollArea()
+            area.setWidget(w)
+            area.setWidgetResizable(True)
+            area.setFrameShape(QFrame.NoFrame)
+            area.viewport().setAutoFillBackground(False)
+            w.setAutoFillBackground(False)
             if width:
-                w.setMinimumWidth(width)
-            body.addWidget(w)
+                area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+                area.setMinimumWidth(width - 40)
+                w.setMinimumWidth(width - 40)
+            body.addWidget(area)
             body.setStretchFactor(body.count() - 1, 0 if width else 1)
             panes.append(lay)
+            self._studio_panes.append(area)
+        body.setSizes([250, 890, 300])
         self._studio_left, root, self._studio_right = panes
         self.studio_splitter = body
         outer.addWidget(body, 1)
@@ -833,6 +903,7 @@ class MainWindow(QMainWindow):
         line = QFrame()
         line.setFrameShape(QFrame.VLine)
         h.addWidget(line)
+        self._header_line = line
         h.addWidget(self.rip_later_btn)
         h.addWidget(self.watch_later_btn)
 
@@ -995,7 +1066,7 @@ class MainWindow(QMainWindow):
         self.studio_status.setText(f"<span style='color:{colour}'>●</span> {text}")
         cpu = self._cpu.sample()
         self.studio_cpu.setText(f"CPU {cpu:.0f}%" if cpu is not None else "")
-        self.studio_cpu.setVisible(cpu is not None)
+        self.studio_cpu.setVisible(cpu is not None and self.width() >= self.NARROWER)
 
     def _studio_names(self):
         """The show's name over the disc card: the same as over the Ripping side."""
@@ -2465,6 +2536,7 @@ class MainWindow(QMainWindow):
                 if j.kind == "movie" and not j.xxx:
                     self.queue.update(j, xxx="wanted")
         self._show_timeline()
+        self._missing_at_last_disc(result)
         done = getattr(result, "season_done", "")
         if done:                                       # the pipeline ended the session: back to Detect
             self.mode_group.button(0).setChecked(True)
@@ -3300,10 +3372,16 @@ class MainWindow(QMainWindow):
         from discrip.gui import newview
         raw = j.raw_size
         if not raw:
-            try:
-                raw = Path(j.src).stat().st_size
-            except OSError:
-                raw = 0
+            if j.status in (PENDING, RUNNING, "held"):        # the rip is still there and may still grow
+                self._raw_sizes.pop(j.id, None)
+            raw = self._raw_sizes.get(j.id)
+            if raw is None:
+                try:
+                    raw = Path(j.src).stat().st_size
+                except OSError:
+                    raw = 0
+                if j.status not in (PENDING, RUNNING, "held"):  # finished: its rip won't change (or is gone)
+                    self._raw_sizes[j.id] = raw
         cache = self.__dict__.setdefault("_done_sizes", {})
         if j.status == DONE:
             if j.id not in cache:
@@ -3317,31 +3395,135 @@ class MainWindow(QMainWindow):
         log.info("Removed %d failed encode(s) from the list.", n)
         self.refresh_queue()
 
+    # The encode list is drawn every 2 seconds. Only rows whose text changed are written again, and a file's
+    # size is looked up again only while it can still change: with hundreds of finished encodes in the list
+    # (50 shows), drawing every row again each time made the whole window slow.
+    FOLD_DAYS = 7                       # finished encodes older than this are folded away (Show older)
+    QUEUE_FILTERS = (("Everything", None), ("Waiting", (PENDING, "held")), ("Encoding", (RUNNING,)),
+                     ("Finished", (DONE,)), ("Failed", (FAILED,)), ("Needs a look", "look"))
+
+    def _build_queue_filter(self):
+        from PySide6.QtWidgets import QLineEdit
+        bar = QHBoxLayout()
+        self.queue_search = QLineEdit()
+        self.queue_search.setPlaceholderText("Search the queue (name or folder)   Ctrl+F")
+        self.queue_search.setClearButtonEnabled(True)
+        self.queue_search.textChanged.connect(lambda _t: self._filter_queue())
+        bar.addWidget(self.queue_search, 1)
+        self.queue_filter = QComboBox()
+        for name, _statuses in self.QUEUE_FILTERS:
+            self.queue_filter.addItem(name)
+        self.queue_filter.setToolTip("Show only the encodes that are waiting, encoding, finished, failed, or "
+                                     "that need a look (flagged, or waiting for the episode review)")
+        self.queue_filter.currentIndexChanged.connect(lambda _i: self._filter_queue())
+        bar.addWidget(self.queue_filter)
+        self.queue_older_btn = QPushButton("Show older")
+        self.queue_older_btn.setCheckable(True)
+        self.queue_older_btn.setToolTip(f"Encodes that finished more than {self.FOLD_DAYS} days ago are folded "
+                                        "away, so the list shows what's going on now. A search finds them too.")
+        self.queue_older_btn.toggled.connect(lambda _on: self._filter_queue())
+        self.queue_older_btn.setVisible(False)
+        bar.addWidget(self.queue_older_btn)
+        self._queue_rows: list = []      # what each row shows now: (job id, cells, colour, tips)
+        self._queue_hidden: list = []
+        self._raw_sizes: dict = {}       # job id -> size of a rip that can't change any more
+        return bar
+
+    def _queue_cells(self, j):
+        """(cells, status colour, tooltips) of one encode's row."""
+        from discrip.gui import newview
+        info = j.error if j.status == FAILED else (j.flag or ("naming waits for review" if j.review else ""))
+        if j.xxx == "wanted" and j.status != FAILED:
+            info = "; ".join(x for x in (info, "XXX warning is added after the encode") if x)
+        raw, enc = self._job_sizes(j)
+        length = newview.fmt_length(j.expected_duration) if j.expected_duration else ""
+        encoded = newview.fmt_size(enc) + ("…" if enc and j.status == RUNNING else "")
+        cells = (j.status, j.label, length, newview.fmt_size(raw), encoded, j.dst, info)
+        tips = [""] * len(cells)
+        if enc and raw:
+            tips[4] = (f"{enc / raw * 100:.0f}% of the {newview.fmt_size(raw)} rip"
+                       + (" (written so far)" if j.status == RUNNING else ""))
+        for c in (1, 5, 6):
+            tips[c] = cells[c]                  # the whole text, when the column cuts it short
+        return cells, STATUS_COLORS.get(j.status, "#000"), tuple(tips)
+
+    def _fill_queue_table(self, jobs):
+        table = self.queue_table
+        if table.rowCount() != len(jobs):
+            table.setRowCount(len(jobs))
+        rows = self._queue_rows
+        del rows[len(jobs):]
+        rows.extend([None] * (len(jobs) - len(rows)))
+        cache = self.__dict__.setdefault("_done_cells", {})
+        for r, j in enumerate(jobs):
+            if j.status in (DONE, FAILED):       # a finished encode's row only changes when you change it
+                key = (j.status, j.label, j.dst, j.flag, j.error, j.review, j.xxx, j.raw_size, j.expected_duration)
+                hit = cache.get(j.id)
+                if hit is None or hit[0] != key:
+                    hit = cache[j.id] = (key, self._queue_cells(j))
+                cells, colour, tips = hit[1]
+            else:
+                cache.pop(j.id, None)
+                cells, colour, tips = self._queue_cells(j)
+            now = (j.id, cells, colour, tips)
+            if rows[r] == now:
+                continue                         # nothing changed in this row
+            old = rows[r]
+            for c, v in enumerate(cells):
+                if old is not None and old[0] == j.id and old[1][c] == v and old[3][c] == tips[c] \
+                        and (c or old[2] == colour):
+                    continue
+                it = table.item(r, c)
+                if it is None:
+                    it = QTableWidgetItem(v)
+                    if c in (2, 3, 4):
+                        it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                    table.setItem(r, c, it)
+                else:
+                    it.setText(v)
+                it.setToolTip(tips[c])
+                if c == 0:
+                    it.setForeground(QColor(colour))
+                    it.setData(Qt.UserRole, j.id)
+            rows[r] = now
+        self._filter_queue(jobs)
+
+    def _fold_before(self) -> str:
+        """Finished before this time ('YYYY-MM-DD HH:MM:SS', like Job.finished) = folded away."""
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - self.FOLD_DAYS * 86400))
+
+    def _filter_queue(self, jobs=None):
+        """Hide the rows the search box, the status menu or the folding leaves out."""
+        jobs = list(self.queue.jobs) if jobs is None else jobs
+        table = self.queue_table
+        text = self.queue_search.text().strip().lower()
+        wanted = self.QUEUE_FILTERS[max(0, self.queue_filter.currentIndex())][1]
+        before = self._fold_before()
+        old = [j.status == DONE and bool(j.finished) and j.finished < before for j in jobs]
+        n_old = sum(old)
+        self.queue_older_btn.setVisible(bool(n_old))
+        self.queue_older_btn.setText(f"Show {n_old} older" if not self.queue_older_btn.isChecked()
+                                     else f"Hide {n_old} older")
+        fold = not self.queue_older_btn.isChecked() and not text
+        hidden = self._queue_hidden
+        del hidden[len(jobs):]
+        hidden.extend([False] * (len(jobs) - len(hidden)))
+        for r, j in enumerate(jobs):
+            hide = fold and old[r]
+            if not hide and wanted == "look":
+                hide = not (j.flag or j.review or j.status == FAILED)
+            elif not hide and wanted:
+                hide = j.status not in wanted
+            if not hide and text:
+                hide = all(text not in (v or "").lower() for v in (j.label, j.dst, j.src))
+            if hide != hidden[r] or table.isRowHidden(r) != hide:
+                table.setRowHidden(r, hide)
+                hidden[r] = hide
+
     def refresh_queue(self):
         self._check_update_when_done()
-        from discrip.gui import newview
         jobs = list(self.queue.jobs)
-        self.queue_table.setRowCount(len(jobs))
-        for r, j in enumerate(jobs):
-            info = j.error if j.status == FAILED else (j.flag or ("naming waits for review" if j.review else ""))
-            if j.xxx == "wanted" and j.status != FAILED:
-                info = "; ".join(x for x in (info, "XXX warning is added after the encode") if x)
-            raw, enc = self._job_sizes(j)
-            length = newview.fmt_length(j.expected_duration) if j.expected_duration else ""
-            encoded = newview.fmt_size(enc) + ("…" if enc and j.status == RUNNING else "")
-            for c, v in enumerate((j.status, j.label, length, newview.fmt_size(raw), encoded, j.dst, info)):
-                it = QTableWidgetItem(v)
-                if c == 0:
-                    it.setForeground(QColor(STATUS_COLORS.get(j.status, "#000")))
-                    it.setData(Qt.UserRole, j.id)
-                if c in (2, 3, 4):
-                    it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-                if c == 4 and enc and raw:
-                    it.setToolTip(f"{enc / raw * 100:.0f}% of the {newview.fmt_size(raw)} rip"
-                                  + (" (written so far)" if j.status == RUNNING else ""))
-                if c in (1, 5, 6) and v:
-                    it.setToolTip(v)                      # the whole text, when the column cuts it short
-                self.queue_table.setItem(r, c, it)
+        self._fill_queue_table(jobs)
         left = sum(j.status in (PENDING, RUNNING) for j in jobs)
         self.tabs.setTabText(self.tabs.indexOf(self.queue_table.parentWidget()),
                              f"Encode queue · {left}" if left else "Encode queue")
@@ -3520,9 +3702,42 @@ class MainWindow(QMainWindow):
         self.refresh_queue()
 
     def end_session(self):
+        s = self._store().active()
         self._store().end()
         self.mode_group.button(0).setChecked(True)
         self.refresh_session()
+        if s is not None:
+            self._show_missing(s, "The series session is ended.")
+
+    def _show_missing(self, s, why: str = "") -> bool:
+        """A quick look at what's missing from the season, when its last disc is in or you end the show;
+        nothing is shown when every episode is in the library or on its way (or the season's length isn't
+        known). Not a window you must answer: Watch carries on behind it."""
+        try:
+            if not series.season_length(s) or not self._missing(s):
+                return False
+        except Exception as exc:  # noqa: BLE001 - only a heads-up
+            log.debug("missing episodes: %s", exc)
+            return False
+        log.info("%s season %d: missing %s", s.show, s.season,
+                 ", ".join(f"E{n:02d}" for n in self._missing(s)))
+        box = QMessageBox(self)
+        box.setWindowTitle(f"Missing from {s.show}")
+        box.setIcon(QMessageBox.Information)
+        box.setTextFormat(Qt.RichText)
+        box.setText((f"<p>{why}</p>" if why else "") + self._missing_text(s))
+        box.setModal(False)
+        box.setAttribute(Qt.WA_DeleteOnClose)
+        box.show()
+        return True
+
+    def _missing_at_last_disc(self, result):
+        """The box set's last disc (or Watch's Last disc) is ripped: what's missing, if anything."""
+        if not (getattr(result, "last_disc", False) or self.last_disc.is_set()):
+            return
+        s = self._store().active()
+        if s is not None:
+            self._show_missing(s, "That was the last disc.")
 
     def review_pending(self):
         from discrip.robot import AP_DURATION, AP_SOURCE_FILE, Title
@@ -3721,8 +3936,73 @@ class MainWindow(QMainWindow):
             if not ok:
                 QMessageBox.warning(self, "DiscRip wasn't updated", f"{msg}.\n\nDiscRip opens again as it was.")
             self.restart_after = True
+        self._save_window()
         log.removeHandler(self._log_handler)
         if self.tray:
             self.tray.hide()
         from PySide6.QtWidgets import QApplication
         QApplication.quit()
+
+    WINDOW_FILE = "window.json"
+
+    # A window that isn't full screen: below these widths the parts you can do without give their room to
+    # the disc in the middle. The left pane (drives, queue, recent) is also in the drive list and the Encode
+    # queue tab; Rip later / Watch later are in the Disc menu; the CPU meter is just for show.
+    NARROW, NARROWER, STACK = 1280, 1200, 1100
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_width()
+
+    def _fit_width(self):
+        panes = getattr(self, "_studio_panes", None)
+        if not panes:
+            return
+        w = self.width()
+        panes[0].setVisible(w >= self.NARROW)
+        for b in (self.rip_later_btn, self.watch_later_btn):   # a delayed start stays in view
+            b.setVisible(w >= self.NARROWER or b.text() == "Cancel delayed start")
+        if hasattr(self, "_header_line"):
+            self._header_line.setVisible(self.rip_later_btn.isVisibleTo(self) or self.watch_later_btn.isVisibleTo(self))
+        sides = getattr(self, "_sides", None)
+        if sides is not None:
+            from PySide6.QtWidgets import QBoxLayout
+            want = QBoxLayout.TopToBottom if w < self.STACK else QBoxLayout.LeftToRight
+            if sides.direction() != want:
+                sides.setDirection(want)
+                self.set_poster_size(self.rip_poster.width())      # the boxes' heights are worked out again
+        if hasattr(self, "studio_status"):
+            self.studio_status.setVisible(w >= self.NARROWER)
+        if hasattr(self, "studio_cpu") and w < self.NARROWER:
+            self.studio_cpu.hide()                      # shown again by the next refresh when there's room
+
+    def _restore_window(self):
+        """Open where it was last time: the same size, place and screen, maximized if it was. A screen that
+        is gone (a laptop off its dock) puts the window back on the main screen at its normal size."""
+        import base64
+        try:
+            data = json.loads((self.cfg.state_dir / self.WINDOW_FILE).read_text(encoding="utf-8"))
+            geometry = base64.b64decode(data["geometry"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return
+        from PySide6.QtCore import QByteArray
+        from PySide6.QtGui import QGuiApplication
+        if not self.restoreGeometry(QByteArray(geometry)):
+            return
+        frame = self.frameGeometry()
+        if not any(sc.availableGeometry().intersects(frame) for sc in QGuiApplication.screens()):
+            self.resize(1440, 920)
+            screen = QGuiApplication.primaryScreen()
+            if screen is not None:
+                self.move(screen.availableGeometry().topLeft())
+
+    def _save_window(self):
+        """The window's size and place, for next time."""
+        import base64
+        path = self.cfg.state_dir / self.WINDOW_FILE
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"geometry": base64.b64encode(bytes(self.saveGeometry())).decode()}),
+                            encoding="utf-8")
+        except OSError as exc:
+            log.debug("Couldn't keep the window's size and place: %s", exc)

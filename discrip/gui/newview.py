@@ -1334,7 +1334,7 @@ class WrongShowDialog(QDialog):
         lay.addWidget(intro)
         row = QHBoxLayout()
         self.search = QLineEdit(guessed.split(" (")[0])
-        self.search.setPlaceholderText("A name, or an IMDb number: tt0303461")
+        self.search.setPlaceholderText("A name, an IMDb number (tt0303461) or the barcode on the case")
         self.search.setToolTip(f"Type another name, or paste the {self.noun}'s IMDb number (tt0303461) or IMDb link")
         self.search.returnPressed.connect(self.look)
         go = QPushButton("Search")
@@ -1375,7 +1375,7 @@ class WrongShowDialog(QDialog):
         from PySide6.QtWidgets import QDialogButtonBox
         row = self.list.currentRow()
         self.buttons.button(QDialogButtonBox.Ok).setEnabled(
-            row >= 0 and not (row < len(getattr(self, "found", [])) and self.found[row].get("mark") == "tv"))
+            row >= 0 and not (row < len(getattr(self, "found", [])) and self.found[row].get("mark") in ("tv", "film")))
 
     def _run(self, work, done):
         """work() in the background, then done(result) here."""
@@ -1403,7 +1403,7 @@ class WrongShowDialog(QDialog):
         self.found = list(found or [])
         self.list.clear()
         marks = {"now": "  ← DiscRip's guess now", "newer": "  · newer than your disc", "typed": "  · as you typed it",
-                 "tv": "  · a TV series, not a film"}
+                 "tv": "  · a TV series, not a film", "film": "  · a film, not a series"}
         for c in self.found:
             original = f"\n{c['original']}" if c.get("original") and c["original"] != c["name"] else ""
             about = (c.get("overview") or "").split(". ")[0][:110]
@@ -1416,7 +1416,7 @@ class WrongShowDialog(QDialog):
         newer = sum(1 for c in self.found if c.get("mark") == "newer")
         tv = [c for c in self.found if c.get("mark") == "tv"]
         if self.noun == "film" and tv:
-            self.status.setText(f"That IMDb number is the TV series {tv[0]['name']}, not a film: rip the disc "
+            self.status.setText(f"That number is the TV series {tv[0]['name']}, not a film: rip the disc "
                                 f"again and answer that it is a series")
         elif self.noun == "film":
             self.status.setText(f"{others} film(s) found. Click the right one (or the typed name), then Use this film."
