@@ -2,8 +2,9 @@
 
 VLC can show a Blu-ray but not unlock it. MakeMKV comes with a file made for that (libmmbd64.dll, or
 libmmbd.dll for a 32-bit VLC), which asks MakeMKV to unlock the disc, and VLC looks for it in its own folder.
-So that file is copied there, as MakeMKV's own Preferences → Integration does; no list of disc keys is
-downloaded. VLC's folder belongs to Windows' administrator, so Windows asks for permission once.
+So that file is copied there; no list of disc keys is downloaded. It is always called libmmbd.dll in VLC's
+folder: under the name libmmbd64.dll, VLC loads it again and again without end when a disc can't be unlocked
+(an expired MakeMKV key, say) instead of giving up. VLC's folder belongs to Windows' administrator, so Windows asks for permission once.
 
 It works as long as MakeMKV itself does (a key or its beta period). After a VLC or MakeMKV update, Set up
 this PC puts the right files back."""
@@ -20,6 +21,10 @@ from typing import Callable
 
 from discrip import proc
 from discrip.logsetup import log
+
+
+NAME = "libmmbd.dll"               # what the file is called in VLC's folder, for a 64-bit VLC too
+LOOPS = "libmmbd64.dll"            # the name that makes VLC go round in circles
 
 
 def bits(program: Path) -> int:
@@ -53,7 +58,8 @@ def _same(a: Path, b: Path) -> bool:
 
 
 def is_set_up(source: Path, vlc: Path) -> bool:
-    return _same(source, Path(vlc).parent / source.name)
+    folder = Path(vlc).parent
+    return _same(source, folder / NAME) and not _same(source, folder / LOOPS)
 
 
 def _quote(path: Path) -> str:
@@ -61,9 +67,12 @@ def _quote(path: Path) -> str:
 
 
 def copy_script(source: Path, vlc_dir: Path) -> str:
-    """PowerShell that puts MakeMKV's file in VLC's folder, under its own name."""
-    return (f"try {{ Copy-Item -LiteralPath {_quote(source)} -Destination {_quote(Path(vlc_dir) / source.name)} "
-            "-Force -ErrorAction Stop } catch { exit 1 }")
+    """PowerShell that puts MakeMKV's file in VLC's folder, as libmmbd.dll, and takes away a copy of it that an
+    earlier DiscRip put there as libmmbd64.dll."""
+    old = Path(vlc_dir) / LOOPS
+    remove = f"; Remove-Item -LiteralPath {_quote(old)} -Force -ErrorAction Stop" if _same(source, old) else ""
+    return (f"try {{ Copy-Item -LiteralPath {_quote(source)} -Destination {_quote(Path(vlc_dir) / NAME)} "
+            f"-Force -ErrorAction Stop{remove} }} catch {{ exit 1 }}")
 
 
 def _run_as_admin(script: str) -> int:
@@ -94,7 +103,7 @@ def set_up(makemkv: Path | None, vlc: Path | None, run: Callable[[str], int] = _
     except (OSError, subprocess.SubprocessError) as exc:
         return False, f"{what}: {exc}"
     if is_set_up(source, vlc):
-        log.info("%s: %s is in %s", what, source.name, vlc.parent)
+        log.info("%s: %s is in %s as %s", what, source.name, vlc.parent, NAME)
         return True, f"{what}: VLC can now open Blu-ray discs (Media → Open Disc → Blu-ray)"
     if code == 5:
         return False, f"{what}: Windows needs your permission to change VLC's folder. Press Start again and answer Yes."

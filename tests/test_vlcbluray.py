@@ -32,7 +32,9 @@ class VlcBluRayTests(unittest.TestCase):
     def copy(self, source, code=0):
         def run(script):
             self.script = script
-            (self.vlc.parent / source.name).write_bytes(source.read_bytes())
+            (self.vlc.parent / "libmmbd.dll").write_bytes(source.read_bytes())
+            if "Remove-Item" in script:
+                (self.vlc.parent / "libmmbd64.dll").unlink()
             return code
         return run
 
@@ -52,6 +54,19 @@ class VlcBluRayTests(unittest.TestCase):
         never.assert_not_called()
         self.dll64.write_bytes(self.dll64.read_bytes() + b"new version")     # MakeMKV was updated: again
         self.assertTrue(vb.set_up(self.makemkv, self.vlc, self.copy(self.dll64))[0])
+        self.assertTrue(vb.is_set_up(self.dll64, self.vlc))
+
+    def test_never_under_the_name_that_makes_vlc_loop(self):
+        folder = self.vlc.parent
+        self.assertTrue(vb.set_up(self.makemkv, self.vlc, self.copy(self.dll64))[0])
+        self.assertIn("libmmbd.dll' -Force", self.script)
+        self.assertNotIn("Remove-Item", self.script)
+        old = folder / "libmmbd64.dll"
+        old.write_bytes(self.dll64.read_bytes())                              # from an earlier DiscRip
+        self.assertFalse(vb.is_set_up(self.dll64, self.vlc))
+        self.assertTrue(vb.set_up(self.makemkv, self.vlc, self.copy(self.dll64))[0])
+        self.assertFalse(old.exists())
+        old.write_bytes(b"someone else's")                                    # not ours: left alone
         self.assertTrue(vb.is_set_up(self.dll64, self.vlc))
 
     def test_says_what_is_missing(self):
