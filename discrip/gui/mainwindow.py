@@ -220,6 +220,7 @@ class MainWindow(QMainWindow):
         self.stop = threading.Event()             # cancels the current rip
         self.rip_thread: threading.Thread | None = None
         self._polling = False
+        self._drives_failed = False               # ... or it couldn't say (an error)
         self._drives_known = False                # MakeMKV has said which drives there are (maybe none)
         self._was_busy = False
         self._quitting = False
@@ -1124,7 +1125,7 @@ class MainWindow(QMainWindow):
         from discrip.gui.newview import WAIT_C, WORK_C, DriveCard, drive_kind, fmt_speed, times_speed
         reading = getattr(self.disc_spin, "state", "") == "spinning"
         drives = list(self.drives)
-        self.studio_drives.setText("" if drives else f"<span style='color:{WAIT_C}'>{'No disc drive' if self.no_drive else 'Looking for drives…'}</span>")
+        self.studio_drives.setText("" if drives else f"<span style='color:{WAIT_C}'>{self.no_drive_text if self.no_drive else 'Looking for drives…'}</span>")
         self.studio_drives.setVisible(not drives)
         while len(self._drive_cards) < len(drives):
             card = DriveCard()
@@ -1158,7 +1159,7 @@ class MainWindow(QMainWindow):
         from discrip.gui.newview import WAIT_C, WORK_C
         here = next((d for d in self.drives if d.source == self.source), None)
         drive = (here.device or here.drive_name) if here is not None else ""
-        drive = drive or self.source
+        drive = getattr(self, "_rip_file", "") or drive or self.source
         reading = (getattr(self, "_disc", None) or {}).get("stage") == "rip" and not proc.user_paused()
         if proc.user_paused():
             text, colour = "Paused", WAIT_C
@@ -1748,8 +1749,10 @@ class MainWindow(QMainWindow):
             self.rip_title.setText(d["name"])
             pending = getattr(self, "_pending_show_text", "")
             self.rip_sub.setText(" · ".join(x for x in (d.get("note", ""), pending) if x))
+        elif d is not None and self.rip_thread is not None:    # no name yet: the disc's or the file's own
+            self.rip_title.setText(d["label"])
         elif self.rip_thread is None:
-            self.rip_title.setText("No disc drive" if self.no_drive else "Put a disc in")
+            self.rip_title.setText(self.no_drive_text if self.no_drive else "Put a disc in")
             s = self._store().active()
             self.rip_sub.setText(f"{s.show} season {s.season}: next episode {s.next_episode}" if s else "")
         current = (self.worker.current if self.worker else None) or next((j for j in jobs if j.status == RUNNING), None)
@@ -1940,12 +1943,16 @@ class MainWindow(QMainWindow):
         self._polling = False
         if isinstance(drives, Exception):
             self.drive_status.setText(f"Can't list drives: {drives}")
-            self._drives_known = True              # a drive seen earlier still counts
+            log.warning("Can't list drives: %s", drives)
+            self._drives_known = self._drives_failed = True      # a drive seen earlier still counts
+            self._show_studio_drives()
             self._show_need_drive()
+            self._refresh_new()
+            self._studio_names()
             return
         current = self.source
         self.drives = drives
-        self._drives_known = True
+        self._drives_known, self._drives_failed = True, False
         self.drive_combo.blockSignals(True)
         self.drive_combo.clear()
         for d in drives:
@@ -1968,8 +1975,12 @@ class MainWindow(QMainWindow):
 
     @property
     def no_drive(self) -> bool:
-        """MakeMKV has looked and found no disc drive (False while it hasn't answered yet)."""
+        """MakeMKV has looked and there is no drive to use (False while it hasn't answered yet)."""
         return self._drives_known and not self.drives
+
+    @property
+    def no_drive_text(self) -> str:
+        return "Can't check for a disc drive" if self._drives_failed else "No disc drive"
 
     def look_for_drive(self):
         """A press on Need disc drive: look again."""
@@ -1985,6 +1996,8 @@ class MainWindow(QMainWindow):
         busy, none, wide = self.busy(), self.no_drive, self.width() >= self.NARROWER
         need = none and not busy
         self.need_drive_btn.setVisible(need)
+        self.need_drive_btn.setText("Can't check for a disc drive: press to try again" if self._drives_failed
+                                    else "Need disc drive")
         self.need_drive_btn.setToolTip("DiscRip can't see a disc drive. Plug one in and it is found by itself, or "
                                        "press here to look again.\nYou can also drop an ISO file or a disc folder "
                                        "on the window to rip that.")
@@ -2105,7 +2118,9 @@ class MainWindow(QMainWindow):
         self._show_choice = opts.show_choice
         self.episodes_spin.setValue(0)                  # next rip only
         drive = next((d for d in self.drives if d.source == opts.source), None)
-        self._disc = {"label": (drive.disc_name if drive else "") or opts.source, "stage": "scan", "jobs": [],
+        file = Path(opts.source.split(":", 1)[1]).name if opts.source.startswith(("iso:", "file:")) else ""
+        self._rip_file = file
+        self._disc = {"label": (drive.disc_name if drive else "") or file or opts.source, "stage": "scan", "jobs": [],
                       "since": time.strftime("%Y-%m-%d %H:%M:%S")}
         self._disc_plans = []
         self._show_timeline()
@@ -2131,6 +2146,9 @@ class MainWindow(QMainWindow):
         self.rip_poster.clear()
         self.rip_bar.setRange(0, 0)  # busy indicator until the first progress
         self.rip_thread.start()
+        self._update_pause_button()                     # Pause works from the start
+        self._refresh_new()
+        self._studio_names()
 
     def on_rip_eta(self, seconds):
         self._rip_known_eta = seconds

@@ -3,6 +3,7 @@
 import json
 import os
 import tempfile
+import threading
 import time
 import unittest
 from types import SimpleNamespace
@@ -26,12 +27,12 @@ except ImportError:  # pragma: no cover
 PRESET = FIXTURES / "handbrake" / "my-preset.json"
 
 
-@unittest.skipUnless(HAVE_QT, "PySide6 not installed")
 def _drive(**kw):
     return SimpleNamespace(**{"source": "disc:0", "device": "E:", "drive_name": "BD-RE", "disc_name": "", "has_disc": False,
                               "index": 0, **kw})
 
 
+@unittest.skipUnless(HAVE_QT, "PySide6 not installed")
 class GuiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -563,13 +564,33 @@ poll_interval_seconds = 2
         self.assertTrue(all(map(shown, buttons)))
         self.assertTrue(all(a.isEnabled() for a in win._drive_actions))
 
+    def test_an_error_is_not_the_same_as_no_drive(self):
+        win = self.win
+        win.drives, win._drives_known = [], False
+        win.on_drives(RuntimeError("MakeMKV is too old"))
+        self.assertIn("Can't check", win.need_drive_btn.text())
+        self.assertIn("Can't check", win.rip_title.text())
+        self.assertIn("too old", win.drive_status.text())
+        win.on_drives([])
+        self.assertEqual(win.need_drive_btn.text(), "Need disc drive")
+
     def test_a_disc_file_rips_without_a_drive(self):
         win = self.win
         win.on_drives([])
-        with mock.patch("discrip.gui.mainwindow.pipeline.rip_disc", side_effect=RuntimeError("stop here")) as rip, \
+        go = threading.Event()
+
+        def ripping(*a):
+            go.wait(10)
+            raise RuntimeError("stop here")
+        with mock.patch("discrip.gui.mainwindow.pipeline.rip_disc", side_effect=ripping) as rip, \
                 mock.patch.object(win, "_ensure_tools", return_value=True), \
                 mock.patch("discrip.gui.mainwindow.QMessageBox"):
             win.start_rip("iso:film.iso")
+            self.assertTrue(win.pause_btn.isEnabled())                # from the start
+            self.assertEqual(win.rip_title.text(), "film.iso")        # not "No disc drive"
+            win._show_studio_status([])
+            self.assertIn("Ripping from film.iso", win.studio_status.text())
+            go.set()
             win.rip_thread.join(10)
             self.app.processEvents()
         self.assertEqual(rip.call_args.args[3].source, "iso:film.iso")

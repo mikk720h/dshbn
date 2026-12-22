@@ -253,10 +253,7 @@ More in the window:
 * **Posters** of the movie or show while it rips and encodes. The bars turn **green** when everything is done
   and **red** when something looks wrong (a failed or flagged encode, or no progress for a long time).
 * **Shut down the PC when everything is done** (60-second warning you can cancel) and
-  **E-mail me when the encodes are done**. Watch never ends by itself, so while watching press **Last disc**
-  (beside Watch, or Disc → This is the last disc): Watch stops once that disc is ripped (or the next one you
-  put in, if none is in the drive), the encodes carry on, and when they are done the PC shuts down. Press it
-  again if it wasn't the last disc after all.
+  **E-mail me when the encodes are done**.
 * **XXX warning**: pick a short warning video in Settings → Behaviour (`xxx_warning_video`). A film
   TMDB marks "adult" gets it joined onto its start by itself; **Add XXX warning** (by the film's name on the
   disc card, in the Encode queue and its right-click menu) adds it to any film. The file becomes
@@ -273,15 +270,14 @@ More in the window:
   and every 3 hours after (`check_updates`). When there is one, closing DiscRip asks: **Update and restart**
   (DiscRip closes, updates its folder and opens again), **Just close** or **Keep open**. While a rip or an
   encode runs, the pop-up also offers **Update and restart when everything is done** (DiscRip carries on,
-  and once the rip and every encode in the queue are finished it closes, updates and opens again by itself;
-  not offered while Watch is on, which never ends by itself) and **Cancel jobs, update and restart**. Only DiscRip's own files are updated: your own files in the folder (`my-preset.json`) stay, and
+  and once the rip and every encode in the queue are finished it closes, updates and opens again by itself)
+  and **Cancel jobs, update and restart**. Only DiscRip's own files are updated: your own files in the folder (`my-preset.json`) stay, and
   if you changed one of DiscRip's files it isn't updated at all, so nothing of yours is lost. This works when
   DiscRip runs from its git folder; the built Windows program is updated by downloading the new zip.
 
 #### The Studio window (default from v0.7.0)
 
-Three panes, with the buttons along the top (**Rip disc**, **Watch**, **Pause**, **Cancel**, **Rip later…**,
-**Watch later…**):
+Three panes, with the buttons along the top (**Rip disc**, **Pause**, **Cancel**, **Rip later…**):
 * **Left:** your drives as cards (*E: BD-RE drive*, the disc's name and type, and in blue *Reading at
   6.1×* while it rips; an empty drive shows a dashed circle and *No disc*), the encode queue (the one encoding
   now with its percentage, then what waits), the last encodes that finished (✓ or ✗ with the time), and at
@@ -415,7 +411,7 @@ complete v0.5.0 program is still the git tag `ui-classic-backup` and the v0.5.0 
   titles.
 * **Free space:** before each title is ripped, DiscRip checks the rip folder's drive has room for it (plus
   1 GB). If not, that disc stops with "not enough space to rip title 3: it needs 7.6 GB and W:\ has 2.1 GB
-  free", before MakeMKV starts, and Watch goes on to the next disc.
+  free", before MakeMKV starts, and `discrip watch` goes on to the next disc.
 * **Only finished, checked files go into your library.** HandBrake writes each encode in a `.encoding`
   folder in the rip folder (your PC's own drive), and it is checked there; only then is it moved into the
   library, so Jellyfin never sees a file that is half made. To a library on another drive (a NAS) it is
@@ -441,8 +437,6 @@ complete v0.5.0 program is still the git tag `ui-classic-backup` and the v0.5.0 
   queue's Info. Right-click finished episodes → **Check episodes…** checks files you already have (the
   whole season in that folder when you pick one) and offers to swap names. Without subtitles, or when
   the summary is too vague (a pilot), the answer is "can't tell" and the name stays.
-* **Watch after a crash or power cut:** if DiscRip was watching for discs when it stopped without you
-  ending Watch, it asks when it starts again "Carry on watching?" and says yes by itself after a minute.
 * **The time left of encodes still waiting** is learned: DiscRip remembers how fast each preset encoded the
   last few times and uses that for the queue's finish time.
 * **When it's done:** a sound (`sound_when_done`, your own `.wav` in `done_sound`), a notification, an e-mail
