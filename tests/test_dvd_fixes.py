@@ -145,6 +145,20 @@ class SubtitleReadProgressTests(unittest.TestCase):
             sublang._ocr(tool, [out / f"t{i}.sub" for i in range(4)], out)
             self.assertTrue((out / "t2.srt").exists())
 
+    def test_reading_does_not_use_the_lazy_names_of_concurrent_futures(self):
+        """Python 3.15 imports ThreadPoolExecutor in concurrent.futures lazily; some builds gave back the
+        placeholder ("'lazy_import' object is not callable") and the split title's rip stopped."""
+        import concurrent.futures
+        import tempfile
+        from unittest import mock
+        from discrip import sublang
+        tool, capture, _ = self.tool()
+        with tempfile.TemporaryDirectory() as d, mock.patch("discrip.proc.capture", side_effect=capture), \
+                mock.patch.object(concurrent.futures, "ThreadPoolExecutor", object(), create=True):
+            out = Path(d)
+            sublang._ocr(tool, [out / f"t{i}.sub" for i in range(3)], out)
+            self.assertEqual(sorted(p.name for p in out.iterdir()), ["t0.srt", "t1.srt", "t2.srt"])
+
 
 if __name__ == "__main__":
     unittest.main()

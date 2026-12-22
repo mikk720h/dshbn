@@ -337,6 +337,8 @@ settings, or `--classic` on an old shortcut, is simply ignored.
 - **One title is two or more episodes on IMDb:** select it in the episode review, set the number and press
   **Split into**, or
   type `23-24` as its number to keep it one file holding both.
+- **"'lazy_import' object is not callable" when a title is split or subtitles are read:** fixed in
+  v0.12.2.1 (Python 3.15 only). Update DiscRip and restart it.
 - **Wrong name or no name:** run `discrip scan` to see where the name came from, then rip with
   `--name "Title (Year)"`, or use **Rename…** in the desktop app afterwards.
 - **The wrong show (another show of the same name):** click **Wrong poster?** and pick the right one; if
