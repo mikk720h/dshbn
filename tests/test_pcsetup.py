@@ -49,7 +49,11 @@ class Encoders(unittest.TestCase):
 
     def test_pick(self):
         here = pcsetup.encoders_from_help(HELP)
-        self.assertEqual(pcsetup.pick_encoder("vce_h265_10bit", here), "vce_h265_10bit")   # this PC has it
+        # a laptop with an NVIDIA card and an AMD chip in the processor: the card
+        self.assertEqual(pcsetup.pick_encoder("vce_h265_10bit", here), "nvenc_h265_10bit")
+        self.assertEqual(pcsetup.pick_encoder("vce_h265_10bit", {"vce_h265_10bit", "qsv_h265_10bit"} | SOFT),
+                         "vce_h265_10bit")                                                 # no NVIDIA: as it is
+        self.assertEqual(pcsetup.pick_encoder("x265_10bit", here), "x265_10bit")           # chosen on purpose
         self.assertEqual(pcsetup.pick_encoder("qsv_h265_10bit", here), "nvenc_h265_10bit")
         self.assertEqual(pcsetup.pick_encoder("vce_h265_10bit", SOFT), "x265_10bit")
         self.assertEqual(pcsetup.pick_encoder("nvenc_h264_10bit", {"vce_h264"} | SOFT), "vce_h264")
@@ -76,7 +80,7 @@ class Shipped(unittest.TestCase):
         blu, dvd = b["PresetList"]
         self.assertEqual((blu["PresetName"], blu["FileFormat"]), ("blu pgs", "av_mkv"))
         self.assertEqual((dvd["PresetName"], dvd["FileFormat"]), ("DVD", "av_mp4"))
-        here = pcsetup.encoders_from_help(HELP) - {"vce_h265", "vce_h265_10bit"}
+        here = pcsetup.encoders_from_help(HELP)
         for p in (blu, dvd):
             self.assertEqual(p["AudioList"][0]["AudioEncoder"], "copy")
             self.assertEqual(p["PictureCropMode"], 0)
@@ -142,6 +146,10 @@ class Winget(unittest.TestCase):
         ok, line = pcsetup.install(self.prog, run)
         self.assertEqual(calls[1][1], "upgrade")
         self.assertIn("updated from 1.11.0 to 1.12.0", line)
+
+    def test_a_version_written_with_a_v(self):
+        line = "MakeMKV v1.18.2 GuinpinSoft.MakeMKV v1.18.2 v2.1.0    winget"
+        self.assertEqual(pcsetup.installed_version(pcsetup.PROGRAMS[0], lambda c, t: result(0, line)), "1.18.2")
 
     def test_a_failure_says_why(self):
         ok, line = pcsetup.install(self.prog, lambda c, t: result(5, "Installer hash does not match"))

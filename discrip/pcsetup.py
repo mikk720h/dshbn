@@ -68,7 +68,8 @@ def installed_version(p: Program, run: Runner = _run) -> str | None:
     for line in text.splitlines():
         if p.winget_id.lower() in line.lower():
             after = line[line.lower().index(p.winget_id.lower()) + len(p.winget_id):].split()
-            return after[0] if after and re.match(r"\d", after[0]) else ""
+            m = re.match(r"v?(\d\S*)", after[0]) if after else None      # MakeMKV's is written "v1.18.2"
+            return m.group(1) if m else ""
     return None
 
 
@@ -166,11 +167,14 @@ def _name(vendor: str, codec: str, ten: bool) -> str:
 
 
 def pick_encoder(wanted: str, available: set[str]) -> str:
-    """The encoder to use here for a preset that asks for `wanted`: the same one if this PC has it,
-    otherwise the same format on another graphics card, otherwise the processor (x264/x265)."""
+    """The encoder to use here for a preset that asks for `wanted`: an NVIDIA card's if this PC has one
+    (always a real graphics card, while AMD and Intel may be the small chip built into the processor),
+    then the wanted one, then the same format on other graphics, then the processor (x264/x265)."""
+    vendor, codec, ten = split_encoder(wanted)
+    if vendor and codec in _SOFTWARE and _name("nvenc", codec, ten) in available:
+        return _name("nvenc", codec, ten)
     if not available or wanted in available:
         return wanted
-    vendor, codec, ten = split_encoder(wanted)
     if codec not in _SOFTWARE:
         return wanted                            # an unusual encoder: leave it alone
     for v in ((vendor,) if vendor else ()) + tuple(x for x in VENDOR_ORDER if x != vendor):
@@ -210,7 +214,7 @@ def fit_preset(preset: dict, available: set[str]) -> tuple[dict, str]:
         if "VideoHWDecode" in p:
             p["VideoHWDecode"] = 0
     where = VENDOR_NAMES.get(split_encoder(new)[0], new)
-    return p, f"{p.get('PresetName')}: {old} isn't on this PC, so it uses {new} ({where})"
+    return p, f"{p.get('PresetName')}: changed from {old} to {new} ({where}) for this PC"
 
 
 # --------------------------------------------------------------------------- presets that come with DiscRip
