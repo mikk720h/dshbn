@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QTimer, Qt, Signal
-from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPalette, QPixmap, QRadialGradient
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import (QSizePolicy, QFileDialog, QSpinBox, QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QGridLayout, QGroupBox,
                                QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLayout, QMainWindow, QMenu, QMessageBox,
                                QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QSystemTrayIcon,
@@ -113,25 +113,62 @@ class QueueTable(QTableWidget):
         self.moved.emit(ids, row)
 
 
-def disc_icon(size: int = 64) -> QIcon:
-    """A small drawn disc, so no image files have to be shipped."""
+ICON_SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)     # what Windows asks for at the usual screen scales
+
+
+def _disc_pixmap(size: int) -> QPixmap:
+    """DiscRip's icon at one size: a shiny disc on a blue tile, with an arrow taking the film off it
+    (the arrow is left out where it would only be a smudge)."""
+    from PySide6.QtCore import QPointF, QRectF
+    from PySide6.QtGui import QConicalGradient, QLinearGradient, QPen, QPolygonF
     pm = QPixmap(size, size)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing)
-    g = QRadialGradient(size / 2, size / 2, size / 2)
-    g.setColorAt(0.0, QColor("#e0e0e0"))
-    g.setColorAt(0.5, QColor("#90caf9"))
-    g.setColorAt(0.8, QColor("#ce93d8"))
-    g.setColorAt(1.0, QColor("#80deea"))
-    p.setBrush(g)
-    p.setPen(QColor("#455a64"))
-    p.drawEllipse(2, 2, size - 4, size - 4)
-    p.setBrush(QColor("#fafafa"))
-    hole = size // 5
-    p.drawEllipse(size // 2 - hole // 2, size // 2 - hole // 2, hole, hole)
+    p.scale(size / 100, size / 100)                    # drawn on a 100 x 100 sheet
+    small = size < 32
+    p.setPen(Qt.NoPen)
+    tile = QLinearGradient(0, 0, 100, 100)
+    tile.setColorAt(0, QColor("#4f8dfd"))
+    tile.setColorAt(1, QColor("#5b35d5"))
+    p.setBrush(tile)
+    p.drawRoundedRect(QRectF(2, 2, 96, 96), 22, 22)
+
+    c, r = QPointF(50, 50), 41 if small else 38
+    shine = QConicalGradient(c, 35)
+    for at, colour in ((0, "#ffffff"), (.10, "#cfe3ff"), (.22, "#b9c4ea"), (.34, "#e9d5ff"), (.5, "#ffffff"),
+                       (.60, "#cfe3ff"), (.72, "#b9c4ea"), (.84, "#ffd9ec"), (1, "#ffffff")):
+        shine.setColorAt(at, QColor(colour))
+    p.setBrush(shine)
+    p.drawEllipse(c, r, r)
+    if not small:                                      # the clear ring round the hole
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(70, 80, 150, 90), 2))
+        p.drawEllipse(c, 17, 17)
+        p.setPen(Qt.NoPen)
+    p.setBrush(QColor("#4a48cf"))
+    hole = 13 if small else 9
+    p.drawEllipse(c, hole, hole)
+
+    if not small:
+        b = QPointF(75, 75)
+        p.setBrush(QColor("#ffffff"))
+        p.drawEllipse(b, 23, 23)
+        p.setBrush(QColor("#1f6bff"))
+        p.drawEllipse(b, 19.5, 19.5)
+        p.setBrush(QColor("#ffffff"))
+        p.drawRoundedRect(QRectF(71.5, 63, 7, 13), 1.5, 1.5)
+        p.drawPolygon(QPolygonF([QPointF(64, 74), QPointF(86, 74), QPointF(75, 87)]))
     p.end()
-    return QIcon(pm)
+    return pm
+
+
+def disc_icon(size: int | None = None) -> QIcon:
+    """DiscRip's icon, drawn so no image files have to be shipped: one size, or every size Windows uses."""
+    icon = QIcon()
+    for s in (size,) if size else ICON_SIZES:
+        icon.addPixmap(_disc_pixmap(s))
+    return icon
 
 
 class _LetTextShrink(QObject):
@@ -885,7 +922,7 @@ class MainWindow(QMainWindow):
         from discrip.gui.newview import CpuMeter
         h = self._studio_header
         icon = QLabel()
-        icon.setPixmap(disc_icon(24).pixmap(24, 24))
+        icon.setPixmap(disc_icon().pixmap(24, 24))
         h.addWidget(icon)
         name = QLabel("DiscRip")
         f = name.font()

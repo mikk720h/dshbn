@@ -14,6 +14,7 @@ def run(cfg: Config) -> int:
 
     from discrip.gui.mainwindow import MainWindow
 
+    _own_taskbar_button()
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("DiscRip")
     if not _only_one(cfg):
@@ -52,6 +53,17 @@ def run(cfg: Config) -> int:
             from discrip.logsetup import log
             log.warning("DiscRip couldn't start again by itself: %s. Start it yourself.", exc)
     return code
+
+
+def _own_taskbar_button() -> None:
+    """Without this Windows takes DiscRip for "Python" and shows Python's icon on the taskbar."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("DiscRip.DiscRip")
+    except (AttributeError, OSError):
+        pass
 
 
 class _First:
