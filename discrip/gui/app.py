@@ -44,6 +44,8 @@ def run(cfg: Config) -> int:
     code = app.exec()
     if getattr(win, "restart_after", False):        # "Update and restart": open the updated DiscRip
         from discrip import selfupdate
+        if _first.server is not None:               # or the new one finds this one and thinks it's still open
+            _first.server.close()
         try:
             selfupdate.restart()
         except OSError as exc:

@@ -885,6 +885,44 @@ poll_interval_seconds = 2
         ap.assert_called_once()
         self.assertTrue(restart)
 
+    def install_new(self, found, problem="", head="a"):
+        from discrip import selfupdate
+        from discrip.gui import mainwindow
+        self.win._started_on = "a"
+        with mock.patch.object(selfupdate, "look", return_value=(found, problem)), \
+                mock.patch.object(selfupdate, "head_commit", return_value=head), \
+                mock.patch.object(mainwindow.QMessageBox, "information") as info, \
+                mock.patch.object(mainwindow.QMessageBox, "warning") as warn, \
+                mock.patch.object(self.win, "close") as close:
+            self.win.install_new_things()
+            end = time.monotonic() + 5
+            while self.win._installing_new and time.monotonic() < end:
+                self.app.processEvents()
+                time.sleep(0.01)
+        updating = self.win._update_on_quit
+        self.win._update_on_quit = self.win._quitting = False
+        return info, warn, close, updating
+
+    def test_close_and_install_new_things(self):
+        from discrip import selfupdate
+        new = selfupdate.Update("0.12.1", "0.12.2", 1)
+        info, warn, close, updating = self.install_new(new)
+        close.assert_called_once()
+        self.assertTrue(updating)
+        info, warn, close, updating = self.install_new(None)               # nothing new
+        self.assertIn("nothing new", info.call_args[0][2])
+        close.assert_not_called()
+        info, warn, close, updating = self.install_new(None, head="b")     # the folder is newer already
+        close.assert_called_once()
+        info, warn, close, updating = self.install_new(None, "GitHub couldn't be reached")
+        warn.assert_called_once()
+        close.assert_not_called()
+        self.win.worker.current = object()                                 # an encode is running: afterwards
+        info, warn, close, updating = self.install_new(new)
+        close.assert_not_called()
+        self.assertTrue(self.win._update_when_done)
+        self.win.worker.current, self.win._update_when_done = None, False
+
     def test_just_close_does_not_update(self):
         from discrip import selfupdate
         self.win._self_update = selfupdate.Update("0.12.1", "0.12.2", 1)

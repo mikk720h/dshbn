@@ -12,3 +12,5 @@ HandBrakeCLI.exe
 makemkvcon*.exe
 # made by build.py
 packaging/discrip.ico
+.discrip-copy.json
+.discrip-backup/

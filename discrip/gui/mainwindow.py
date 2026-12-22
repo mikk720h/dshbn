@@ -201,6 +201,8 @@ class MainWindow(QMainWindow):
         self._self_update = None                                # a newer DiscRip on GitHub (selfupdate.Update)
         self._update_on_quit = False                            # update DiscRip's folder when it closes
         self.restart_after = False                              # start DiscRip again once it has closed
+        self._started_on = None                                 # the commit this DiscRip was started from
+        threading.Thread(target=self._note_commit, name="commit", daemon=True).start()
         QTimer.singleShot(12000, self.look_for_update)
         self.self_update_timer = QTimer(self)
         self.self_update_timer.timeout.connect(self.look_for_update)
@@ -553,6 +555,7 @@ class MainWindow(QMainWindow):
         add("&Help", (("&Project page", lambda: QDesktopServices.openUrl(QUrl(repo))),
                       ("&New versions", lambda: QDesktopServices.openUrl(QUrl(repo + "/releases"))),
                       ("&Report a problem", lambda: QDesktopServices.openUrl(QUrl(repo + "/issues"))),
+                      (None, None), ("&Close and install new things", self.install_new_things),
                       (None, None), ("&Keyboard shortcuts…", self.show_shortcuts)))
         self.studio_menu_buttons = []
         at = self._studio_header.indexOf(self._studio_name) + 1
@@ -2494,6 +2497,57 @@ class MainWindow(QMainWindow):
                 log.info("%s Close DiscRip and pick Update and restart to get it.", found.text())
             self._self_update = found
         QTimer.singleShot(500, poll)
+
+    def _note_commit(self):
+        from discrip import selfupdate
+        self._started_on = selfupdate.head_commit()
+
+    def install_new_things(self):
+        """Help → Close and install new things: get what's new on GitHub, close, update and open again."""
+        from discrip import selfupdate
+        title = "Close and install new things"
+        if getattr(self, "_installing_new", False):
+            return
+        if self.watching:
+            QMessageBox.information(self, title, "DiscRip is watching for discs. Stop Watch first, then try again.")
+            return
+        self._installing_new = True
+        log.info("Looking for new things on GitHub…")
+        result = {}
+
+        def work():
+            found, problem = selfupdate.look()
+            # the folder may already be newer than the DiscRip that is open
+            now = selfupdate.head_commit()
+            result.update(found=found, problem=problem, waiting=bool(self._started_on and now != self._started_on))
+        t = threading.Thread(target=work, name="selfupdate", daemon=True)
+        t.start()
+
+        def poll():
+            if t.is_alive():
+                QTimer.singleShot(200, poll)
+                return
+            self._installing_new = False
+            if self._quitting:
+                return
+            found, problem = result.get("found"), result.get("problem", "it stopped unexpectedly")
+            if found is None and not result.get("waiting"):
+                if problem:
+                    QMessageBox.warning(self, title, f"DiscRip couldn't look for new things.\n\n{problem}")
+                else:
+                    QMessageBox.information(self, title, "There is nothing new: you have the newest DiscRip.")
+                return
+            self._self_update = found
+            if self.jobs_running() or any(j.status == PENDING for j in self.queue.jobs):
+                self._update_when_done = True
+                QMessageBox.information(self, title, "There is something new. DiscRip closes, installs it and opens "
+                                        "again by itself when the rip and every encode in the queue are done.")
+                return
+            log.info("DiscRip closes, installs what's new and opens again.")
+            self._update_on_quit = True
+            self._quitting = True
+            self.close()
+        QTimer.singleShot(200, poll)
 
     def _update_queue_buttons(self):
         job = self.selected_job()

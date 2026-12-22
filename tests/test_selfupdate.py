@@ -66,6 +66,42 @@ class SelfUpdateTests(unittest.TestCase):
         self.assertIn("not updated", msg)
         self.assertIn("mine", (self.mine / "discrip" / "__init__.py").read_text())
 
+    def test_a_test_branch_follows_itself_and_then_master(self):
+        git(self.work, "checkout", "-q", "-b", "claude/test")
+        (self.work / "new.txt").write_text("1")
+        git(self.work, "add", ".")
+        git(self.work, "commit", "-q", "-m", "one")
+        git(self.work, "push", "-q", str(self.github), "claude/test")
+        git(self.mine, "fetch", "-q")
+        git(self.mine, "checkout", "-q", "claude/test")
+        self.assertEqual(selfupdate.look(self.mine), (None, ""))
+        (self.work / "new.txt").write_text("2")
+        git(self.work, "commit", "-q", "-am", "two")
+        git(self.work, "push", "-q", str(self.github), "claude/test")
+        self.assertEqual(selfupdate.look(self.mine)[0].commits, 1)
+        self.assertTrue(selfupdate.apply(self.mine)[0])
+        self.assertEqual((self.mine / "new.txt").read_text(), "2")
+        # released: master has it and more, and the test branch is gone from GitHub
+        git(self.work, "checkout", "-q", "master")
+        git(self.work, "merge", "-q", "claude/test")
+        self.release("0.13.0")
+        git(self.work, "push", "-q", str(self.github), ":claude/test")
+        self.assertEqual(selfupdate.look(self.mine)[0].latest, "0.13.0")
+        self.assertTrue(selfupdate.apply(self.mine)[0])
+        self.assertIn("0.13.0", (self.mine / "discrip" / "__init__.py").read_text())
+
+    def test_a_branch_of_your_own_is_left_alone(self):
+        self.release("0.12.2")
+        git(self.mine, "checkout", "-q", "-b", "my-work")
+        self.assertIsNone(selfupdate.check(self.mine))
+        self.assertFalse(selfupdate.apply(self.mine)[0])
+
+    def test_offline_says_so(self):
+        shutil.rmtree(self.github)
+        found, problem = selfupdate.look(self.mine)
+        self.assertIsNone(found)
+        self.assertIn("couldn't be reached", problem)
+
     def test_no_git_folder(self):
         self.assertIsNone(selfupdate.check(self.tmp))
         ok, msg = selfupdate.apply(None) if selfupdate.source_dir() is None else (False, "x")
