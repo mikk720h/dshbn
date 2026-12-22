@@ -594,7 +594,8 @@ class EncodeWorker(threading.Thread):
         self.on_progress, self.on_finished = on_progress, on_finished
         self.exit_when_idle = exit_when_idle
         self.batch: list[Job] = []          # finished since the queue was last empty (for the e-mail)
-        self._stop = threading.Event()
+        # (not "_stop": threading.Thread has a method of that name, which join() calls on Python 3.12)
+        self._stop_event = threading.Event()
         self.current: Job | None = None     # being encoded
         self.checking: Job | None = None    # being checked and moved into the library
         self._to_check: _queue_mod.Queue = _queue_mod.Queue()
@@ -621,7 +622,7 @@ class EncodeWorker(threading.Thread):
         mailer.encodes_done(self.cfg, batch, mkvmerge=getattr(self.tools, "mkvmerge", None), waiting=waiting)
 
     def stop(self) -> None:
-        self._stop.set()
+        self._stop_event.set()
         if self._checker is not None and self._checker.is_alive():
             self._to_check.put(None)             # the checks of the file in hand finish; then it ends
         with self.queue._changed:
@@ -629,7 +630,7 @@ class EncodeWorker(threading.Thread):
 
     @property
     def stopping(self) -> bool:
-        return self._stop.is_set()
+        return self._stop_event.is_set()
 
     def _done(self, job: Job) -> None:
         self.batch.append(job)
@@ -702,7 +703,7 @@ class EncodeWorker(threading.Thread):
         except Exception as exc:  # noqa: BLE001 - tidying up only
             log.debug("work folder not tidied: %s", exc)
         told = False
-        while not self._stop.is_set():
+        while not self._stop_event.is_set():
             if self.queue.is_ripping and not self.cfg.behavior.encode_while_ripping:
                 if not told and self.queue.next_pending():
                     log.info("Encoding starts when the disc is ripped (so it comes out sooner).")
@@ -732,7 +733,7 @@ class EncodeWorker(threading.Thread):
                     work = encode_job(job, self.cfg, self.tools, self.on_progress)
             except BaseException as exc:  # noqa: BLE001 - one job must never kill the worker
                 self.current = None
-                if self._stop.is_set():
+                if self._stop_event.is_set():
                     self.queue.update(job, status=PENDING, work="")
                     log.info("Encode of %s interrupted; it will resume next time.", job.label)
                     return
