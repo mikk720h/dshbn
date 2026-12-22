@@ -3903,7 +3903,7 @@ class MainWindow(QMainWindow):
         hit = cache.get(key)
         if hit is None or now - hit[0] > 30:
             hit = cache[key] = (now, series.library_episodes(self.cfg, s.show, s.season, s.year,
-                                                                        s.tmdb_id))
+                                                                        s.tmdb_id, s.imdb_id))
         return hit[1]
 
     def _missing(self, s) -> list[int]:

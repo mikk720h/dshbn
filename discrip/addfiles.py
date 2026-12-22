@@ -77,24 +77,24 @@ def destination(cfg, entry: FileEntry, ext: str, ids=None) -> Path:
         if not m:
             raise ValueError(f'"{entry.name}": an episode needs a name like "Show - S01E02 - Title"')
         from discrip.series import season_dir
-        year, tmdb_id = (ids or _show_ids)(cfg, m.group("show"), int(m.group("s")))
-        return (season_dir(cfg, m.group("show"), int(m.group("s")), year, tmdb_id)
+        found = (ids or _show_ids)(cfg, m.group("show"), int(m.group("s")))
+        return (season_dir(cfg, m.group("show"), int(m.group("s")), *found)
                 / f"{safe_name(entry.name.strip())}.{ext}")
     display, name, year = movie_name(cfg.behavior.naming, override=entry.name.strip())
     return plan_movie_outputs(cfg.paths.output_dir, display, ext, [None], {}, _film_tag(cfg, name, year))[0][1]
 
 
-def _show_ids(cfg, show: str, season: int) -> tuple[int | None, int | None]:
-    """(year, TMDB id) for a show's new folder: "Lost (2004) [tmdbid-4607]". Not looked up for a show that
+def _show_ids(cfg, show: str, season: int) -> tuple:
+    """(year, TMDB id, IMDb id) for a show's new folder: "Lost (2004) [imdbid-tt0411008] [tmdbid-4607]". Not looked up for a show that
     has its folder already: that one is used."""
     from discrip.pipeline import settle_show
     from discrip.series import Session, show_dir
     if cfg.behavior.folder_ids == "none" or show_dir(cfg, show).is_dir():
-        return None, None
+        return ()
     bare = re.match(r"^(.*?)\s*\((\d{4})\)$", show.strip())        # "Heroes (2006)": the show and its year
     s = Session(bare.group(1) if bare else show, season, year=int(bare.group(2)) if bare else None)
     settle_show(cfg, s)
-    return s.year, s.tmdb_id
+    return s.year, s.tmdb_id, s.imdb_id
 
 
 def _film_tag(cfg, name: str, year: int | None) -> str:

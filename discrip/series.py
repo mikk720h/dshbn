@@ -370,6 +370,7 @@ class Session:
     discs: dict = field(default_factory=dict)            # disc key -> {"label", "episodes": [...], "when"}
     episode_titles: dict = field(default_factory=dict)   # "3" -> "Episode title" (TMDB)
     tmdb_id: int | None = None
+    imdb_id: str = ""                                    # "tt0411008": in the show's folder name, beside TMDB's
     made: int | None = None                              # the year its discs were made (none of the show is newer)
     episode_runtimes: list = field(default_factory=list)  # minutes of each episode of the season (TMDB)
     pending_review: list = field(default_factory=list)   # discs ripped in watch mode, naming not final
@@ -1156,9 +1157,24 @@ def folder_tmdb_id(folder_name: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
-def show_dir(cfg: Config, show: str, year: int | None = None, tmdb_id: int | None = None) -> Path:
+def folder_imdb_id(folder_name: str) -> str:
+    """'tt0411008' of 'Lost (2004) [imdbid-tt0411008] [tmdbid-4607]' (or Plex's '{imdb-…}'); "" without one."""
+    m = re.search(r"[\[{]imdb(?:id)?[-=](tt\d+)[\]}]", folder_name, re.I)
+    return m.group(1).lower() if m else ""
+
+
+def same_ids(folder_name: str, tmdb_id: int | None, imdb_id: str = "") -> bool:
+    """The folder has the show's TMDB id, or (when it has none of TMDB's) its IMDb id."""
+    its = folder_tmdb_id(folder_name)
+    if its and tmdb_id:
+        return its == tmdb_id
+    return bool(imdb_id) and folder_imdb_id(folder_name) == imdb_id
+
+
+def show_dir(cfg: Config, show: str, year: int | None = None, tmdb_id: int | None = None,
+             imdb_id: str = "") -> Path:
     """<series_dir>/<Show>: the show's own folder. A new one is named the way Jellyfin finds the show
-    surely, 'Matador (1978) [tmdbid-1234]' ([behavior] folder_ids; the year and id when known). A
+    surely, 'Lost (2004) [imdbid-tt0411008] [tmdbid-4607]' ([behavior] folder_ids; the year and ids when known). A
     folder the show already has is kept as it is: 'Matador' or 'Matador (1978) [tmdbid-1234]' (not
     one of a namesake from another year)."""
     from discrip.naming import id_tag
@@ -1170,9 +1186,9 @@ def show_dir(cfg: Config, show: str, year: int | None = None, tmdb_id: int | Non
         folders = [d for d in root.iterdir() if d.is_dir()]
     except OSError:
         folders = []
-    same_id = [d for d in folders if tmdb_id and folder_tmdb_id(d.name) == tmdb_id]
+    same_id = [d for d in folders if same_ids(d.name, tmdb_id, imdb_id)]
     if same_id:             # the same show, however its name is spelled ("Agents of S.H.I.E.L.D.")
-        return sorted(same_id, key=lambda d: (_bare_show(d.name)[0] != bare, d.name))[0]
+        return sorted(same_id, key=lambda d: (_bare_show(d.name)[0] != bare, not folder_imdb_id(d.name), d.name))[0]
     found = [d for d in folders if _bare_show(d.name)[0] == bare]
     if own_year:            # a name you gave with its year ("Matador (1978)"): only a folder with that year
         found = [d for d in found if _bare_show(d.name)[1] == own_year]
@@ -1184,13 +1200,14 @@ def show_dir(cfg: Config, show: str, year: int | None = None, tmdb_id: int | Non
     if cfg.behavior.folder_ids == "none":
         return root / base
     name = base if own_year or not year else f"{base} ({year})"
-    return root / (name + id_tag(cfg.behavior.folder_ids, tmdb_id))
+    return root / (name + id_tag(cfg.behavior.folder_ids, tmdb_id, imdb_id))
 
 
-def season_dir(cfg: Config, show: str, season: int, year: int | None = None, tmdb_id: int | None = None) -> Path:
+def season_dir(cfg: Config, show: str, season: int, year: int | None = None, tmdb_id: int | None = None,
+               imdb_id: str = "") -> Path:
     """Where a season's episodes go: the show's folder itself ([series] season_folders = false,
     the default: every episode in one folder named after the show), or its "Season 01" folder."""
-    base = show_dir(cfg, show, year, tmdb_id)
+    base = show_dir(cfg, show, year, tmdb_id, imdb_id)
     return base / f"Season {season:02d}" if cfg.series.season_folders else base
 
 
@@ -1214,10 +1231,10 @@ def file_episodes(name: str) -> tuple[int, list[int]] | None:
 
 
 def library_episodes(cfg: Config, show: str, season: int, year: int | None = None,
-                     tmdb_id: int | None = None) -> set[int]:
+                     tmdb_id: int | None = None, imdb_id: str = "") -> set[int]:
     """The episode numbers of a season that are in your library: video files in the show's folder
     (and its season folders) whose names say S01E04, S1.E4 or 1x04. Unfinished encodes don't count."""
-    base = show_dir(cfg, show, year, tmdb_id)
+    base = show_dir(cfg, show, year, tmdb_id, imdb_id)
     found: set[int] = set()
     try:
         files = [f for f in base.rglob("*") if f.is_file()]
@@ -1248,7 +1265,7 @@ def missing_episodes(cfg: Config, session: Session, on_the_way: set[int] | froze
     """The season's episodes that are neither in your library nor on their way (`on_the_way`: ripped
     and waiting to be encoded). Empty when the season's length isn't known."""
     have = library_episodes(cfg, session.show, session.season, session.year,
-                            session.tmdb_id) | set(on_the_way)
+                            session.tmdb_id, session.imdb_id) | set(on_the_way)
     return [n for n in range(1, season_length(session) + 1) if n not in have]
 
 
@@ -1293,16 +1310,17 @@ def disc_with(session: Session, n: int) -> str:
     return ""
 
 
-def staging_dir(cfg: Config, show: str, season: int, year: int | None = None, tmdb_id: int | None = None) -> Path:
+def staging_dir(cfg: Config, show: str, season: int, year: int | None = None, tmdb_id: int | None = None,
+                imdb_id: str = "") -> Path:
     """Where encodes wait while their names wait for 'series review' (one folder per season)."""
     if cfg.series.season_folders:
-        return season_dir(cfg, show, season, year, tmdb_id) / ".pending-review"
-    return show_dir(cfg, show, year, tmdb_id) / ".pending-review" / f"S{season:02d}"
+        return season_dir(cfg, show, season, year, tmdb_id, imdb_id) / ".pending-review"
+    return show_dir(cfg, show, year, tmdb_id, imdb_id) / ".pending-review" / f"S{season:02d}"
 
 
 def episode_path(cfg: Config, show: str, plan: EpisodePlan, ext: str, year: int | None = None,
-                 tmdb_id: int | None = None) -> Path:
-    season_dir_ = season_dir(cfg, show, plan.season, year, tmdb_id)
+                 tmdb_id: int | None = None, imdb_id: str = "") -> Path:
+    season_dir_ = season_dir(cfg, show, plan.season, year, tmdb_id, imdb_id)
     if plan.kind == "extra":
         name = plan.episode_title or f"{plan.title.source_file or 'title'} {plan.title.id}"
         return season_dir_ / "Extras" / f"{safe_name(name)}.{ext}"

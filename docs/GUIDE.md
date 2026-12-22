@@ -594,8 +594,8 @@ More about series discs:
   (`TV/Matador/Matador - S02E01 - ….mkv`); Plex and Jellyfin read the season from the `S02E01` in the name.
   `[series] season_folders = true` (Settings → Identify & series) puts each season in its own `Season 01`
   folder instead. Episodes you ripped earlier stay where they are.
-* **The show's folder has its year and TMDB id**, `TV/Matador (1978) [tmdbid-1234]/`, so Jellyfin can't mix
-  the show up with a remake or another show of the same name (`[behavior] folder_ids`, as for films; `"none"`
+* **The show's folder has its year and its IMDb and TMDB ids**, `TV/Lost (2004) [imdbid-tt0411008] [tmdbid-4607]/`,
+  so Jellyfin can't mix the show up with a remake or another show of the same name (`[behavior] folder_ids`, as for films; `"none"`
   leaves them out). A show you already have a folder for keeps that folder, with or without the ids.
 * **Films in a series box** are filed as movies under their own names (see *How the film's name is found*).
   The episode review notes for each film which name was found (you confirm it after **Rip these**) or that

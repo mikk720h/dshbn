@@ -259,11 +259,46 @@ def move_output(queue: EncodeQueue, job: Job, new_dst: Path, label: str | None =
     return f"{label or job.label}: {new_dst}"
 
 
+def _renamed_to(gone: Path) -> list[Path]:
+    """The folders beside `gone` (not there any more) that can be it under a new name: the same ids, or the
+    same name without a different year. Raises OSError when the drive can't be read."""
+    from discrip.series import _bare_show, folder_imdb_id, folder_tmdb_id, same_ids
+    name, year = _bare_show(gone.name)
+    tmdb_id, imdb_id = folder_tmdb_id(gone.name), folder_imdb_id(gone.name)
+    out = []
+    for d in gone.parent.iterdir():
+        other, its_year = _bare_show(d.name)
+        its = folder_tmdb_id(d.name)
+        if same_ids(d.name, tmdb_id, imdb_id) or (other == name and not (year and its_year and year != its_year)
+                                                  and not (tmdb_id and its and tmdb_id != its)):
+            if d.is_dir():
+                out.append(d)
+    return out
+
+
+def follow_show_folder(cfg: Config, queue: EncodeQueue, job: Job) -> None:
+    """Before an episode is encoded: its show's folder may have been renamed since it was queued ("Lost (2004)
+    [tmdbid-4607]" got its IMDb id too). Then it goes there, instead of making the old folder again."""
+    if job.kind != "episode":
+        return
+    try:
+        root = Path(cfg.paths.series_dir)
+        rest = Path(job.dst).relative_to(root)
+        folder = root / rest.parts[0]
+        if len(rest.parts) < 2 or folder.is_dir():
+            return
+        found = _renamed_to(folder)
+    except (OSError, ValueError):
+        return
+    if len(found) == 1:
+        log.info("%s goes in %s: its folder was renamed", job.label or rest.name, found[0].name)
+        queue.update(job, dst=str(found[0].joinpath(*rest.parts[1:])))
+
+
 def find_moved(queue: EncodeQueue, job: Job) -> bool:
     """A finished file whose folder was renamed outside DiscRip ("My Name Is Earl" is now "My Name Is Earl
     (2005) [tmdbid-2317]"): the queue entry points at it again. True when the file is there (also when it
     never moved). Only the same name, and only when just one folder fits; nothing on the disk is touched."""
-    from discrip.series import _bare_show, folder_tmdb_id
     dst = Path(job.dst)
     try:
         if dst.is_file():
@@ -277,13 +312,8 @@ def find_moved(queue: EncodeQueue, job: Job) -> bool:
             gone = gone.parent
         if gone.is_dir():
             return False                        # the folder is there, the file isn't
-        name, year = _bare_show(gone.name)
-        tmdb_id, rest, hits = folder_tmdb_id(gone.name), dst.relative_to(gone), []
-        for d in gone.parent.iterdir():
-            other, its_year = _bare_show(d.name)
-            same = other == name and (not year or not its_year or year == its_year)
-            if (same or (tmdb_id and folder_tmdb_id(d.name) == tmdb_id)) and (d / rest).is_file():
-                hits.append(d / rest)
+        rest = dst.relative_to(gone)
+        hits = [d / rest for d in _renamed_to(gone) if (d / rest).is_file()]
     except (OSError, ValueError):
         return False
     if len(hits) != 1:
@@ -796,6 +826,7 @@ class EncodeWorker(threading.Thread):
                 self.queue.update(job, status=RUNNING, error="", stage="encoded")
                 self._check_later(job)
                 continue
+            follow_show_folder(self.cfg, self.queue, job)
             self.current = job
             self.queue.update(job, status=RUNNING, attempts=job.attempts + 1, error="", stage="",
                               started=time.strftime("%Y-%m-%d %H:%M:%S"))

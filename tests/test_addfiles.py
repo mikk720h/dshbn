@@ -39,14 +39,14 @@ class JobTests(unittest.TestCase):
 
     def test_new_folders_get_the_year_and_ids(self):
         def pin(session, key, fetch=None):
-            session.year, session.tmdb_id = 2004, 4607
+            session.year, session.tmdb_id, session.imdb_id = 2004, 4607, "tt0411008"
             return True
         with tempfile.TemporaryDirectory() as d, mock.patch("discrip.series.pin_show", side_effect=pin) as asked, \
                 mock.patch("discrip.pipeline.film_imdb_id", return_value="tt0078748"), \
                 mock.patch("discrip.series.tmdb_info", return_value=("eng", "Alien", 348)):
             cfg = make_config(Path(d), tmdb={"api_key": "k"})
             ep = Path(addfiles.make_job(cfg, FileEntry(Path("y.mkv"), "episode", "Lost - S01E01 - Pilot")).dst)
-            self.assertEqual(ep.relative_to(cfg.paths.series_dir).parts[0], "Lost (2004) [tmdbid-4607]")
+            self.assertEqual(ep.relative_to(cfg.paths.series_dir).parts[0], "Lost (2004) [imdbid-tt0411008] [tmdbid-4607]")
             ep.parent.mkdir(parents=True)
             again = Path(addfiles.make_job(cfg, FileEntry(Path("z.mkv"), "episode", "Lost - S01E02 - Pilot")).dst)
             self.assertEqual(again.parent, ep.parent)

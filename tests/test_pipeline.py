@@ -1167,6 +1167,17 @@ class SeriesPipelineTests(Base):
                 mock.patch("discrip.pipeline._imdb_to_tmdb", return_value=1403) as asked:
             self.assertTrue(pipeline.settle_show(self.cfg, s))
         self.assertEqual((s.year, s.tmdb_id, asked.call_args[0][4]), (2013, 1403, 2013))
+        self.assertEqual(s.imdb_id, "tt1")                          # (TMDB had none: IMDb's own, that year)
+
+    def test_the_imdb_id_comes_from_tmdb(self):
+        from discrip.series import Session
+        self.cfg.tmdb.api_key = "k"
+        s = Session("Lost", 1, year=2004, tmdb_id=4607)             # a session from before it was kept
+        with mock.patch("discrip.series.tmdb_imdb_id", return_value="tt0411008") as asked:
+            self.assertTrue(pipeline.settle_show(self.cfg, s))
+            pipeline.settle_show(self.cfg, s)
+        asked.assert_called_once()
+        self.assertEqual((asked.call_args[0][1:3], s.imdb_id), (("tv", 4607), "tt0411008"))
 
     def test_renamed_session_gets_its_own_year_and_id(self):
         sess = self.store.start("Lsot", 1, year=1999)
@@ -1183,6 +1194,26 @@ class SeriesPipelineTests(Base):
             pipeline.rename_session(self.cfg, self.queue, self.store, sess, "Lost", 1)
         self.assertEqual(Path(self.queue.get(job.id).dst).parent.name, "Lost (2004) [tmdbid-4607]")
         self.assertEqual((self.store.active().year, self.store.active().tmdb_id), (2004, 4607))
+
+    def test_a_waiting_encode_follows_its_renamed_folder(self):
+        from discrip.jobqueue import follow_show_folder
+        tv = self.dir / "tv"
+        old, new = tv / "Lost (2004) [tmdbid-4607]", tv / "Lost (2004) [imdbid-tt0411008] [tmdbid-4607]"
+
+        def job(folder, kind="episode"):
+            j = self.queue.add(Job(src="x.mkv", dst=str(folder / "S1.E1.mkv"), preset_file="p", preset_name="n",
+                                   label="Lost S01E01", kind=kind))
+            follow_show_folder(self.cfg, self.queue, j)
+            return Path(j.dst).parent
+        self.assertEqual(job(old), old)                             # a new show: no folder yet
+        (tv / "Lost (1999)").mkdir(parents=True)
+        self.assertEqual(job(old), old)                             # another show's
+        new.mkdir()
+        self.assertEqual(job(old), new)
+        self.assertEqual(job(tv / "Lost (2004)"), new)
+        self.assertEqual(job(old, "movie"), old)
+        old.mkdir()
+        self.assertEqual(job(old), old)                             # still there: used
 
     def test_review_edits_are_used(self):
         self.store.start("Matador", 1)

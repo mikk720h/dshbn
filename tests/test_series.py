@@ -248,6 +248,18 @@ class NamingTests(unittest.TestCase):
             shield = Path(d) / "tv" / "Marvel's Agents of S.H.I.E.L.D. (2013) [tmdbid-1403]"
             shield.mkdir()
             self.assertEqual(series.show_dir(cfg, "Agents of SHIELD", 2013, 1403), shield)    # the same id
+            # both ids, in the order films have them; found again by either, or by the old name
+            lost = series.show_dir(cfg, "Lost", 2004, 4607, "tt0411008")
+            self.assertEqual(lost.name, "Lost (2004) [imdbid-tt0411008] [tmdbid-4607]")
+            only_tmdb = lost.with_name("Lost (2004) [tmdbid-4607]")
+            only_tmdb.mkdir()
+            self.assertEqual(series.show_dir(cfg, "Lost", 2004, 4607, "tt0411008"), only_tmdb)    # it has one already
+            lost.mkdir()
+            self.assertEqual(series.show_dir(cfg, "Lost", 2004, 4607, "tt0411008"), lost)
+            only_tmdb.rmdir()
+            for ids in ((), (2004, 4607), (2004, None, "tt0411008")):
+                self.assertEqual(series.show_dir(cfg, "Lost", *ids), lost)
+            self.assertFalse(series.same_ids("Lost (2004) [tmdbid-1]", 4607, "tt0411008"))
             # a namesake from another year is another show
             self.assertEqual(series.show_dir(cfg, "Firefly", 2030, 99), Path(d) / "tv" / "Firefly (2030) [tmdbid-99]")
             # renamed to a name with its year: that folder, not the one without (the episodes move)
