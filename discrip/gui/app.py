@@ -62,7 +62,8 @@ def _own_taskbar_button() -> None:
         return
     try:
         import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("DiscRip.DiscRip")
+        from discrip.gui.taskbar import APP_ID
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
     except (AttributeError, OSError):
         pass
 

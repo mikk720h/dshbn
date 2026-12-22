@@ -1,6 +1,7 @@
 """Progress on the taskbar button and the count on the icon by the clock."""
 
 import os
+import sys
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -34,6 +35,19 @@ class TaskbarTests(unittest.TestCase):
             bar.show(1, taskbar.NORMAL, 0.5)
             bar.show(1, taskbar.NORMAL, 0.6)
         opened.assert_called_once()                                        # not tried again and again
+
+    def test_a_pinned_discrip_opens_discrip(self):
+        got = dict(taskbar.pin_details("C:/My films/Start DiscRip.bat", "C:/My films/DiscRip.ico"))
+        self.assertEqual(sorted(got.values()), ['"C:/My films/Start DiscRip.bat"', "C:/My films/DiscRip.ico,0",
+                                                "DiscRip", taskbar.APP_ID])
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows only")
+    def test_windows_takes_the_details(self):
+        from PySide6.QtWidgets import QWidget
+        if self.app.platformName() != "windows":
+            self.skipTest("needs a real window")
+        w = QWidget()
+        self.assertTrue(taskbar.set_pin(int(w.winId()), "C:/a.bat", "C:/a.ico"))
 
     def test_the_count_is_drawn(self):
         from discrip.gui.mainwindow import disc_icon

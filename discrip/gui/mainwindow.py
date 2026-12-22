@@ -712,6 +712,8 @@ class MainWindow(QMainWindow):
         except OSError as exc:
             log.info("DiscRip's icon couldn't be saved: %s", exc)
             return
+        from discrip.gui import taskbar
+        taskbar.set_pin(int(self.winId()), shortcut.target(), icon)
         threading.Thread(target=shortcut.beside_program, args=(icon,), name="shortcut", daemon=True).start()
 
     def show_guide(self):

@@ -61,6 +61,54 @@ class TaskbarProgress:
             self._off = True
 
 
+APP_ID = "DiscRip.DiscRip"
+_IID_PROPERTY_STORE = "{886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99}"
+_KEY_APP = "{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}"               # System.AppUserModel, with these numbers in it:
+_COMMAND, _ICON, _NAME, _ID = 2, 3, 4, 5
+_RELEASE, _PS_SET, _PS_COMMIT = 2, 6, 7                           # places in IPropertyStore's list of functions
+
+
+def pin_details(starts, icon) -> list[tuple[int, str]]:
+    """What Windows keeps when DiscRip is pinned to the taskbar: what to start, its picture and its name."""
+    return [(_COMMAND, f'"{starts}"'), (_ICON, f"{icon},0"), (_NAME, "DiscRip"), (_ID, APP_ID)]
+
+
+def set_pin(hwnd: int, starts, icon) -> bool:
+    """Without this a pinned DiscRip becomes "Python" with Python's icon, and doesn't open DiscRip."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class Key(ctypes.Structure):
+            _fields_ = [("fmtid", ctypes.c_ubyte * 16), ("pid", wintypes.DWORD)]
+
+        class Value(ctypes.Structure):                            # a PROPVARIANT holding text
+            _fields_ = [("vt", ctypes.c_ushort), ("reserved", ctypes.c_ushort * 3),
+                        ("text", ctypes.c_wchar_p), ("rest", ctypes.c_void_p)]
+
+        ole, shell = ctypes.OleDLL("ole32"), ctypes.OleDLL("shell32")
+        iid, fmtid = (ctypes.c_ubyte * 16)(), (ctypes.c_ubyte * 16)()
+        ole.CLSIDFromString(ctypes.c_wchar_p(_IID_PROPERTY_STORE), iid)
+        ole.CLSIDFromString(ctypes.c_wchar_p(_KEY_APP), fmtid)
+        store = ctypes.c_void_p()
+        shell.SHGetPropertyStoreForWindow(wintypes.HWND(hwnd), iid, ctypes.byref(store))
+        table = ctypes.cast(store, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        try:
+            put = ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, ctypes.POINTER(Key),
+                                     ctypes.POINTER(Value))(table[_PS_SET])
+            for pid, text in pin_details(starts, icon):
+                put(store, ctypes.byref(Key(fmtid, pid)), ctypes.byref(Value(31, text=text)))    # 31: VT_LPWSTR
+            ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p)(table[_PS_COMMIT])(store)
+        finally:
+            ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(table[_RELEASE])(store)
+        return True
+    except (OSError, AttributeError, ValueError) as exc:
+        log.info("Windows didn't take DiscRip's name and icon for pinning: %s", exc)
+        return False
+
+
 def progress_state(rip: float | None, encode: float | None, *, scanning: bool = False, paused: bool = False,
                    trouble: bool = False) -> tuple[int, float]:
     """(state, how far). A rip goes first: that's the one you have to change the disc for."""
