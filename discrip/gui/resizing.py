@@ -42,7 +42,8 @@ class _Header:
             if i == last and h.stretchLastSection():
                 continue
             h.setSectionResizeMode(i, QHeaderView.Interactive)
-            h.resizeSection(i, w)
+            if w > 0:                       # 0: a hidden column, which keeps its own width
+                h.resizeSection(i, w)
         self.frozen = True
 
     def reset(self):
@@ -52,7 +53,7 @@ class _Header:
             return
         for i, mode in enumerate(self.modes):
             h.setSectionResizeMode(i, mode)
-            if mode == QHeaderView.Interactive and i < len(self.widths):
+            if mode == QHeaderView.Interactive and i < len(self.widths) and self.widths[i] > 0:
                 h.resizeSection(i, self.widths[i])
         self.frozen = self.changed = False
 
@@ -65,7 +66,7 @@ class _Header:
             return
         self.freeze()
         for i, w in enumerate(sizes):
-            if not (i == len(sizes) - 1 and self.header.stretchLastSection()):
+            if int(w) > 0 and not (i == len(sizes) - 1 and self.header.stretchLastSection()):
                 self.header.resizeSection(i, int(w))
         self.changed = True
 

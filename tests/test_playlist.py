@@ -340,7 +340,7 @@ class FakeDB:
     def __init__(self, names):
         self.names = names
 
-    def lookup(self, content_hash, label=""):
+    def lookup(self, content_hash, label="", audio=()):
         return DbDisc(content_hash, "Show", 2001, "Series", "Box", "Disc 2", "DVD", source="api",
                       release_slug="box", disc_index=2, titles=[
                           DbTitle(0, "1.mpls", 5600, 1, " / ".join(self.names), "Episode", season=1,

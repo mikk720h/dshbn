@@ -28,6 +28,7 @@ class Found:
     minutes: int | None
     source: str              # TMDB | IMDb
     popularity: float = 0.0
+    clue: str = "name"       # what the name was found by (filmguess: name, no length, region, initials, ...)
     linked: bool = False     # linked to the show on Wikidata (based on it, its series or franchise)
 
 
@@ -51,6 +52,90 @@ def best(found: list[Found], duration: int | None) -> Found | None:
         unknown = [f for f in by_pop if fits(f.minutes, duration) is None]
         return unknown[0] if unknown else None
     return by_pop[0]
+
+
+# where TMDB keeps the titles films are sold under in your languages
+TMDB_LOCALES = {"dan": "da-DK", "swe": "sv-SE", "nor": "nb-NO", "ger": "de-DE", "fre": "fr-FR", "spa": "es-ES",
+                "ita": "it-IT", "dut": "nl-NL", "fin": "fi-FI", "pol": "pl-PL"}
+_LETTERS = (("æ", "ae"), ("ø", "oe"), ("å", "aa"), ("ä", "ae"), ("ö", "oe"), ("ü", "ue"), ("ß", "ss"))
+
+
+def plain_key(text: str) -> str:
+    """imdb.key with æ ø å written as a disc's name has to write them: 'Den grønne mil' -> 'dengroennemil'."""
+    k = imdb.key(text)
+    for letter, plain in _LETTERS:
+        k = k.replace(letter, plain)
+    return k
+
+
+def local_queries(query: str) -> list[str]:
+    """A disc's name can't hold æ ø å: 'Den Groenne Mil' is searched for as 'Den Grønne Mil' first."""
+    s = query
+    for plain, letter in (("ae", "æ"), ("oe", "ø"), ("aa", "å"), ("Ae", "Æ"), ("Oe", "Ø"), ("Aa", "Å")):
+        s = s.replace(plain, letter)
+    return list(dict.fromkeys((s, query)))
+
+
+def tmdb_minutes(api_key: str, tmdb_id: int, fetch=None) -> int | None:
+    """A film's length on TMDB; None when it isn't known. Never raises."""
+    return _tmdb_film(api_key, tmdb_id, fetch).get("runtime") or None
+
+
+def _tmdb_film(api_key: str, tmdb_id: int, fetch=None, kind: str = "movie") -> dict:
+    """TMDB's own record of a film or show (in English); {} without an answer."""
+    from discrip.series import TMDB_API, _tmdb_auth
+    from discrip.thediscdb import _urllib_fetch
+    headers, key_param = _tmdb_auth(api_key)
+    p = urllib.parse.urlencode(key_param)
+    try:
+        return json.loads((fetch or _urllib_fetch)(f"{TMDB_API}/{kind}/{tmdb_id}" + (f"?{p}" if p else ""),
+                                                   None, headers, 10)) or {}
+    except Exception as exc:  # noqa: BLE001 - optional, never fatal
+        log.debug("TMDB details failed: %s", exc)
+        return {}
+
+
+def tmdb_by_local_title(api_key: str, query: str, kind: str = "movie", fetch=None, langs=()) -> list[dict]:
+    """Films (or shows) SOLD as `query` in one of your languages other than English ('Den grønne mil' ->
+    The Green Mile): TMDB's English record of each. [] when there is none. Never raises."""
+    from discrip.series import TMDB_API, _tmdb_auth
+    from discrip.thediscdb import _urllib_fetch
+    if not api_key or not query:
+        return []
+    headers, key_param = _tmdb_auth(api_key)
+    name = "name" if kind == "tv" else "title"
+    want = plain_key(query)
+    for lang in langs or ():
+        locale = TMDB_LOCALES.get(lang)
+        if not locale:
+            continue
+        for q in local_queries(query):
+            params = urllib.parse.urlencode({**key_param, "query": q, "language": locale})
+            try:
+                found = json.loads((fetch or _urllib_fetch)(f"{TMDB_API}/search/{kind}?{params}", None, headers, 10))
+            except Exception as exc:  # noqa: BLE001 - optional, never fatal
+                log.info("TMDB search for a local title failed: %s", exc)
+                return []
+            hits = [r for r in (found.get("results") or [])[:10] if want in map(plain_key, _titles(r.get(name) or ""))]
+            if hits:
+                return [d for d in (_tmdb_film(api_key, r["id"], fetch, kind) for r in hits[:4]) if d.get(name)]
+    return []
+
+
+def _titles(title: str) -> list[str]:
+    return [title, *([title.rsplit(":", 1)[1]] if ":" in title else []),
+            *([title.split(" - ", 1)[1]] if " - " in title else [])]
+
+
+def _local_movies(api_key: str, query: str, fetch=None, langs=()) -> list[Found]:
+    from discrip.series import local_name
+    out = []
+    for d in tmdb_by_local_title(api_key, query, "movie", fetch, langs):
+        year = (d.get("release_date") or "")[:4]
+        out.append(Found(local_name(d["title"], d.get("original_title") or "", d.get("original_language") or "", langs),
+                         int(year) if year.isdigit() else None, "movie", d.get("runtime") or None, "TMDB",
+                         float(d.get("popularity") or 0), clue="local title"))
+    return out
 
 
 def _tmdb_movies(api_key: str, query: str, fetch=None, exact: bool = True, langs=()) -> list[Found]:
@@ -107,13 +192,18 @@ def find_movie(cfg, query: str, duration: int | None = None, fetch=None) -> Foun
     """The film called `query` whose length fits `duration` (seconds): TMDB, then IMDb."""
     if not query:
         return None
+    found = None
     if cfg.tmdb.api_key:
         found = best(_tmdb_movies(cfg.tmdb.api_key, query, fetch, langs=_langs(cfg)), duration)
+    if not found and cfg.imdb.enabled:
+        found = best(_imdb_movies(cfg.cache_dir, query), duration)
+    if not found and cfg.tmdb.api_key:              # sold under a Danish title: 'Den grønne mil'
+        found = best(_local_movies(cfg.tmdb.api_key, query, fetch, _langs(cfg)), duration)
         if found:
-            return found
-    if cfg.imdb.enabled:
-        return best(_imdb_movies(cfg.cache_dir, query), duration)
-    return None
+            log.info("%r is what %s (%s) is called in one of your languages", query, found.name, found.year or "?")
+    if found and duration and not found.minutes:
+        found.clue = "no length"
+    return found
 
 
 def find_by_initials(cfg, letters: str, duration: int | None) -> Found | None:
@@ -129,7 +219,7 @@ def find_by_initials(cfg, letters: str, duration: int | None) -> Found | None:
         log.info("Films with the initials %s that fit: %s", letters,
                  "; ".join(f"{t.title} ({t.year}, {t.votes} votes)" for t in hits[:5]))
     t = hits[0]
-    return Found(t.title, t.year, "movie", t.minutes, "IMDb", float(t.votes or 0))
+    return Found(t.title, t.year, "movie", t.minutes, "IMDb", float(t.votes or 0), clue="initials")
 
 
 def show_films(cfg, show: str, fetch=None, tmdb_id: int | None = None) -> list[Found]:

@@ -29,9 +29,9 @@ def make_icon() -> None:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         sys.path.insert(0, str(ROOT))
         from PySide6.QtWidgets import QApplication
-        from discrip.gui.mainwindow import disc_icon
+        from discrip.gui.mainwindow import save_icon
         app = QApplication.instance() or QApplication([])   # noqa: F841 - Qt needs one for pixmaps
-        disc_icon(256).pixmap(256, 256).save(str(ICON), "ICO")
+        save_icon(ICON)
     except Exception as exc:  # noqa: BLE001 - an exe without its icon is still fine
         print(f"(no icon: {exc})")
 

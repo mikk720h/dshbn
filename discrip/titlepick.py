@@ -146,6 +146,17 @@ def match_db_titles(info: DiscInfo, db: DbDisc) -> dict[int, DbTitle]:
             if not dt.duration or abs(dt.duration - t.duration) <= DURATION_TOLERANCE:
                 out[t.id] = dt
                 break
+    # a playlist by another name: the only title with the same length and the same number of chapters is it
+    used = {id(dt) for dt in out.values()}
+    for dt in db.titles:
+        if id(dt) in used or dt.chapters < 2 or not dt.duration:
+            continue
+        same = [t for t in info.titles if t.id not in out and t.chapters == dt.chapters
+                and abs(dt.duration - t.duration) <= DURATION_TOLERANCE]
+        if len(same) == 1:
+            out[same[0].id] = dt
+            log.info("TheDiscDB's %s is title %d here (%s): the same length and %d chapters", dt.source_file or "title",
+                     same[0].id, same[0].source_file, dt.chapters)
     return out
 
 

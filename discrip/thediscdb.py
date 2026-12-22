@@ -41,11 +41,12 @@ FETCH_TIMEOUT = 15
 TREE_MAX_AGE = 24 * 3600
 NEGATIVE_MAX_AGE = 7 * 24 * 3600   # re-ask about unknown discs after a week
 MAX_FALLBACK_FILES = 12
-CACHE_VERSION = 3          # 2: episode ranges, release slug, disc number; 3: number of discs in the release
+CACHE_VERSION = 4          # 2: episode ranges, release slug, disc number; 3: number of discs in the release;
+                           # 4: chapters, and the release that has the disc's languages
 
 IDENTIFY_QUERY = """query Identify($h: String!) {
   mediaItems(first: 5, where: { releases: { some: { discs: { some: { contentHash: { eq: $h } } } } } }) {
-    nodes { title year type slug releases { slug title year discs { index slug name format contentHash } } }
+    nodes { title year type slug releases { slug title year locale discs { index slug name format contentHash } } }
   }
 }"""
 
@@ -181,6 +182,7 @@ class DbTitle:
     season: int | None = None   # series discs
     episode: int | None = None
     episode_last: int | None = None   # a title holding several episodes: "8-14" -> episode 8, last 14
+    chapters: int = 0           # 0 = TheDiscDB doesn't list them (it does for about half its discs)
 
     @property
     def episode_count(self) -> int:
@@ -255,6 +257,7 @@ def parse_repo_disc(data: dict) -> list[DbTitle]:
             season=_opt_int(item.get("Season")),
             episode=_episode_range(item.get("Episode"))[0],
             episode_last=_episode_range(item.get("Episode"))[1],
+            chapters=len(item.get("Chapters") or []),
         ))
     return out
 
@@ -310,6 +313,18 @@ def _opt_int(v) -> int | None:
         return int(str(v).strip()) if v not in (None, "") else None
     except ValueError:
         return None
+
+
+_LANG2 = {"eng": "en", "dan": "da", "swe": "sv", "nor": "no", "nob": "no", "fin": "fi", "ger": "de", "deu": "de",
+          "fre": "fr", "fra": "fr", "spa": "es", "ita": "it", "dut": "nl", "nld": "nl", "jpn": "ja", "por": "pt",
+          "pol": "pl", "rus": "ru", "cze": "cs", "ces": "cs", "hun": "hu", "tur": "tr", "tha": "th", "kor": "ko",
+          "chi": "zh", "zho": "zh", "gre": "el", "ell": "el", "ice": "is", "isl": "is"}
+
+
+def _lang2(code: str) -> str:
+    """'eng' / 'en-US' -> 'en'; a language without a short code here stays as it is."""
+    c = (code or "").lower().split("-")[0]
+    return _LANG2.get(c, c)
 
 
 def _norm(s: str) -> str:
@@ -384,15 +399,16 @@ class TheDiscDB:
         self._cache_file(content_hash).write_text(json.dumps(payload, indent=1), encoding="utf-8")
 
     # -- public
-    def lookup(self, content_hash: str, label: str = "") -> DbDisc | None:
-        """Return the disc, or None if TheDiscDB doesn't know it / can't be reached."""
+    def lookup(self, content_hash: str, label: str = "", audio=()) -> DbDisc | None:
+        """Return the disc, or None if TheDiscDB doesn't know it / can't be reached. `audio`: the languages
+        the disc has sound in (ISO 639-2), to pick the right one when several releases hold this disc."""
         content_hash = content_hash.upper()
         hit, disc = self._read_cache(content_hash)
         if hit:
             log.debug("TheDiscDB: cached result for %s", content_hash)
             return disc
         try:
-            disc = self._lookup_api(content_hash)
+            disc = self._lookup_api(content_hash, audio)
         except LookupError_ as exc:
             log.warning("TheDiscDB API unavailable (%s); trying the data repository", exc)
             try:
@@ -472,9 +488,12 @@ class TheDiscDB:
         self._write_cache(disc.content_hash, disc)
         return total
 
-    def _lookup_api(self, content_hash: str) -> DbDisc | None:
+    MAX_RELEASES = 5                # the same disc in more releases than this: the first ones are compared
+
+    def _lookup_api(self, content_hash: str, audio=()) -> DbDisc | None:
         data = self._graphql(IDENTIFY_QUERY, {"h": content_hash}, IDENTIFY_TIMEOUT)
         nodes = (data.get("mediaItems") or {}).get("nodes") or []
+        found: list[tuple[DbDisc, str]] = []                    # (disc, the release's locale)
         for media in nodes:
             for rel in media.get("releases") or []:
                 for d in rel.get("discs") or []:
@@ -486,21 +505,54 @@ class TheDiscDB:
                                   disc_format=d.get("format") or "", source="api",
                                   release_slug=rel.get("slug") or "", disc_index=int(d.get("index") or 0),
                                   disc_count=len(rel.get("discs") or []))
-                    disc.titles = self._titles_for(disc, rel.get("slug") or "", int(d.get("index") or 1))
-                    return disc
-        return None
+                    found.append((disc, str(rel.get("locale") or "").lower()))
+                    break
+        if not found:
+            return None
+        disc = found[0][0]
+        if len(found) > 1:
+            disc = self._best_release(found[:self.MAX_RELEASES], audio)
+        if not disc.titles:
+            disc.titles = self._titles_for(disc, disc.release_slug, disc.disc_index or 1)
+        return disc
 
-    def _titles_for(self, disc: DbDisc, release_slug: str, disc_index: int) -> list[DbTitle]:
+    def _best_release(self, found: list[tuple[DbDisc, str]], audio) -> DbDisc:
+        """The same disc is sold in several releases: the one listed with the sound this disc has, then one
+        sold in a country of those languages, then TheDiscDB's first."""
+        want = {_lang2(a) for a in audio if a}
+        if not want:
+            return found[0][0]
+
+        def score(item):
+            disc, locale = item
+            langs: set[str] = set()
+            disc.titles = self._titles_for(disc, disc.release_slug, disc.disc_index or 1, langs, repo_only=True)
+            alike = len(want & langs) / len(want | langs) if langs else 0.0
+            return round(alike, 3), locale[:2] in want - {"en"}, bool(disc.titles)
+        scores = [score(f) for f in found]
+        best = max(range(len(found)), key=lambda i: (scores[i], -i))
+        log.info("TheDiscDB has this disc in %d releases (%s): %s fits its languages best", len(found),
+                 "; ".join(d.release or d.release_slug for d, _ in found), found[best][0].release or "the first")
+        return found[best][0]
+
+    def _titles_for(self, disc: DbDisc, release_slug: str, disc_index: int, langs: set[str] | None = None,
+                    repo_only: bool = False) -> list[DbTitle]:
+        """The disc's titles; the languages of their sound are added to `langs`."""
         kind = "series" if disc.media_type.lower() == "series" else "movie"
         folder = f"data/{kind}/{disc.media_title} ({disc.year})/{release_slug}"
         url = RAW_URL + urllib.parse.quote(f"{folder}/disc{disc_index:02d}.json")
         try:
             data = json.loads(self._get(url))
             if (data.get("ContentHash") or "").upper() == disc.content_hash:
+                if langs is not None:
+                    langs.update(_lang2(tr.get("LanguageCode")) for t in data.get("Titles") or []
+                                 for tr in t.get("Tracks") or [] if tr.get("Type") == "Audio" and tr.get("LanguageCode"))
                 return parse_repo_disc(data)
             log.debug("TheDiscDB: %s has a different ContentHash", url)
         except (LookupError_, ValueError) as exc:
             log.debug("TheDiscDB: disc file %s not usable: %s", url, exc)
+        if repo_only:
+            return []
         data = self._graphql(TITLES_QUERY, {"h": disc.content_hash}, TITLES_TIMEOUT)
         for media in (data.get("mediaItems") or {}).get("nodes") or []:
             for rel in media.get("releases") or []:

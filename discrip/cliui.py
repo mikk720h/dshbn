@@ -221,6 +221,27 @@ def confirm(prompt: str, default: bool = True) -> bool | None:
     return default if not answer else answer.lower().startswith(("y", "j"))
 
 
+def ask_film(label: str, duration: int | None, why: str, guesses) -> dict | None:
+    """Terminal: which film is this disc? One of the guesses, a name you type, or Enter to leave it."""
+    from discrip.progress import fmt_duration
+    if not sys.stdin or not sys.stdin.isatty():
+        return None
+    found = guesses()
+    if not found:
+        return None
+    print(f"\nWhich film is '{label}'" + (f" ({fmt_duration(duration)})" if duration else "") + f"? {why}")
+    for n, c in enumerate(found, 1):
+        print(f"  {n}  {c['name']} ({c.get('year') or '?'})" + (f", {c['minutes']} min" if c.get("minutes") else ""))
+    answer = (ask_text("Number, or type the film's name (Enter = leave it as it is)", "") or "").strip()
+    if not answer:
+        return None
+    if answer.isdigit() and 1 <= int(answer) <= len(found):
+        return found[int(answer) - 1]
+    from discrip.naming import movie_name
+    _, name, year = movie_name("{title} ({year})", override=answer)
+    return {"name": name, "year": year}
+
+
 def ask_editions(display: str, titles, suggested: dict[int, str]) -> dict[int, tuple[str, int]] | None:
     """Terminal: what each version of a film is, and its place in Jellyfin's list of versions."""
     from discrip.pipeline import EDITION_CHOICES

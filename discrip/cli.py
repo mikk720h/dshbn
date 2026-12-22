@@ -139,6 +139,11 @@ class TerminalUI(UI):
         self.finish()
         return cliui.ask_text(question, default)
 
+    def ask_film(self, label, duration, why, guesses):
+        from discrip import cliui
+        self.finish()
+        return cliui.ask_film(label, duration, why, guesses)
+
     def ask_editions(self, display, titles, suggested):
         from discrip import cliui
         self.finish()

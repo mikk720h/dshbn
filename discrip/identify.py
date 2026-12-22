@@ -109,6 +109,10 @@ def first_episode_from_db(cfg: Config, sc: "DiscScan", db_client: TheDiscDB | No
 SIZE_TOLERANCE = 0.02
 
 
+def _audio_languages(info: DiscInfo) -> set[str]:
+    return {s.lang for t in info.titles for s in t.streams if s.type == "audio" and s.lang}
+
+
 def size_differences(sc: "DiscScan") -> list[str]:
     """Titles whose size on this disc differs from TheDiscDB's (another release, or a disc that
     reads badly). Logged as warnings; returned as notes."""
@@ -179,7 +183,7 @@ def scan(cfg: Config, tool: Tool, source: str, extra: list[str], db_client: TheD
 
     if sc.content_hash and cfg.thediscdb.enabled:
         client = db_client or thediscdb_client(cfg)
-        sc.db = client.lookup(sc.content_hash, sc.label)
+        sc.db = client.lookup(sc.content_hash, sc.label, _audio_languages(sc.info))
         if sc.db:
             log.info("TheDiscDB: %s (%s), %s — %s [%s]", sc.db.media_title, sc.db.year, sc.db.release,
                      sc.db.disc_name, sc.db.source)

@@ -14,7 +14,7 @@ HAVE_GUI = (ROOT / "discrip" / "gui").is_dir() and importlib.util.find_spec("PyS
 ICON = ROOT / "packaging" / "discrip.ico"          # made by build.py
 icon = [str(ICON)] if ICON.exists() else None
 
-datas = [(str(ROOT / "config.example.toml"), ".")]
+datas = [(str(ROOT / "config.example.toml"), "."), (str(ROOT / "docs" / "GUIDE.md"), "docs")]   # Help → Guide
 if (ROOT / "discrip" / "presets").is_dir():         # the HandBrake presets "Set up this PC" loads
     datas.append((str(ROOT / "discrip" / "presets"), "discrip/presets"))
 # Only the Qt parts the GUI uses; keeps the build far smaller than "all of PySide6". QtMultimedia stays:

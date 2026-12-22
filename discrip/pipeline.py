@@ -47,6 +47,11 @@ class UI:
     def ask_text(self, question: str, default: str = "") -> str | None:
         return None
 
+    def ask_film(self, label: str, duration: int | None, why: str, guesses) -> dict | None:
+        """Which film is this disc? `guesses()` looks up at most three (as film_candidates gives them, plus
+        "minutes"). The one picked, one typed ({"name", "year"}), or None: nobody to ask, or keep the name."""
+        return None
+
     def ask_editions(self, display: str, titles: list, suggested: dict[int, str]) -> dict[int, tuple[str, int]] | None:
         """Several versions of one film: {title id: (version name, place in the list, 1 = first)}.
         `suggested` is each title's name to begin with. None = nobody to ask."""
@@ -85,6 +90,10 @@ class UI:
 
     def rip_started(self, label: str, index: int, total: int) -> None:
         pass
+
+    def rip_sizes(self, now: int, after: int) -> None:
+        """Bytes of what is ripped next and of everything after it on this disc (0, 0 = not known).
+        Comes right before the rip_started call it belongs to."""
 
     def disc_identified(self, name: str, year: int | None, kind: str, note: str = "") -> None:
         """What the disc is ("movie" / "tv"), e.g. to show its title and poster."""
@@ -619,6 +628,25 @@ def rip_tolerance(kind: str | None, duration: int | None) -> float:
     return max(5.0, (duration or 0) * 0.005)
 
 
+def _rip_sizes(sc, titles: list) -> tuple[int, int]:
+    """(bytes of titles[0], bytes of the rest) still to be read from the disc. Pieces of one long title are
+    one read; what the one-run rip already fetched is none; (0, 0) when a size isn't known."""
+    whole = {t.id: t for t in sc.info.titles}
+    ready = sc.stats.get("at_once") or {}
+    seen, sizes = set(), []
+    for t in titles:
+        tid = t.parent_id if isinstance(t, playlist.TitlePart) else t.id
+        if tid in seen or tid in ready:
+            sizes.append(0)
+            continue
+        seen.add(tid)
+        size = int(getattr(whole.get(tid, t), "size_bytes", 0) or 0)
+        if not size:
+            return 0, 0
+        sizes.append(size)
+    return (sizes[0], sum(sizes[1:])) if sizes else (0, 0)
+
+
 def rip_disc_at_once(cfg: Config, tools: Toolset, sc, titles: list, raw_dir: Path, extra: list[str],
                      ui: UI) -> dict:
     """A series DVD: every title in one MakeMKV run, instead of one run per episode. MakeMKV checks the
@@ -647,6 +675,8 @@ def rip_disc_at_once(cfg: Config, tools: Toolset, sc, titles: list, raw_dir: Pat
     check_cancel(ui)
     log.info("Ripping all %d titles of '%s' in one MakeMKV run (MakeMKV checks the disc once, not before every "
              "episode); %d of them are wanted", len(every), sc.label, len(wanted))
+    one_by_one = [t for t in titles if t not in wanted]
+    ui.rip_sizes(need, sum(_rip_sizes(sc, one_by_one)))
     ui.rip_started(f"All {len(wanted)} titles in one go", 1, len(titles))
     before = sc.stats.get("read_errors", 0)
     with _read_retries(cfg, cfg.makemkv.read_retries):
@@ -1083,9 +1113,10 @@ def find_other_films(cfg, ui, sc, pick, main_name: str) -> list[Film]:
     return films
 
 
-def backup_name(cfg, sc, pick):
+def backup_name(cfg, sc, pick, ui=None):
     """TheDiscDB doesn't know the disc: the film's real name and year from TMDB, then IMDb, by the
-    disc's name, checked against the main title's length. None when nothing fits."""
+    disc's name, checked against the main title's length. None when nothing fits. With `ui` you're asked
+    when it isn't sure (filmguess: three guesses with posters)."""
     from discrip import lookup
     query = clean_label(sc.label)
     duration = pick.titles[0].duration if pick.titles else None
@@ -1093,6 +1124,8 @@ def backup_name(cfg, sc, pick):
     glued = series.show_variants(sc.label)[1:]       # 'ALIENUS': a region code glued to the name
     if not found and glued:
         found = lookup.find_movie(cfg, glued[0], duration)
+        if found and found.clue == "name":
+            found.clue = "region"
     letters = label_initials(sc.label)               # 'JD_MTM_EURO': Jeff Dunham: Minding the Monsters
     if not found and letters:
         found = lookup.find_by_initials(cfg, letters, duration)
@@ -1103,7 +1136,10 @@ def backup_name(cfg, sc, pick):
         log.info("Name from %s: %s (%s)%s", found.source, found.name, found.year or "year unknown",
                  f", {found.minutes} min" if found.minutes else "")
     elif query:
-        log.info("TMDB/IMDb know no film called %r of this length: named after the disc", query)
+        log.info("TMDB/IMDb know no film called %r of this length%s", query, "" if ui else ": named after the disc")
+    if ui is not None:
+        from discrip import filmguess
+        found = filmguess.settle(cfg, ui, sc, found, duration, _disc_key(sc))
     return found
 
 
@@ -1173,7 +1209,7 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
     db = sc.db
     name, name_year = pick.name or (db.media_title if db else ""), pick.year or (db.year if db else None)
     if not name and not opts.name:
-        found = backup_name(cfg, sc, pick)
+        found = backup_name(cfg, sc, pick, ui)
         if found:
             name, name_year = found.name, found.year
     display, title_name, year = movie_name(cfg.behavior.naming, override=opts.name, year_override=opts.year,
@@ -1260,6 +1296,7 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
         if o["name"] and (o["name"], o["year"]) != shown:      # the next film: its name and poster
             shown = (o["name"], o["year"])
             ui.disc_identified(o["name"], o["year"], "movie", o["note"])
+        ui.rip_sizes(*_rip_sizes(sc, [x["title"] for x in outputs[i - 1:]]))
         ui.rip_started(f"{o['display']} (title {title.id})", i, len(outputs))
         try:
             raw, choice = _rip_and_verify(cfg, tools, sc, title, raw_dir, extra, ui, choices[title.id])
@@ -1599,6 +1636,28 @@ def _rip_again(ui, sc, episodes, result) -> bool:
     return bool(again)
 
 
+def wrong_box_disc(sc, session) -> str:
+    """The show's box goes in disc by disc: why this one looks like the wrong disc ("" = it fits, or nobody
+    can tell). Numbers from TheDiscDB are compared with each other, else the ones in the discs' names."""
+    from discrip.filmlength import label_disc
+    discs = [d for d in session.discs.values() if not d.get("forgotten")]
+    n = sc.db.disc_index if sc.db and sc.db.disc_count >= 2 else 0
+    done = {d["disc"] for d in discs if d.get("disc")} if n else set()
+    if not done:
+        n = label_disc(sc.label) or 0
+        done = {x for x in (label_disc(d.get("label", "")) for d in discs) if x}
+    if not n or not done:
+        return ""
+    who = f"{session.show} season {session.season}"
+    if n in done:
+        return f"This looks like disc {n} of {who}, and another disc {n} was ripped already"
+    missing = [i for i in range(max(done) + 1, n)]
+    if not missing:
+        return ""                                   # the next one, or one that was left out before
+    which = f"disc {missing[0]} hasn't" if len(missing) == 1 else f"discs {missing[0]} to {missing[-1]} haven't"
+    return f"This is disc {n} of {who}, but {which} been ripped yet"
+
+
 def _fill_gaps(ui, sc, session, plans, gaps, had_eps, result) -> bool:
     """A disc ripped before goes in again while episodes are missing from your library: offer to rip
     only those (the rest is unticked, so the review shows it). False = don't rip the disc."""
@@ -1649,6 +1708,15 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
                      "it" if len(gaps) == 1 else "them")
         elif not _rip_again(ui, sc, had_eps, result):
             return result
+    odd_disc = "" if again_plans or session.has_disc(key) else wrong_box_disc(sc, session)
+    if odd_disc:
+        numbers = "" if sc.db else " Its episode numbers would go on from the last disc you ripped."
+        if ui.confirm(f"{odd_disc}.{numbers} Rip this disc anyway?", default=True) is False:
+            result.skipped = "not the disc you wanted from the box"
+            log.info("'%s' not ripped: %s", sc.label, odd_disc)
+            return result
+        log.warning("'%s': %s", sc.label, odd_disc)
+        result.warning = odd_disc
 
     ui.disc_details({"found": "TheDiscDB" if sc.db else "TMDB" if session.tmdb_id else "the disc's name",
                      "language": tracks.lang_name(session.original_language) if session.original_language else "",
@@ -1785,6 +1853,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
     rip_disc_at_once(cfg, tools, sc, [p.title for p in todo], raw_dir, extra, ui)
     for i, plan in enumerate(todo, 1):
         film = films.get(plan.title.id)
+        ui.rip_sizes(*_rip_sizes(sc, [p.title for p in todo[i - 1:]]))
         if film:
             dst = film["dst"]
             if film["name"]:
@@ -1889,7 +1958,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
     if sc.db and sc.db.disc_count >= 2 and sc.db.disc_index == sc.db.disc_count:
         result.last_disc = True
     if not skipped_plans and sc.db and sc.db.disc_count >= 2 and sc.db.disc_index == sc.db.disc_count:  # the box's last disc
-        result.warning = series.last_disc_warning(session)
+        result.warning = series.last_disc_warning(session) or result.warning
         if result.warning:
             log.warning("'%s': %s", sc.label, result.warning)
     if hold:
@@ -2303,6 +2372,7 @@ def remember_film(cfg: Config, job, choice: dict) -> None:
     film's when the job is one."""
     if not getattr(job, "disc_key", "") or not getattr(job, "title_key", ""):
         return
+    from discrip import filmguess
     known = KnownDiscs(cfg.state_dir / "known_discs.json")
     content_hash = None if job.disc_key.startswith("label:") else job.disc_key
     label = job.disc_key[6:] if content_hash is None else ""
@@ -2319,6 +2389,7 @@ def remember_film(cfg: Config, job, choice: dict) -> None:
         if not any(same(t) for t in entry.get("titles", [])):
             entry["titles"] = [this]
         entry.update(name=choice["name"], year=choice.get("year"), source="wrong film")
+        filmguess.Clues(cfg.state_dir).corrected(job.disc_key, choice["name"])     # that clue is trusted less
     entry.setdefault("films", films)
     known.put(content_hash, entry.get("label") or label, entry)
     log.info("  this disc is remembered as %s (%s)", choice["name"], choice.get("year") or "year unknown")

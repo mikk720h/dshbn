@@ -21,6 +21,7 @@ class Bridge(QObject):
     rip_label = Signal(str)
     rip_progress = Signal(float, str)
     rip_eta = Signal(object)                          # seconds left (drive pauses counted) or None
+    rip_sizes = Signal(object)                        # (bytes of this title, bytes of the ones after it)
     encode_progress = Signal(str, str, float, str, object)   # job id, label, fraction, status, eta
     queue_changed = Signal()
     request = Signal(object)                          # Request
@@ -69,6 +70,14 @@ class GuiUI(UI):
     def ask_text(self, question, default=""):
         return self._ask("text", question, default)
 
+    def ask_film(self, label, duration, why, guesses):
+        if not self.interactive or self.stop.is_set():
+            return None
+        found = guesses()
+        return self._ask("film", label, duration, why, found, self.find_films) if found else None
+
+    find_films = None                                 # the window's film search, for "None of these"
+
     def ask_editions(self, display, titles, suggested):
         return self._ask("editions", display, titles, suggested)
 
@@ -89,6 +98,9 @@ class GuiUI(UI):
 
     def disc_details(self, details):
         self.bridge.details.emit(dict(details))
+
+    def rip_sizes(self, now, after):
+        self.bridge.rip_sizes.emit((now, after))
 
     def rip_started(self, label, index, total):
         self.bridge.rip_label.emit(f"Ripping {label}" + (f"  ({index}/{total})" if total > 1 else ""))

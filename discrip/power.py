@@ -62,6 +62,50 @@ class keep_awake:
         return False
 
 
+class RestartGuard:
+    """Windows asks every program before it restarts or shuts down. While DiscRip works it answers "not
+    now", and Windows shows the reason. A restart that is forced (some Windows updates) or a "Restart
+    anyway" click can't be stopped by any program."""
+
+    def __init__(self):
+        self.reason = ""
+        self._hwnd = 0
+
+    @property
+    def active(self) -> bool:
+        return bool(self.reason)
+
+    def hold(self, hwnd: int, reason: str) -> None:
+        """`reason`: what the PC would interrupt; "" lets Windows restart again. Call from the thread that
+        made the window."""
+        if reason == self.reason and hwnd == self._hwnd:
+            return
+        if sys.platform == "win32":
+            import ctypes
+            from ctypes import wintypes
+            user32 = ctypes.WinDLL("user32")
+            user32.ShutdownBlockReasonCreate.argtypes = [wintypes.HWND, wintypes.LPCWSTR]
+            user32.ShutdownBlockReasonDestroy.argtypes = [wintypes.HWND]
+            if self.reason:
+                user32.ShutdownBlockReasonDestroy(self._hwnd)
+            if reason and not user32.ShutdownBlockReasonCreate(hwnd, reason):
+                log.debug("Windows didn't take the reason to wait with a restart")
+        self.reason, self._hwnd = reason, hwnd
+
+
+def restart_waiting() -> bool:
+    """A Windows update has been installed and waits for a restart."""
+    if sys.platform != "win32":
+        return False
+    import winreg
+    path = r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired"
+    try:
+        winreg.CloseKey(winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY))
+        return True
+    except OSError:
+        return False
+
+
 def schedule_shutdown(delay: int = DELAY, message: str = MESSAGE) -> bool:
     if sys.platform == "win32":
         cmd = ["shutdown", "/s", "/t", str(delay), "/c", message]

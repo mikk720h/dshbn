@@ -171,6 +171,24 @@ def disc_icon(size: int | None = None) -> QIcon:
     return icon
 
 
+def save_icon(path: Path) -> Path:
+    """DiscRip's icon as an .ico file with every size Windows uses."""
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    from discrip.shortcut import ico_bytes
+    pngs = {}
+    for size in ICON_SIZES:
+        data = QByteArray()
+        buf = QBuffer(data)
+        buf.open(QIODevice.WriteOnly)
+        _disc_pixmap(size).save(buf, "PNG")
+        pngs[size] = bytes(data)
+    ico = ico_bytes(pngs)
+    if not path.is_file() or path.read_bytes() != ico:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(ico)
+    return path
+
+
 class _LetTextShrink(QObject):
     """Long text (a file path, a log line, an episode name) never makes the window wider than the screen.
 
@@ -236,13 +254,17 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, self.poll_drives)
         QTimer.singleShot(8000, self.check_updates)             # at most once a week, quietly
         self._self_update = None                                # a newer DiscRip on GitHub (selfupdate.Update)
+        from discrip import power
+        self._restart_guard = power.RestartGuard()              # asks Windows to wait with a restart
+        self._version_checked = False                           # GitHub answered: this is the newest, or there's more
+        self._show_version()
         self._update_on_quit = False                            # update DiscRip's folder when it closes
         self.restart_after = False                              # start DiscRip again once it has closed
         self._started_on = None                                 # the commit this DiscRip was started from
         threading.Thread(target=self._note_commit, name="commit", daemon=True).start()
         QTimer.singleShot(12000, self.look_for_update)
         self.self_update_timer = QTimer(self)
-        self.self_update_timer.timeout.connect(self.look_for_update)
+        self.self_update_timer.timeout.connect(lambda: self.look_for_update())
         self.self_update_timer.start(3 * 3600 * 1000)          # and every 3 hours
         QTimer.singleShot(3000, self._prune_posters)            # posters older than a day go
         QTimer.singleShot(1500, self._offer_watch_again)        # Watch was cut off (a crash, a power cut)
@@ -430,6 +452,8 @@ class MainWindow(QMainWindow):
         for c in range(5):                     # Status, Name, Length, Size, Encoded fit their text
             hh.setSectionResizeMode(c, QHeaderView.ResizeToContents)
         hh.setSectionResizeMode(5, QHeaderView.Stretch)      # Destination takes the rest
+        from discrip.gui.queueinfo import COLUMNS_FILE, ColumnChooser
+        self.queue_columns = ColumnChooser(self.queue_table, "queue", self.cfg.state_dir / COLUMNS_FILE)
         ql.addLayout(self._build_queue_filter())
         ql.addWidget(self.queue_table)
         from discrip.gui.resizing import FlowLayout
@@ -589,13 +613,15 @@ class MainWindow(QMainWindow):
                           ("Check for tool &updates…", lambda: self.check_updates(quiet=False)),
                           ("Set up this &PC…", self.setup_pc)))
         repo = "https://github.com/mikk720h/dshbn"
-        add("&Help", (("&Project page", lambda: QDesktopServices.openUrl(QUrl(repo))),
+        add("&Help", (("&Guide\tF1", self.show_guide), (None, None),
+                      ("&Project page", lambda: QDesktopServices.openUrl(QUrl(repo))),
                       ("&New versions", lambda: QDesktopServices.openUrl(QUrl(repo + "/releases"))),
                       ("&Report a problem", lambda: QDesktopServices.openUrl(QUrl(repo + "/issues"))),
                       (None, None), ("&Close and install new things", self.install_new_things),
+                      ("Put DiscRip on the &desktop", self.put_on_desktop),
                       (None, None), ("&Keyboard shortcuts…", self.show_shortcuts)))
         self.studio_menu_buttons = []
-        at = self._studio_header.indexOf(self._studio_name) + 1
+        at = self._studio_header.indexOf(self.version_btn) + 1
         for i, a in enumerate(bar.actions()):
             b = QToolButton()
             b.setText(a.text())
@@ -610,7 +636,7 @@ class MainWindow(QMainWindow):
 
     # Keys that work anywhere in the window (shown in the menus too). A plain letter would go off while you type
     # in a box, so they all hold Ctrl; Delete only works while the encode queue has the focus.
-    SHORTCUTS = (("Ctrl+R", "Rip disc"), ("Ctrl+W", "Watch on / off"), ("Ctrl+P", "Pause / Resume"),
+    SHORTCUTS = (("F1", "The guide"), ("Ctrl+R", "Rip disc"), ("Ctrl+W", "Watch on / off"), ("Ctrl+P", "Pause / Resume"),
                  ("Ctrl+,", "Settings"), ("Ctrl+N", "Notes"), ("Ctrl+1 … Ctrl+6", "Go to a tab"),
                  ("Ctrl+F", "Search the encode queue"),
                  ("Delete", "Remove the selected encode from the queue"), ("Ctrl+Q", "Quit"))
@@ -633,6 +659,7 @@ class MainWindow(QMainWindow):
         key("Ctrl+,", self.open_settings)
         key("Ctrl+N", self.show_notes)
         key("Ctrl+Q", self.quit_app)
+        key("F1", self.show_guide)
         key("Ctrl+F", self._focus_queue_search)
         for n in range(1, 10):
             key(f"Ctrl+{n}", lambda i=n - 1: self.tabs.setCurrentIndex(i) if i < self.tabs.count() else None)
@@ -659,6 +686,41 @@ class MainWindow(QMainWindow):
         self._notes.show()
         self._notes.raise_()
         self._notes.activateWindow()
+
+    def put_on_desktop(self):
+        """Help → Put DiscRip on the desktop: a shortcut with DiscRip's icon."""
+        from discrip import shortcut
+        try:
+            problem = shortcut.make(shortcut.icon_file(save_icon))
+        except OSError as exc:
+            problem = str(exc)
+        if problem:
+            QMessageBox.warning(self, "Put DiscRip on the desktop", f"The shortcut couldn't be made: {problem}")
+        else:
+            QMessageBox.information(self, "Put DiscRip on the desktop",
+                                    "Start DiscRip is on your desktop. Double-click it to open DiscRip.")
+
+    def make_start_file(self):
+        """Start DiscRip with the icon, in DiscRip's own folder (in the background, at every start)."""
+        from discrip import shortcut
+        if sys.platform != "win32" or shortcut.target() is None or getattr(sys, "frozen", False):
+            return
+        try:
+            icon = shortcut.icon_file(save_icon)
+        except OSError as exc:
+            log.info("DiscRip's icon couldn't be saved: %s", exc)
+            return
+        threading.Thread(target=shortcut.beside_program, args=(icon,), name="shortcut", daemon=True).start()
+
+    def show_guide(self):
+        """Help → Guide (F1): the whole guide in a window, with chapters and search."""
+        from discrip.gui.guide import GuideWindow
+        if getattr(self, "_guide", None) is None:
+            self._guide = GuideWindow(self)
+        self._guide.show()
+        self._guide.raise_()
+        self._guide.activateWindow()
+        self._guide.search.setFocus()
 
     def show_about(self):
         from discrip.gui.dialogs import AboutDialog
@@ -720,7 +782,13 @@ class MainWindow(QMainWindow):
             from discrip.gui.newview import StatRow
             if head == "Ripping":                       # Speed · Time left · Re-reads · Started
                 self.rip_stats = StatRow(["Speed", "Time left", "Re-reads", "Started"])
+                self.rip_stats.values["Time left"].setToolTip("For the title being ripped now")
+                self.rip_disc_left = QLabel("")         # a line of its own: a fifth number made the window too wide
+                self.rip_disc_left.setToolTip("Everything still to be ripped from this disc. The time is a guess "
+                                              "from the speed so far.")
+                self.rip_disc_left.setVisible(False)
                 texts.addWidget(self.rip_stats)
+                texts.addWidget(self.rip_disc_left)
             else:                                       # Speed · Time left · Size
                 self.enc_stats = StatRow(["Speed", "Time left", "Size"])
                 texts.addWidget(self.enc_stats)
@@ -930,7 +998,14 @@ class MainWindow(QMainWindow):
         f.setBold(True)
         name.setFont(f)
         h.addWidget(name)
-        self._studio_name = name                         # the menus go right after it
+        self._studio_name = name
+        self.version_btn = QPushButton("")               # which DiscRip this is; the menus go right after it
+        self.version_btn.setFlat(True)
+        self.version_btn.setCursor(Qt.PointingHandCursor)
+        self.version_btn.setStyleSheet("QPushButton { border: none; padding: 2px 4px; "
+                                       "color: palette(placeholder-text); }")
+        self.version_btn.clicked.connect(self._version_clicked)
+        h.addWidget(self.version_btn)
         h.addStretch()
         self.studio_status = QLabel("")                  # Watching drive E: / Ripping / Encoding / Idle
         self.studio_status.setObjectName("chip")
@@ -1258,7 +1333,7 @@ class MainWindow(QMainWindow):
         self.tonight_card.setVisible(True)
         mine = self._disc_jobs(jobs) if d else []
         if d is not None and d.get("stage") in ("scan", "rip"):
-            eta = getattr(self, "_rip_left", None)
+            eta = getattr(self, "_disc_left", (0, None))[1] or getattr(self, "_rip_left", None)
             rip_end = now + eta if eta else None
         else:
             made = [t for t in (stamp(getattr(j, "created", "")) for j in mine) if t]
@@ -1713,6 +1788,7 @@ class MainWindow(QMainWindow):
         b.rip_label.connect(self.rip_label.setText)
         b.rip_progress.connect(self.on_rip_progress)
         b.rip_eta.connect(self.on_rip_eta)
+        b.rip_sizes.connect(self.on_rip_sizes)
         b.encode_progress.connect(self.on_encode_progress)
         b.queue_changed.connect(self.refresh_queue)
         b.request.connect(self.on_request)
@@ -1786,6 +1862,10 @@ class MainWindow(QMainWindow):
                 from ctypes import wintypes
                 msg = wintypes.MSG.from_address(int(message))
                 # WM_DEVICECHANGE, DBT_DEVICEARRIVAL / DBT_DEVICEREMOVECOMPLETE, a volume (DBT_DEVTYP_VOLUME)
+                if msg.message == 0x0011 and self._restart_guard.active:      # WM_QUERYENDSESSION: not now
+                    log.warning("Windows wanted to restart or shut down; DiscRip asked it to wait (%s).",
+                                self._restart_guard.reason)
+                    return True, 0
                 if msg.message == 0x0219 and msg.wParam in (0x8000, 0x8004) and msg.lParam:
                     if ctypes.c_uint32.from_address(msg.lParam + 4).value == 2:
                         self.poll_timer.start(2000)    # a moment for the drive to settle; repeats coalesce
@@ -1980,6 +2060,7 @@ class MainWindow(QMainWindow):
             return
         self.stop.clear()
         ui = GuiUI(self.bridge, self.stop, interactive=True)
+        ui.find_films = lambda query: pipeline.film_candidates(self.cfg, query)
         opts = pipeline.RipOptions(source=source or self.source, mode=self.mode,
                                    extra_languages=list(self.extra_languages), subtitle_pick=list(self.subtitle_pick),
                                    episodes=self.episodes_spin.value(),
@@ -2041,12 +2122,14 @@ class MainWindow(QMainWindow):
         left = ""
         if status.startswith("Scanning"):
             self._rip_eta.reset()
+            self._rip_sizes, self._disc_left = (0, 0), (0, None)      # another disc
         else:
             eta = self._rip_eta.update(fraction)
             known = getattr(self, "_rip_known_eta", None)
             if known is not None:           # from the rip itself: drive pauses counted
                 eta = known
-            self._rip_left = eta            # for Tonight in the studio window
+            self._rip_left = eta            # this title
+            self._count_disc_left(fraction, eta)
             if eta is not None and fraction < 1.0:
                 from datetime import datetime, timedelta
                 end = datetime.now() + timedelta(seconds=eta)
@@ -2062,6 +2145,29 @@ class MainWindow(QMainWindow):
             self._show_rip_stats(status, rereading)
         self._rip_fraction = fraction
         self._refresh_disc_tab()
+
+    def on_rip_sizes(self, sizes):
+        """A title starts: its size, and that of the titles after it on this disc."""
+        self._rip_sizes, self._disc_left = tuple(sizes), (sum(sizes), None)
+
+    def _count_disc_left(self, fraction: float, eta: float | None):
+        """How much of the whole disc is left: (bytes, seconds or None). The titles still to come are
+        expected to read as fast as this one."""
+        now, after = getattr(self, "_rip_sizes", (0, 0))
+        mine = now * (1 - max(0.0, min(1.0, fraction)))
+        if eta and mine and 0.01 < fraction < 0.99:
+            self._rip_pace = eta / mine                 # seconds per byte
+        pace = getattr(self, "_rip_pace", None)
+        known = eta if after == 0 else (eta or 0) + after * pace if pace and (eta or not mine) else None
+        self._disc_left = (int(mine + after), known)
+
+    def _disc_left_text(self) -> str:
+        """'12.3 GB · 25 min': what is left of the whole disc ('' when its sizes aren't known)."""
+        from discrip.gui.newview import fmt_size
+        size, seconds = getattr(self, "_disc_left", (0, None))
+        if not size:
+            return ""
+        return fmt_size(size) + (f" · about {fmt_duration(seconds)}" if seconds else "")
 
     def _ripped_bytes(self):
         """(title id, bytes read of it so far) for the title being ripped: MakeMKV's progress times the
@@ -2093,6 +2199,9 @@ class MainWindow(QMainWindow):
         times = times_speed(bps, getattr(self, "_disc_details", {}).get("format", ""))
         left = getattr(self, "_rip_left", None)
         since = (self._disc or {}).get("since", "")
+        disc_left = self._disc_left_text()
+        self.rip_disc_left.setText(f"Left on the disc: {disc_left}")
+        self.rip_disc_left.setVisible(bool(disc_left))
         self.rip_stats.show_values({"Speed": speed + (f" · {times}" if times else ""),
                                     "Time left": fmt_duration(left) if left else "",
                                     "Re-reads": str(getattr(self, "_rereads", 0)),
@@ -2170,6 +2279,7 @@ class MainWindow(QMainWindow):
             self.watch_btn.setText("Watching…")
             self.last_disc_btn.setChecked(False)
             self.last_disc_btn.setVisible(True)
+            self._warn_restart_waiting()
             ui = GuiUI(self.bridge, self.stop, interactive=False)
             cfg, tools, queue, bridge, source, mode = self.cfg, self.tools, self.queue, self.bridge, self.source, self.mode
 
@@ -2349,6 +2459,10 @@ class MainWindow(QMainWindow):
                 question, default = req.args
                 text, ok = QInputDialog.getText(self, "DiscRip", question, text=default)
                 req.result = text if ok else None
+            elif req.kind == "film":
+                from discrip.gui.filmdialog import FilmGuessDialog
+                d = FilmGuessDialog(*req.args, parent=self)
+                req.result = d.choice() if d.exec() == QDialog.Accepted else None
             elif req.kind == "editions":
                 d = EditionsDialog(*req.args, parent=self)
                 req.result = d.answer() if d.exec() == QDialog.Accepted else None
@@ -2512,16 +2626,22 @@ class MainWindow(QMainWindow):
             self.worker.cfg, self.worker.tools = self.cfg, self.tools
         self._report_tools()
 
-    def look_for_update(self):
+    def look_for_update(self, asked: bool = False):
         """Is a newer DiscRip on GitHub? Asked in the background; the answer is offered when you close
-        DiscRip ("Update and restart")."""
+        DiscRip ("Update and restart"). `asked`: you clicked the version, so look whatever Settings says."""
         from discrip import selfupdate
-        if (not self.cfg.behavior.check_updates or selfupdate.source_dir() is None
+        if (not (asked or self.cfg.behavior.check_updates) or selfupdate.source_dir() is None
                 or getattr(self, "_looking_for_update", False)):
             return
         self._looking_for_update = True
         result = {}
-        t = threading.Thread(target=lambda: result.update(found=selfupdate.check()), name="selfupdate", daemon=True)
+
+        def work():
+            found, problem = selfupdate.look()
+            if problem:
+                log.info("Update check: %s", problem)
+            result.update(found=found, problem=problem)
+        t = threading.Thread(target=work, name="selfupdate", daemon=True)
         t.start()
 
         def poll():
@@ -2533,7 +2653,36 @@ class MainWindow(QMainWindow):
             if found is not None and (self._self_update is None or self._self_update.latest != found.latest):
                 log.info("%s Close DiscRip and pick Update and restart to get it.", found.text())
             self._self_update = found
+            self._version_checked = not result.get("problem", "it stopped")
+            self._show_version()
         QTimer.singleShot(500, poll)
+
+    def _show_version(self):
+        """Beside the name: which DiscRip this is, and whether GitHub has a newer one. It only says
+        "newest" when GitHub was really asked."""
+        from discrip import __version__
+        if self._self_update is not None:
+            text, tip = "new version ready", f"{self._self_update.text()}\nClick to close DiscRip and install it."
+        elif self._version_checked:
+            text, tip = "newest", "This is the newest DiscRip on GitHub. Click to look again."
+        else:
+            text, tip = "", "Click to see whether GitHub has a newer DiscRip."
+        self.version_btn.setText(f"v{__version__}" + (f" · {text}" if text else ""))
+        self.version_btn.setToolTip(tip)
+
+    def _version_clicked(self):
+        from discrip import __version__, selfupdate
+        if self._self_update is not None:
+            if QMessageBox.question(self, "New version", f"{self._self_update.text()}\n\nClose DiscRip, install it "
+                                    "and open again?") == QMessageBox.Yes:
+                self.install_new_things()
+        elif selfupdate.source_dir() is None:            # the built program: GitHub's page has the new ones
+            from PySide6.QtCore import QUrl
+            from PySide6.QtGui import QDesktopServices
+            QDesktopServices.openUrl(QUrl(selfupdate.RELEASES))
+        else:
+            self.version_btn.setText(f"v{__version__} · looking…")
+            self.look_for_update(asked=True)
 
     def _note_commit(self):
         from discrip import selfupdate
@@ -3550,9 +3699,10 @@ class MainWindow(QMainWindow):
         self._raw_sizes: dict = {}       # job id -> size of a rip that can't change any more
         return bar
 
-    def _queue_cells(self, j):
-        """(cells, status colour, tooltips) of one encode's row."""
+    def _queue_cells(self, j, ahead: int = 0):
+        """(cells, status colour, tooltips) of one encode's row; `ahead`: how many are encoded before it."""
         from discrip.gui import newview
+        from discrip.gui.queueinfo import status_tip
         info = j.error if j.status == FAILED else (j.flag or ("naming waits for review" if j.review else ""))
         if j.xxx == "wanted" and j.status != FAILED:
             info = "; ".join(x for x in (info, "XXX warning is added after the encode") if x)
@@ -3564,6 +3714,8 @@ class MainWindow(QMainWindow):
         if enc and raw:
             tips[4] = (f"{enc / raw * 100:.0f}% of the {newview.fmt_size(raw)} rip"
                        + (" (written so far)" if j.status == RUNNING else ""))
+        tips[0] = status_tip(j, ahead=ahead, paused=proc.user_paused(), disc_first=self.queue.is_ripping
+                             and not self.cfg.behavior.encode_while_ripping)
         for c in (1, 5, 6):
             tips[c] = cells[c]                  # the whole text, when the column cuts it short
         return cells, STATUS_COLORS.get(j.status, "#000"), tuple(tips)
@@ -3576,6 +3728,7 @@ class MainWindow(QMainWindow):
         del rows[len(jobs):]
         rows.extend([None] * (len(jobs) - len(rows)))
         cache = self.__dict__.setdefault("_done_cells", {})
+        ahead = 0                                # unfinished encodes above this row
         for r, j in enumerate(jobs):
             if j.status in (DONE, FAILED):       # a finished encode's row only changes when you change it
                 key = (j.status, j.label, j.dst, j.flag, j.error, j.review, j.xxx, j.raw_size, j.expected_duration)
@@ -3585,14 +3738,15 @@ class MainWindow(QMainWindow):
                 cells, colour, tips = hit[1]
             else:
                 cache.pop(j.id, None)
-                cells, colour, tips = self._queue_cells(j)
+                cells, colour, tips = self._queue_cells(j, ahead)
+                ahead += j.status in (RUNNING, PENDING)
             now = (j.id, cells, colour, tips)
             if rows[r] == now:
                 continue                         # nothing changed in this row
             old = rows[r]
             for c, v in enumerate(cells):
                 if old is not None and old[0] == j.id and old[1][c] == v and old[3][c] == tips[c] \
-                        and (c or old[2] == colour):
+                        and old[2] == colour:
                     continue
                 it = table.item(r, c)
                 if it is None:
@@ -3606,6 +3760,10 @@ class MainWindow(QMainWindow):
                 if c == 0:
                     it.setForeground(QColor(colour))
                     it.setData(Qt.UserRole, j.id)
+                elif j.status == FAILED:         # the whole row, so it stands out in a long list
+                    it.setForeground(QColor(colour))
+                else:
+                    it.setData(Qt.ForegroundRole, None)
             rows[r] = now
         self._filter_queue(jobs)
 
@@ -3641,7 +3799,28 @@ class MainWindow(QMainWindow):
                 table.setRowHidden(r, hide)
                 hidden[r] = hide
 
+    def _hold_windows(self):
+        """While something rips or encodes, ask Windows to wait with a restart (Settings: keep the PC awake)."""
+        ripping = self.rip_thread is not None and self.rip_thread.is_alive() and \
+            (not self.watching or self.queue.is_ripping)
+        encoding = bool(self.worker and self.worker.busy)
+        what = " and ".join(w for w, on in (("ripping a disc", ripping), ("encoding", encoding)) if on)
+        reason = f"DiscRip is {what}. Restarting now would interrupt it." \
+            if what and self.cfg.behavior.keep_awake and not self._quitting else ""
+        self._restart_guard.hold(int(self.winId()), reason)
+
+    def _warn_restart_waiting(self):
+        """Before a long unattended run: Windows may force a restart for an update that is already in."""
+        from discrip import power
+        if not power.restart_waiting():
+            return
+        text = ("Windows has installed an update and wants to restart. DiscRip asks it to wait, but Windows can "
+                "force it. Restart the PC first if this is going to run through the night.")
+        log.warning("%s", text)
+        self.bridge.notify.emit("Windows wants to restart", text)
+
     def refresh_queue(self):
+        self._hold_windows()
         self._check_update_when_done()
         jobs = list(self.queue.jobs)
         self._fill_queue_table(jobs)
@@ -4094,6 +4273,7 @@ class MainWindow(QMainWindow):
                 self.set_poster_size(self.rip_poster.width())      # the boxes' heights are worked out again
         if hasattr(self, "studio_status"):
             self.studio_status.setVisible(w >= self.NARROWER)
+            self.version_btn.setVisible(w >= self.NARROW)
         if hasattr(self, "studio_cpu") and w < self.NARROWER:
             self.studio_cpu.hide()                      # shown again by the next refresh when there's room
 

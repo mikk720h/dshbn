@@ -207,7 +207,7 @@ def tmdb_show_name(api_key: str, show: str, fetch: Callable | None = None) -> st
     return _tmdb_show_match(api_key, show, fetch) or show
 
 
-def _tmdb_show_match(api_key: str, show: str, fetch: Callable | None = None) -> str:
+def _tmdb_show_match(api_key: str, show: str, fetch: Callable | None = None, langs=()) -> str:
     """TMDB's name of the show called `show` (any spelling: 'KyleXY'), '' when TMDB has none."""
     if not api_key or not show:
         return ""
@@ -222,6 +222,11 @@ def _tmdb_show_match(api_key: str, show: str, fetch: Callable | None = None) -> 
     for r in results[:5]:
         if same_show(r.get("name") or "", show):
             return r["name"]
+    from discrip.lookup import tmdb_by_local_title     # sold under a Danish title
+    for d in tmdb_by_local_title(api_key, show, "tv", fetch, langs):
+        name = local_name(d["name"], d.get("original_name") or "", d.get("original_language") or "", langs)
+        log.info("%r is what the show %s is called in one of your languages", show, name)
+        return name
     return ""
 
 
@@ -268,9 +273,10 @@ def show_variants(label: str) -> list[str]:
 def known_show(label: str, api_key: str = "", cfg=None, fetch: Callable | None = None) -> str:
     """The show's name as TMDB (or IMDb) writes it, trying each reading of the label
     (show_variants); the label's own reading when neither knows any of them."""
-    variants = show_variants(label)
+    from discrip.lookup import _langs
+    variants, langs = show_variants(label), _langs(cfg)
     for v in variants:
-        found = _tmdb_show_match(api_key, v, fetch)
+        found = _tmdb_show_match(api_key, v, fetch, langs)
         if found:
             if v != variants[0]:
                 log.info("The disc name %r is the show %r (TMDB)", label, found)

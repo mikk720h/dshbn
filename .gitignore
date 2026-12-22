@@ -14,3 +14,7 @@ makemkvcon*.exe
 packaging/discrip.ico
 .discrip-copy.json
 .discrip-backup/
+
+# made by DiscRip for the PC it runs on (discrip/shortcut.py)
+Start DiscRip.lnk
+DiscRip.ico

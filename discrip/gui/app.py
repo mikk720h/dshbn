@@ -25,6 +25,7 @@ def run(cfg: Config) -> int:
     win = MainWindow(cfg)
     win.show()
     _first.window = win
+    QTimer.singleShot(2000, win.make_start_file)
 
     # Ctrl+C / SIGTERM / logout: shut down cleanly (kill children, restore MakeMKV settings,
     # re-queue a running encode). Python only sees signals while it runs code, so a tiny timer

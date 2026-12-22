@@ -1,0 +1,174 @@
+"""Queue columns to hide, failed rows in red, statuses explained, the version by the name, what is left of
+the disc, the guide's window and asking Windows to wait with a restart."""
+
+import json
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from tests.test_window_fit import HAVE_QT, WindowFitTests as _Base
+
+if HAVE_QT:
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QMessageBox
+
+from discrip import pipeline, playlist, power
+from discrip.jobqueue import DONE, FAILED, PENDING, RUNNING, Job
+
+
+def job(label, status=PENDING, **kw):
+    j = Job(src="/none/a.mkv", dst=f"/none/{label}.mkv", preset_file="p", preset_name="n", label=label, **kw)
+    j.status = status
+    return j
+
+
+@unittest.skipUnless(HAVE_QT, "PySide6 not installed")
+class WindowIdeasTests(_Base):
+    def with_jobs(self, *jobs):
+        win = self.open()
+        win.queue.jobs[:] = jobs
+        win.refresh_queue()
+        return win
+
+    def test_hidden_columns_are_remembered(self):
+        win = self.open()
+        menu = win.queue_columns.menu()
+        acts = {a.text(): a for a in menu.actions()}
+        self.assertFalse(acts["Name"].isEnabled())           # the name always stays
+        acts["Size"].setChecked(False)
+        self.assertTrue(win.queue_table.isColumnHidden(3))
+        self.close(win)
+        again = self.open()
+        self.assertTrue(again.queue_table.isColumnHidden(3))
+        self.assertFalse(again.queue_table.isColumnHidden(2))
+        again.queue_columns.show_all()
+        self.assertEqual(json.loads(again.queue_columns.path.read_text())["queue"], [])
+
+    def test_hidden_column_keeps_its_width_when_headers_are_dragged(self):
+        from discrip.gui.resizing import _Header
+        win = self.with_jobs(job("Alien"))
+        h = win.queue_table.horizontalHeader()
+        win.queue_columns.show(5, False)
+        rec = _Header(h)
+        rec.freeze()
+        rec.apply(rec.sizes())
+        rec.reset()
+        win.queue_columns.show(5, True)
+        self.assertGreater(h.sectionSize(5), 10)
+
+    def test_failed_row_is_red_until_it_is_retried(self):
+        j = job("Alien", FAILED, error="HandBrake stopped")
+        win = self.with_jobs(j, job("Aliens"))
+        table = win.queue_table
+        red = "#d23f3f"
+        self.assertEqual({table.item(0, c).foreground().color().name() for c in range(7)}, {red})
+        self.assertNotEqual(table.item(1, 1).foreground().color().name(), red)
+        self.assertIn("HandBrake stopped", table.item(0, 0).toolTip())
+        j.status, j.error = PENDING, ""
+        win.refresh_queue()
+        self.assertIsNone(table.item(0, 1).data(Qt.ForegroundRole))
+
+    def test_statuses_are_explained(self):
+        win = self.with_jobs(job("A", RUNNING), job("B"), job("C", DONE, stage=""))
+        tip = lambda r: win.queue_table.item(r, 0).toolTip()  # noqa: E731
+        self.assertEqual(tip(0), "Encoding now.")
+        self.assertIn("1 encode before it", tip(1))
+        self.assertIn("in your library", tip(2))
+        win.queue._ripping = 1
+        win.refresh_queue()
+        self.assertIn("Waiting for the disc", tip(1))
+        win.queue._ripping = 0
+        with mock.patch("discrip.proc.user_paused", return_value=True):
+            win.refresh_queue()
+        self.assertIn("press Resume", tip(1))
+
+    def test_version_says_newest_only_when_github_answered(self):
+        from discrip import __version__
+        from discrip.selfupdate import Update
+        win = self.open()
+        self.assertEqual(win.version_btn.text(), f"v{__version__}")
+        win._version_checked = True
+        win._show_version()
+        self.assertIn("newest", win.version_btn.text())
+        win._self_update = Update(__version__, "9.9", 3)
+        win._show_version()
+        self.assertIn("new version ready", win.version_btn.text())
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.No), \
+                mock.patch.object(win, "install_new_things") as install:
+            win._version_clicked()
+        install.assert_not_called()
+        win._self_update = None
+
+    def test_what_is_left_of_the_disc(self):
+        win = self.open()
+        gb = 1024 ** 3
+        win.on_rip_sizes((4 * gb, 8 * gb))
+        win._count_disc_left(0.5, 600)                       # 2 GB in 10 minutes: 8 GB more take 40
+        self.assertEqual(win._disc_left, (10 * gb, 3000))
+        self.assertTrue(win._disc_left_text().startswith("10.00 GB · "))
+        win.on_rip_sizes((0, 0))
+        self.assertEqual(win._disc_left_text(), "")
+
+    def test_guide_opens_with_chapters_and_search(self):
+        win = self.open()
+        win.show_guide()
+        g = win._guide
+        self.assertGreater(g.chapters.topLevelItemCount(), 3)
+        g.search.setText("Subtitle Edit")
+        self.assertIn("places", g.found.text())
+        first = g.text.textCursor().position()
+        g.find()
+        self.assertGreater(g.text.textCursor().position(), first)
+        g.search.setText("no such words here")
+        self.assertEqual(g.found.text(), "Not in the guide")
+        g.go_to(g.chapters.topLevelItem(2).data(0, Qt.UserRole))
+        g.close()
+
+    def test_windows_is_asked_to_wait_only_while_working(self):
+        win = self.open()
+        self.assertFalse(win._restart_guard.active)
+        real, win.worker = win.worker, SimpleNamespace(busy=True)
+        win._hold_windows()
+        self.assertIn("encoding", win._restart_guard.reason)
+        win.worker = SimpleNamespace(busy=False)
+        win._hold_windows()
+        self.assertFalse(win._restart_guard.active)
+        win.worker = real
+
+
+for _name in [n for n in dir(_Base) if n.startswith("test_")]:      # the base class's own tests run in its module
+    setattr(WindowIdeasTests, _name, None)
+
+
+class RipSizesTests(unittest.TestCase):
+    def title(self, tid, size):
+        return SimpleNamespace(id=tid, size_bytes=size)
+
+    def test_pieces_count_once_and_ready_titles_not(self):
+        big = self.title(0, 100)
+        a, b = (playlist.TitlePart(100 + i, {}, [], parent_id=0, index=i) for i in range(2))
+        other = self.title(1, 40)
+        sc = SimpleNamespace(info=SimpleNamespace(titles=[big, other]), stats={})
+        self.assertEqual(pipeline._rip_sizes(sc, [a, b, other]), (100, 40))
+        sc.stats["at_once"] = {1: "file"}
+        self.assertEqual(pipeline._rip_sizes(sc, [a, b, other]), (100, 0))
+        other.size_bytes = 0
+        sc.stats.clear()
+        self.assertEqual(pipeline._rip_sizes(sc, [a, other]), (0, 0))
+
+
+class RestartGuardTests(unittest.TestCase):
+    def test_reason_set_and_cleared(self):
+        g = power.RestartGuard()
+        with mock.patch("sys.platform", "linux"):
+            g.hold(1, "DiscRip is encoding.")
+            self.assertTrue(g.active)
+            g.hold(1, "")
+            self.assertFalse(g.active)
+            self.assertFalse(power.restart_waiting())
+
+
+del _Base
+
+if __name__ == "__main__":
+    unittest.main()
