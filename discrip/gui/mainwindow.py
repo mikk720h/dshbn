@@ -285,6 +285,10 @@ class MainWindow(QMainWindow):
     HOW_NO_DRIVE = ("<b>No disc drive:</b> plug one in and it is found by itself. You can also drop an ISO file or a "
                     "disc folder on this window to rip that.")
 
+    # The side panes' standard widths (the owner's pick); the middle takes the rest. Used when the window opens
+    # and when another tab puts everything back to normal, so the two always look the same.
+    PANES = [210, 970, 260]
+
     def _build_ui(self):
         central = QWidget()
         root = self._build_studio_frame(central)    # the middle pane; header and side panes around it
@@ -858,7 +862,7 @@ class MainWindow(QMainWindow):
             body.setStretchFactor(body.count() - 1, 0 if width else 1)
             panes.append(lay)
             self._studio_panes.append(area)
-        body.setSizes([250, 890, 300])
+        body.setSizes(self.PANES)
         self._studio_left, root, self._studio_right = panes
         self.studio_splitter = body
         outer.addWidget(body, 1)
@@ -879,7 +883,8 @@ class MainWindow(QMainWindow):
         from PySide6.QtGui import QKeySequence, QShortcut
         from discrip.gui.resizing import Resizer
         self.resizer = Resizer(self, self.tabs, lambda: self.cfg.behavior.keep_sizes,
-                               self.cfg.state_dir / "layout.json", getattr(self, "studio_splitter", None))
+                               self.cfg.state_dir / "layout.json", getattr(self, "studio_splitter", None),
+                               split_default=self.PANES)
         for keys, step in (("Ctrl++", 1), ("Ctrl+=", 1), ("Ctrl+-", -1), ("Ctrl+0", 0)):
             QShortcut(QKeySequence(keys), self, activated=lambda s=step: self.resizer.step(None, s))
 

@@ -96,6 +96,18 @@ eject_when_done = false
             self.open()
         self.assertEqual(bytes(restore.call_args[0][0]), saved)    # (the test screen is too small to show it)
 
+    def test_opens_with_the_standard_pane_widths(self):
+        win = self.open()
+        for width in (1912, 1440, 1300):
+            win.resize(width, 900)
+            self.app.processEvents()
+            sizes = win.studio_splitter.sizes()
+            self.assertEqual((sizes[0], sizes[2]), (210, 260), width)
+            win.studio_splitter.setSizes([400, 500, 400])       # dragged; another tab puts them back
+            win.tabs.setCurrentIndex(1 - win.tabs.currentIndex())
+            self.app.processEvents()
+            self.assertEqual(win.studio_splitter.sizes(), sizes)
+
     def test_fills_the_screen_the_first_time_only(self):
         win = self.open()
         with mock.patch.object(win, "showMaximized") as full, mock.patch.object(win, "show") as show:

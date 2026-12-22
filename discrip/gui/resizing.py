@@ -74,13 +74,15 @@ class _Header:
 class Resizer(QObject):
     """Watches a window's tabs (and its side-pane splitter): drag, zoom, snap back on tab change."""
 
-    def __init__(self, window: QWidget, tabs, keep, path: Path | None, splitter: QSplitter | None = None):
+    def __init__(self, window: QWidget, tabs, keep, path: Path | None, splitter: QSplitter | None = None,
+                 split_default: list[int] | None = None):
         super().__init__(window)
         self.window, self.tabs, self.keep, self.path, self.splitter = window, tabs, keep, path, splitter
         self.headers: dict[str, _Header] = {}
         self.zoom: dict[str, float] = {}
         self.fonts: dict[str, float] = {}           # each page's own text size at 100%
-        self.split_default = splitter.sizes() if splitter is not None else []
+        # given, not measured: before the window is shown the panes are still squeezed
+        self.split_default = list(split_default or (splitter.sizes() if splitter is not None else []))
         self.saved = self._load()
         self._save_soon = QTimer(self, singleShot=True, interval=500, timeout=self.save)
         tabs.currentChanged.connect(lambda _: self.snap_back())
@@ -196,7 +198,10 @@ class Resizer(QObject):
         for key in list(self.zoom):
             self.set_zoom(key, 1.0)
         if self.splitter is not None and self.split_default:
-            self.splitter.setSizes(self.split_default)
+            left, *_, right = self.split_default
+            room = sum(self.splitter.sizes())
+            self.splitter.setSizes([left, max(1, room - left - right), right]
+                                   if self.splitter.count() == 3 else self.split_default)
 
     def state(self) -> dict:
         return {"headers": {k: r.sizes() for k, r in self.headers.items() if r.changed},
