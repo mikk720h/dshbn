@@ -1229,7 +1229,7 @@ class MainWindow(QMainWindow):
                           for j in mine if str(Path(j.dst).parent) == folder]
             self.studio_files.setText("<br>".join(parts))
         else:
-            self.studio_files.setText(f"<span style='color:{WAIT_C}'>The file names show here once a disc "
+            self.studio_files.setText(f"<span style='color:{WAIT_C}'>The file names show here<br>once a disc "
                                       "is ripping.</span>")
         bar = self.studio_files_scroll.horizontalScrollBar().sizeHint().height()
         self.studio_files_scroll.setFixedHeight(min(150, self.studio_files.sizeHint().height() + bar + 2))
@@ -4178,6 +4178,13 @@ class MainWindow(QMainWindow):
             screen = QGuiApplication.primaryScreen()
             if screen is not None:
                 self.move(screen.availableGeometry().topLeft())
+
+    def open_window(self):
+        """Show the window: as it was last time, or filling the screen the first time on a PC (the standard)."""
+        if (self.cfg.state_dir / self.WINDOW_FILE).is_file():
+            self.show()
+        else:
+            self.showMaximized()
 
     def _save_window(self):
         """The window's size and place, for next time."""

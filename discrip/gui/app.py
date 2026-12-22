@@ -23,7 +23,7 @@ def run(cfg: Config) -> int:
     from discrip.gui import theme
     theme.apply(app, cfg.behavior.theme)
     win = MainWindow(cfg)
-    win.show()
+    win.open_window()
     _first.window = win
     QTimer.singleShot(2000, win.make_start_file)
 
@@ -74,11 +74,12 @@ class _First:
     window = None
 
     def show(self):
+        from PySide6.QtCore import Qt
         w = self.window
         if w is None:
             return
         if w.isMinimized():
-            w.showNormal()
+            w.setWindowState(w.windowState() & ~Qt.WindowMinimized)      # a full-screen window stays that
         w.show()
         w.raise_()
         w.activateWindow()

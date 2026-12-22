@@ -96,6 +96,17 @@ eject_when_done = false
             self.open()
         self.assertEqual(bytes(restore.call_args[0][0]), saved)    # (the test screen is too small to show it)
 
+    def test_fills_the_screen_the_first_time_only(self):
+        win = self.open()
+        with mock.patch.object(win, "showMaximized") as full, mock.patch.object(win, "show") as show:
+            win.open_window()                                    # nothing kept on this PC yet
+            full.assert_called_once()
+            show.assert_not_called()
+            win._save_window()
+            win.open_window()                                    # as you left it
+            full.assert_called_once()
+            show.assert_called_once()
+
     def test_shortcuts(self):
         win = self.open()
         from PySide6.QtGui import QShortcut
