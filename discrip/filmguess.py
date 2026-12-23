@@ -110,6 +110,7 @@ def guesses(cfg, label: str, duration: int | None, found=None, limit: int = 3, f
                          "overview": ""}), "name": found.name, "minutes": found.minutes, "mark": "now"})
     words = clean_label(label).split()
     queries = [" ".join(words[:n]) for n in range(len(words), 0, -1)][:3]
+    queries[1:1] = imdb.other_numbers(" ".join(words))[:2]        # 'Rocky 2' is Rocky II
     for q in dict.fromkeys(q for q in (*queries, *series.show_variants(label)[1:]) if len(q) > 2):
         for c in series.tmdb_candidates(cfg.tmdb.api_key, "movie", q, fetch, limit=5, langs=langs):
             add(c)

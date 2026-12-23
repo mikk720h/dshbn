@@ -1001,6 +1001,9 @@ class SeriesPipelineTests(Base):
         self.assertEqual(disc["episodes"], [1, 3, 4])                    # E02 is not done
         self.assertEqual([e["episode"] for e in disc["skipped"]], [2])
         self.assertEqual(st.next_episode, 5)                             # the next disc still starts at E05
+        self.assertEqual(series.skipped_before(self.cfg, [st], st, "another disc"),
+                         [("S01E02", disc["label"])])                    # told when the next disc goes in
+        self.assertEqual(series.skipped_before(self.cfg, [st], st, next(iter(st.discs))), [])     # not for its own disc
         ui = ScriptedUI(review=True)
         again = self.rip(ui, skip_title=skip)                            # the disc goes in again
         self.assertFalse([a for a in ui.asked if "already ripped" in str(a)], ui.asked)   # not "rip it again?"

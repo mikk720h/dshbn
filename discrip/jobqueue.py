@@ -561,6 +561,9 @@ def finish_job(job: Job, cfg: Config, tools: Toolset, shared: Callable[[Job], bo
     tracknames.name_audio_tracks(tools.mkvmerge, work, job.original_language)   # "English AAC 5.1 (dub)"
     if job.title_tag:
         tracknames.set_file_title(tools.mkvmerge, work, job.title_tag)
+    if cfg.languages.drop_warning_line and job.kind in ("movie", "episode"):    # "This film contains violence"
+        from discrip import warnline
+        warnline.drop_warnings(tools.mkvmerge, work)
     if job.subtitle_tracks:                                # a subtitle picked on purpose: make sure it has lines
         _check_subtitles_not_empty(job, tools, work, Path(job.dst).name)
     stage("moving")

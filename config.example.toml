@@ -68,6 +68,9 @@ keep_forced_subtitles = true
 # re-tag a track whose text is in another language than its tag (One Piece: tagged Japanese, but
 # English). false = trust the tags.
 check_subtitle_text = true
+# A disc's "This film contains violence..." line at the start of a subtitle track is taken out of the
+# finished file, so the subtitles start with the film (reading them needs Tesseract, which Subtitle Edit brings).
+drop_warning_line = true
 
 [handbrake]
 # Blank = the presets you made in the HandBrake window (HandBrake's own presets.json is found
@@ -139,6 +142,8 @@ poll_interval_seconds = 5          # how often Watch checks the drive (Windows: 
 encode_while_ripping = false
 sound_when_done = true             # a sound when a disc is ripped (swap discs) or a rip fails
 done_sound = ""                    # your own .wav for "disc done" (blank = Windows' sound)
+server_link = ""                   # your server's address, e.g. "http://192.168.1.10:8096" (or a folder on it):
+                                   # a button on the main page opens it (blank = no button)
 poster_size = 150                  # the posters: width in pixels, 80-400
 theme = "auto"                     # window look: "auto" (like Windows), "light" or "dark"
 keep_awake = true                  # the PC doesn't go to sleep while ripping or encoding

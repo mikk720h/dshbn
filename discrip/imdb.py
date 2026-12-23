@@ -61,6 +61,39 @@ def keys(title: str) -> list[str]:
     return [k for k in dict.fromkeys(out) if k]
 
 
+_ROMAN = ("I II III IV V VI VII VIII IX X XI XII XIII XIV XV XVI XVII XVIII XIX XX").split()
+_WORDS = ("One Two Three Four Five Six Seven Eight Nine Ten Eleven Twelve Thirteen Fourteen Fifteen Sixteen "
+          "Seventeen Eighteen Nineteen Twenty").split()
+_NUMBER_OF = {**{str(n): n for n in range(1, 21)}, **{w.lower(): n for n, w in enumerate(_WORDS, 1)}}
+_ROMAN_OF = {r.lower(): n for n, r in enumerate(_ROMAN, 1)}
+_COUNTED = {"part", "vol", "volume", "chapter", "episode", "book"}      # 'Part I' is a number; 'I, Robot' isn't
+
+
+def other_numbers(title: str, limit: int = 8) -> list[str]:
+    """The title with its number written the other ways: 'Rocky 2' -> ['Rocky II', 'Rocky Two'],
+    'TWELVE MONKEYS' -> ['12 MONKEYS']. [] when it has no number from 1 to 20. A lone I, V or X counts
+    only as the last word or after a word like 'Part' ('V for Vendetta' keeps its V), and no title
+    begins with a Roman number."""
+    text = re.sub(r"([^\W\d_]{3,})(\d{1,2})$", r"\1 \2", (title or "").replace("_", " ").strip())   # 'ROCKY2'
+    words = [(m.start(), m.end(), m.group().lower()) for m in re.finditer(r"[^\W_]+", text)]
+    out = [text]
+    for i in range(len(words) - 1, -1, -1):         # last word first: the places before it stay right
+        start, end, word = words[i]
+        n, first = _NUMBER_OF.get(word), i == 0
+        if n is None and not first and (len(word) > 1 or i == len(words) - 1 or words[i - 1][2] in _COUNTED):
+            n = _ROMAN_OF.get(word)
+        if n is None:
+            continue
+        ways = [str(n), *([] if first else [_ROMAN[n - 1]]), _WORDS[n - 1]]
+        out += [t[:start] + w + t[end:] for t in out for w in ways if w.lower() != word]
+    return [t for t in dict.fromkeys(out) if t != title.replace("_", " ").strip()][:limit] if title else []
+
+
+def same_title(a: str, b: str) -> bool:
+    """The same name, however its numbers are written ('2 Broke Girls' and 'Two Broke Girls')."""
+    return bool(key(a)) and key(b) in {key(a), *map(key, other_numbers(a))}
+
+
 def index_path(cache_dir: Path) -> Path:
     return Path(cache_dir) / "imdb" / "titles.sqlite"
 
@@ -267,7 +300,16 @@ def episode_titles(cache_dir: Path, show: str, season: int, year: int | None = N
 
 def search(cache_dir: Path, name: str, kind: str | None = None) -> list[ImdbTitle]:
     """Films/shows whose title (or original title) is exactly `name`, most voted first; [] when
-    the index isn't there (yet)."""
+    the index isn't there (yet). When there is none, `name` with its number written another way
+    ('Rocky 2' is Rocky II)."""
+    for spelling in (name, *other_numbers(name)):
+        found = _search(cache_dir, spelling, kind)
+        if found:
+            return found
+    return []
+
+
+def _search(cache_dir: Path, name: str, kind: str | None = None) -> list[ImdbTitle]:
     path = index_path(cache_dir)
     if not name or not path.is_file():
         return []

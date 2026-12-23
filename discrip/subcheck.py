@@ -42,6 +42,7 @@ class SubEvent:
     width: int = 0
     height: int = 0
     rgba: bytes = b""
+    spots: list = field(default_factory=list, repr=False)     # where in the .sup it is put on screen (and faded)
 
     @property
     def duration(self) -> float:
@@ -148,7 +149,7 @@ def parse_sup(data: bytes) -> list[SubEvent]:
             pos = nxt
             continue
         pts = struct.unpack(">I", data[pos + 2:pos + 6])[0] / PGS_CLOCK
-        kind = data[pos + 10]
+        kind, at_segment = data[pos + 10], pos
         size = struct.unpack(">H", data[pos + 11:pos + 13])[0]
         seg = data[pos + 13:pos + 13 + size]
         pos += 13 + size
@@ -163,10 +164,13 @@ def parse_sup(data: bytes) -> list[SubEvent]:
                 at += 16 if flags & 0x40 else 8   # 0x40: cropping rectangle follows
             if seg[8] & 0x80 and comps:             # palette update only (a fade): same line
                 pending = None
+                if events:
+                    events[-1].spots.append(at_segment)
                 continue
             if events and events[-1].end is None:
                 events[-1].end = pts             # whatever was shown ends here
-            pending = {"pts": pts, "palette": seg[9], "comps": comps, "state": seg[7]}
+            pending = {"pts": pts, "palette": seg[9], "comps": comps, "state": seg[7],
+                       "at": at_segment}
             if seg[7] & 0x80:                    # epoch start: forget old objects
                 objects.clear()
         elif kind == 0x14 and len(seg) >= 2:         # PDS: palette
@@ -185,7 +189,8 @@ def parse_sup(data: bytes) -> list[SubEvent]:
                       for o, x, y in pending["comps"] if o in objects]
             if placed:
                 events.append(SubEvent(pending["pts"], placed=placed,
-                                       palette=dict(palettes.get(pending["palette"], {}))))
+                                       palette=dict(palettes.get(pending["palette"], {})),
+                                       spots=[pending["at"]]))
             pending = None
     return events
 

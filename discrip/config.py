@@ -78,6 +78,9 @@ class LanguagesConfig:
     # commentary that runs for only part of a DVD play-all title (One Piece: episode 1 only) breaks
     # the timestamps of an episode cut where it has no audio, so false is the safe choice for those.
     keep_commentary: bool = True
+    # A disc's "This film contains violence..." line at the start of a subtitle track is taken out of the
+    # finished file (warnline.py; picture subtitles need Tesseract).
+    drop_warning_line: bool = True
     extra: list[str] = field(default_factory=list)    # one-time languages added for this disc (with_extra)
 
     def with_extra(self, codes: list[str]) -> LanguagesConfig:
@@ -227,6 +230,7 @@ class BehaviorConfig:
     sound_when_done: bool = True         # a sound when a disc is ripped (time to swap) or a rip fails
     done_sound: str = ""                 # your own .wav for "disc done" (blank = Windows' sound)
     theme: str = "auto"                  # auto (follow Windows) | light | dark
+    server_link: str = ""                # your server's address: a button on the main page (blank = none)
     poster_size: int = 150               # the posters: width in pixels (80-400; height x1.5)
     keep_awake: bool = True              # the PC doesn't go to sleep while ripping or encoding
     check_episodes: bool = True          # read each disc's episode subtitles and hold them up against TMDB
@@ -502,6 +506,7 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         keep_forced_subtitles=s.bool("keep_forced_subtitles", True),
         check_subtitle_text=s.bool("check_subtitle_text", True),
         keep_commentary=s.bool("keep_commentary", True),
+        drop_warning_line=s.bool("drop_warning_line", True),
     )
     if not langs.audio:
         errors.append("[languages] audio must list at least one language")
@@ -557,6 +562,7 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         sound_when_done=s.bool("sound_when_done", True),
         done_sound=s.str("done_sound"),
         theme=s.choice("theme", "auto", ("auto", "light", "dark")),
+        server_link=s.str("server_link").strip(),
         poster_size=min(max(s.int("poster_size", 150), POSTER_MIN), POSTER_MAX),
         keep_awake=s.bool("keep_awake", True),
         check_episodes=s.bool("check_episodes", True),

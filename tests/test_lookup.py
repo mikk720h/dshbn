@@ -28,6 +28,8 @@ BASICS = [
     "tt1143143\ttvSpecial\tJeff Dunham: Spark of Insanity\tJeff Dunham: Spark of Insanity\t0\t2007\t\\N\t80\tComedy",
     "tt7777777\tvideo\tJust Don't Mess The Machine\tJust Don't Mess The Machine\t0\t2003\t\\N\t131\tAction",
 ]
+BASICS += ["tt0079817\tmovie\tRocky II\tRocky II\t0\t1979\t\\N\t119\tDrama",
+           "tt0114746\tmovie\tTwelve Monkeys\tTwelve Monkeys\t0\t1995\t\\N\t129\tSciFi"]
 RATINGS = ["tconst\taverageRating\tnumVotes", "tt0084787\t8.2\t480000", "tt0905372\t6.2\t140000",
            "tt0169858\t8.1\t60000", "tt0112159\t8.5\t90000", "tt5555555\t5.0\t12",
            "tt2461736\t7.3\t3100", "tt7777777\t4.0\t40"]
@@ -43,6 +45,42 @@ def gz(lines):
 
 def fake_files(url):
     return gz(BASICS if "basics" in url else EPISODES if "episode" in url else RATINGS)
+
+
+class NumbersInTitlesTests(unittest.TestCase):
+    """'Rocky 2' is 'Rocky II': a title's number is matched however it is written."""
+
+    def test_other_ways_to_write_it(self):
+        self.assertEqual(imdb.other_numbers("Rocky 2"), ["Rocky II", "Rocky Two"])
+        self.assertIn("ROCKY II", imdb.other_numbers("ROCKY_2"))
+        self.assertIn("Rocky II", imdb.other_numbers("Rocky2"))
+        self.assertIn("The Godfather Part 2", imdb.other_numbers("The Godfather Part II"))
+        self.assertEqual(imdb.other_numbers("Twelve Monkeys"), ["12 Monkeys"])       # no title begins with XII
+        for title in ("Alien", "V for Vendetta", "I, Robot", "1984", "Se7en", ""):
+            self.assertEqual(imdb.other_numbers(title), [], title)
+
+    def test_same_title(self):
+        self.assertTrue(imdb.same_title("Two Broke Girls", "2 Broke Girls"))
+        self.assertTrue(imdb.same_title("Rocky II", "Rocky 2"))
+        self.assertFalse(imdb.same_title("Rocky II", "Rocky III"))
+        self.assertFalse(imdb.same_title("Rocky", "Rocky II"))
+        self.assertFalse(imdb.same_title("", ""))
+
+    def test_film_found_on_imdb_and_tmdb(self):
+        cfg = make_config(Path(tempfile.mkdtemp()))
+        imdb.build_index(imdb.index_path(cfg.cache_dir), fake_files)
+        cfg = replace(cfg, imdb=replace(cfg.imdb, enabled=True), tmdb=replace(cfg.tmdb, api_key=""))
+        film = lookup.find_movie(cfg, "Rocky 2", 119 * 60)
+        self.assertEqual((film.name, film.year), ("Rocky II", 1979))
+        self.assertEqual(lookup.find_movie(cfg, "12 Monkeys", 129 * 60).name, "Twelve Monkeys")
+        self.assertIsNone(lookup.find_movie(cfg, "Rocky 2", 60 * 60))              # the length still has to fit
+
+        def tmdb(url, *_):
+            if "/search/movie" in url:
+                return json.dumps({"results": [{"id": 1367, "title": "Rocky II", "release_date": "1979-06-15"}]})
+            return json.dumps({"runtime": 119})
+        cfg = replace(cfg, imdb=replace(cfg.imdb, enabled=False), tmdb=replace(cfg.tmdb, api_key="k"))
+        self.assertEqual(lookup.find_movie(cfg, "Rocky 2", 119 * 60, tmdb).name, "Rocky II")
 
 
 class ImdbIndexTests(unittest.TestCase):

@@ -189,14 +189,21 @@ def _langs(cfg) -> list[str]:
 
 
 def find_movie(cfg, query: str, duration: int | None = None, fetch=None) -> Found | None:
-    """The film called `query` whose length fits `duration` (seconds): TMDB, then IMDb."""
+    """The film called `query` whose length fits `duration` (seconds): TMDB, then IMDb. When neither has
+    one, the same with the title's number written another way ('Rocky 2' -> 'Rocky II')."""
     if not query:
         return None
     found = None
-    if cfg.tmdb.api_key:
-        found = best(_tmdb_movies(cfg.tmdb.api_key, query, fetch, langs=_langs(cfg)), duration)
-    if not found and cfg.imdb.enabled:
-        found = best(_imdb_movies(cfg.cache_dir, query), duration)
+    for name in (query, *imdb.other_numbers(query)):
+        if cfg.tmdb.api_key:
+            found = best(_tmdb_movies(cfg.tmdb.api_key, name, fetch, langs=_langs(cfg)), duration)
+        if not found and cfg.imdb.enabled:
+            found = best(_imdb_movies(cfg.cache_dir, name), duration)
+        if found:
+            if name != query:
+                log.info("%r is %s (%s): the number in its title is written another way", query, found.name,
+                         found.year or "?")
+            break
     if not found and cfg.tmdb.api_key:              # sold under a Danish title: 'Den grønne mil'
         found = best(_local_movies(cfg.tmdb.api_key, query, fetch, _langs(cfg)), duration)
         if found:

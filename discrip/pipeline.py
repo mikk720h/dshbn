@@ -100,7 +100,7 @@ class UI:
 
     def disc_details(self, details: dict) -> None:
         """More about the disc for the window: "format" ("DVD · PAL 576"), "found" (how it was named),
-        "language" (the show's original language)."""
+        "language" (the show's original language), "skipped" (what you skipped on the show's earlier discs)."""
 
 
 NonInteractiveUI = UI
@@ -1768,6 +1768,12 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
                      "language_code": session.original_language or ""})
     ui.disc_identified(session.show, session.year, "tv",
                        f"disc {sc.db.disc_index} of {sc.db.disc_count}" if sc.db and sc.db.disc_count else "")
+    waiting = series.skipped_before(cfg, store.all(), session, key, _on_the_way(queue, session))
+    if waiting:                             # Skip for now on an earlier disc: so it isn't forgotten
+        log.warning("%s: you skipped %s for now. Put %s in again to rip %s", session.show,
+                    series.skipped_text(waiting), "that disc" if len({d for _, d in waiting}) == 1 else "those discs",
+                    "it" if len(waiting) == 1 else "them")
+        ui.disc_details({"skipped": series.skipped_text(waiting)})
     known = None if again_plans else _known_episode_plans(cfg, sc, parts)
     if again_plans:
         plans, source = again_plans, "known"

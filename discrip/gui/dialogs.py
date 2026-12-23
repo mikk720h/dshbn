@@ -1137,6 +1137,8 @@ class SettingsDialog(QDialog):
             ("Keep forced subtitles", check("languages", "keep_forced_subtitles", True)),
             ("Check DVD subtitle languages by reading them (Subtitle Edit)",
              check("languages", "check_subtitle_text", True)),
+            ("Remove a \u201cThis film contains\u2026\u201d line at the start of subtitles (needs Tesseract)",
+             check("languages", "drop_warning_line", True)),
             ("Keep commentary audio", check("languages", "keep_commentary", True)),
             ("Minimum movie length (s)", spin("makemkv", "min_length_seconds", 3600, 0, 36000)),
             ("Title choice", combo("makemkv", "title_mode", "longest", ["longest", "all", "ask"])),
@@ -1174,6 +1176,7 @@ class SettingsDialog(QDialog):
             ("Sound when a disc is done", check("behavior", "sound_when_done", True)),
             ("Your own done sound (.wav)", line("behavior", "done_sound", browse="file", filt="Sounds (*.wav)")),
             ("Window look", combo("behavior", "theme", "auto", ["auto", "light", "dark"])),
+            ("Link to my server on the main page (blank = none)", line("behavior", "server_link")),
             ("Poster size", slider("behavior", "poster_size", 150, 80, 400, "px")),
             ("Encode while still ripping", check("behavior", "encode_while_ripping", False)),
             ("Keep the PC awake while ripping/encoding", check("behavior", "keep_awake", True)),
@@ -1197,6 +1200,7 @@ class SettingsDialog(QDialog):
             ("Mail server", line("email", "smtp_host", "smtp.gmail.com")),
             ("Port (STARTTLS)", spin("email", "smtp_port", 587, 1, 65535)),
         ), "Behaviour")
+        self.fields[("behavior", "server_link")].setPlaceholderText("for example http://192.168.1.10:8096")
         self.tabs = tabs
 
         lay = QVBoxLayout(self)

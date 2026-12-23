@@ -637,13 +637,15 @@ class TheDiscDB:
 
     def _lookup_repo_by_label(self, content_hash: str, label: str) -> DbDisc | None:
         from discrip.naming import clean_label  # local import: naming imports nothing from here
-        want = _norm(clean_label(label)) if label else ""
+        from discrip.imdb import other_numbers
+        name = clean_label(label) if label else ""
+        want = {_norm(n) for n in (name, *other_numbers(name))} - {""}      # 'Rocky 2' is Rocky II
         if not want:
             return None
         candidates = []
         for path in self._tree():
             m = re.match(r"^data/(movie|series)/(.+) \((\d{4})\)/([^/]+)/disc(\d+)\.json$", path)
-            if m and _norm(m.group(2)) == want:
+            if m and _norm(m.group(2)) in want:
                 candidates.append((path, m))
         for path, m in candidates[:MAX_FALLBACK_FILES]:
             try:

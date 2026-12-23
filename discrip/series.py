@@ -274,8 +274,9 @@ def known_show(label: str, api_key: str = "", cfg=None, fetch: Callable | None =
     """The show's name as TMDB (or IMDb) writes it, trying each reading of the label
     (show_variants); the label's own reading when neither knows any of them."""
     from discrip.lookup import _langs
+    from discrip.imdb import other_numbers
     variants, langs = show_variants(label), _langs(cfg)
-    for v in variants:
+    for v in (*variants, *(other_numbers(variants[0]) if variants else [])):   # 'Two Broke Girls' is 2 Broke Girls
         found = _tmdb_show_match(api_key, v, fetch, langs)
         if found:
             if v != variants[0]:
@@ -306,7 +307,9 @@ def same_show(a: str, b: str) -> bool:
         return False
     if key(a) == key(b):
         return True
-    from discrip.imdb import initials
+    from discrip.imdb import initials, same_title
+    if same_title(a, b):                    # '2 Broke Girls' and 'Two Broke Girls'
+        return True
     for short, long in ((a, b), (b, a)):
         letters = (short or "").strip().upper()
         if len(letters) >= 4 and letters.isalpha() and " " in (long or "").strip() and letters in initials(long):
@@ -321,7 +324,7 @@ def tmdb_kind(api_key: str, query: str, fetch: Callable | None = None) -> str:
         return ""
     fetch = fetch or _urllib_fetch
     headers, key_param = _tmdb_auth(api_key)
-    want = re.sub(r"\W+", " ", query).strip().lower()
+    from discrip.imdb import same_title
     best = {}
     for kind, name_key in (("movie", "title"), ("tv", "name")):
         q = urllib.parse.urlencode({**key_param, "query": query})
@@ -330,7 +333,7 @@ def tmdb_kind(api_key: str, query: str, fetch: Callable | None = None) -> str:
         except Exception as exc:  # noqa: BLE001 - optional, never fatal
             log.info("TMDB %s search failed: %s", kind, exc)
             return ""
-        exact = [r for r in results if re.sub(r"\W+", " ", r.get(name_key) or "").strip().lower() == want]
+        exact = [r for r in results if same_title(query, r.get(name_key) or "")]
         top = (exact or results[:1])
         if top:
             best[kind] = (bool(exact), float(top[0].get("popularity") or 0))
@@ -1294,6 +1297,44 @@ def last_disc_warning(session: Session) -> str:
                 f"{session.season} has {known}: {'one episode' if over == 1 else f'{over} episodes'} too many "
                 "(a bonus feature or a double episode taken for one?)")
     return ""
+
+
+def skipped_before(cfg: Config, sessions: list[Session], session: Session, key: str = "",
+                   on_the_way: set[int] | frozenset = frozenset(), in_library=None) -> list[tuple[str, str]]:
+    """What you skipped for now on the show's other discs and still don't have:
+    [("S01E05 Safe", "FIREFLY_D2"), ...]. `key`: the disc in the drive, left out. An episode that came
+    into the library since (or is `on_the_way`, in this session's season) isn't in it. in_library(session):
+    the season's episodes in your library (looked up when not given)."""
+    out = []
+    for s in sorted(sessions, key=lambda s: s.season):
+        if s.season == session.season and s.show == session.show:
+            s = session                                # the one being ripped into: newer than its file
+        elif not (same_show(s.show, session.show)
+                  and (not s.tmdb_id or not session.tmdb_id or s.tmdb_id == session.tmdb_id)):
+            continue
+        have = None
+        for disc_key, disc in s.discs.items():
+            for e in disc.get("skipped") or [] if disc_key != key else []:
+                first = e.get("episode")
+                if e.get("kind") != "episode" or not first:
+                    out.append((e.get("episode_title") or "an extra", disc.get("label", "")))
+                    continue
+                if have is None:
+                    have = set(in_library(s) if in_library else
+                               library_episodes(cfg, s.show, s.season, s.year, s.tmdb_id, s.imdb_id))
+                    have |= set(on_the_way) if s is session else set()
+                numbers = range(first, (e.get("episode_last") or first) + 1)
+                if all(n in have for n in numbers):
+                    continue
+                code = f"S{s.season:02d}" + "-".join(f"E{n:02d}" for n in dict.fromkeys((numbers[0], numbers[-1])))
+                title = e.get("episode_title") or s.episode_titles.get(str(first), "")
+                out.append((f"{code} {title}".strip(), disc.get("label", "")))
+    return out
+
+
+def skipped_text(skipped: list[tuple[str, str]]) -> str:
+    """'S01E05 Safe (on FIREFLY_D2), S01E07 (on FIREFLY_D3)'"""
+    return ", ".join(what + (f" (on {disc})" if disc else "") for what, disc in skipped)
 
 
 def episode_label(session: Session, n: int) -> str:

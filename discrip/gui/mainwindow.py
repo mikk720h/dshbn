@@ -522,7 +522,7 @@ class MainWindow(QMainWindow):
         self.end_session_btn = QPushButton("End session")
         self.rename_session_btn = QPushButton("Rename…")
         self.rename_session_btn.setToolTip("Change the show name or season of this session")
-        self.review_btn = QPushButton("Review unattended discs…")
+        self.review_btn = QPushButton("Review waiting discs…")
         for b in (self.start_session_btn, self.continue_session_btn, self.rename_session_btn, self.end_session_btn, self.review_btn):
             sb.addWidget(b)
         sl.addLayout(sb)
@@ -979,6 +979,13 @@ class MainWindow(QMainWindow):
         right.addLayout(boxes)
         g = QGridLayout()
         right.addLayout(g)
+        self.disc_skipped = QLabel("")           # Skip for now on an earlier disc of the show
+        self.disc_skipped.setObjectName("tile")
+        self.disc_skipped.setTextFormat(Qt.RichText)
+        self.disc_skipped.setWordWrap(True)
+        self.disc_skipped.setContentsMargins(10, 6, 10, 6)
+        self.disc_skipped.setVisible(False)
+        right.addWidget(self.disc_skipped)
         self.disc_becomes = QLabel("")
         self.disc_becomes.setObjectName("tile")
         self.disc_becomes.setTextFormat(Qt.RichText)
@@ -1051,6 +1058,19 @@ class MainWindow(QMainWindow):
 
         left = self._studio_left
         left.setSpacing(6)
+        self.server_head = head("My server")            # Settings → Behaviour: the link to your server
+        self.server_btn = QPushButton("")
+        self.server_btn.setCursor(Qt.PointingHandCursor)
+        self.server_btn.setMinimumWidth(1)              # a long address is cut, not the pane made wider
+        self.server_btn.clicked.connect(self.open_server)
+        self.server_box = QWidget()
+        sv = QVBoxLayout(self.server_box)
+        sv.setContentsMargins(0, 0, 0, 10)              # the same gap to Drives as between the others
+        sv.setSpacing(6)
+        sv.addWidget(self.server_head)
+        sv.addWidget(self.server_btn)
+        left.addWidget(self.server_box)
+        self._show_server_link()
         self.studio_drives, self.studio_queue, self.studio_recent = rich(), rich(), rich()
         for title, lab in (("Drives", self.studio_drives), ("Encode queue", self.studio_queue),
                            ("Recent", self.studio_recent)):
@@ -2789,6 +2809,8 @@ class MainWindow(QMainWindow):
             self._disc_details = {}
         self._disc_details.update({k: v for k, v in (details or {}).items() if v})
         self._show_disc_boxes()
+        if (details or {}).get("skipped"):
+            self.notify("You skipped something earlier", details["skipped"])
         self._show_preset()                        # the DVD preset for a DVD, the main one for a Blu-ray
 
     def _show_disc_boxes(self):
@@ -2811,6 +2833,9 @@ class MainWindow(QMainWindow):
             box.setVisible(bool(info.get(key)))
         name = d.get("name") or ""
         kind = d.get("kind") or ""
+        skipped = info.get("skipped", "") if kind == "tv" else ""
+        self.disc_skipped.setText(f"Skipped for now, still to rip: <b>{escape(skipped)}</b>" if skipped else "")
+        self.disc_skipped.setVisible(bool(skipped))
         self.studio_wrong_btn.setVisible(kind in ("tv", "movie") and bool(name))
         self.studio_wrong_btn.setText("Wrong film?" if kind == "movie" else "Wrong show?")
         self.studio_xxx_btn.setVisible((kind == "movie" or bool(d.get("film"))) and bool(name))
@@ -2967,6 +2992,22 @@ class MainWindow(QMainWindow):
                 return
             self._show_poster(result.get("data") or b"", target)
         QTimer.singleShot(200, poll)
+
+    def _show_server_link(self):
+        """The button to your server, at the top of the left side; only there when Settings has an address."""
+        from discrip.gui.serverlink import server_text
+        link = self.cfg.behavior.server_link
+        self.server_btn.setText(server_text(link).replace("&", "&&"))
+        self.server_btn.setToolTip(f"Open {link}\n(change it in Settings → Behaviour)")
+        self.server_box.setVisible(bool(link))
+
+    def open_server(self):
+        from PySide6.QtGui import QDesktopServices
+        from discrip.gui.serverlink import server_url
+        url = server_url(self.cfg.behavior.server_link)
+        if url is None or not QDesktopServices.openUrl(url):
+            QMessageBox.warning(self, "My server", f"This link can't be opened: {self.cfg.behavior.server_link}\n\n"
+                                "Change it in Settings → Behaviour, for example to http://192.168.1.10:8096")
 
     def set_poster_size(self, width: int):
         """The two posters `width` px wide (Settings → Poster size), 1.5 times as tall;
@@ -3868,7 +3909,7 @@ class MainWindow(QMainWindow):
                                        "numbers continue from disc to disc.")
             self.end_session_btn.setEnabled(False)
             self.rename_session_btn.setEnabled(False)
-            self.review_btn.setEnabled(False)
+            self.review_btn.setVisible(False)
             return
         rows = "".join(f"<tr><td>{d.get('when', '')}</td><td>{d.get('label', k)}</td><td>"
                        f"{', '.join(f'E{e:02d}' for e in d.get('episodes', [])) or '–'}</td></tr>"
@@ -3879,6 +3920,10 @@ class MainWindow(QMainWindow):
             pending = ("<p>Missing from your library: " + ", ".join(
                 series.episode_label(s, n) + (f" (on {series.disc_with(s, n)})" if series.disc_with(s, n) else "")
                 for n in missing) + "</p>") + pending
+        skipped = series.skipped_before(self.cfg, self._store().all(), s, "", pipeline._on_the_way(self.queue, s),
+                                        self._library_have)
+        if skipped:
+            pending = f"<p>Skipped for now, still to rip: {series.skipped_text(skipped)}</p>" + pending
         if s.box_progress():
             pending = f"<p>{s.box_progress()}</p>" + pending
         if s.language_answer is not None:              # asked once for the show, not on every disc
@@ -3892,7 +3937,7 @@ class MainWindow(QMainWindow):
             f"<th align=left>Episodes</th></tr>{rows}</table>")
         self.end_session_btn.setEnabled(True)
         self.rename_session_btn.setEnabled(True)
-        self.review_btn.setEnabled(bool(s.pending_review))
+        self.review_btn.setVisible(bool(s.pending_review))   # only after `discrip watch` left names to you
 
     def _library_have(self, s):
         """The season's episode numbers in your library, looked up at most every 30 s (a NAS can be slow)."""
@@ -4112,6 +4157,7 @@ class MainWindow(QMainWindow):
         theme.apply(QApplication.instance(), cfg.behavior.theme)
         self._retint()
         self.set_poster_size(cfg.behavior.poster_size)
+        self._show_server_link()
         self.resizer.keep_changed()                 # Keep my sizes switched on (store) or off (forget)
         self._prepare_xxx_card()                    # a new XXX warning video: its card, taken here
         self.set_extra_languages([c for c in self.extra_languages if c.partition("/")[0] not in cfg.languages.audio])
