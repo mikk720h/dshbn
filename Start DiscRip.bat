@@ -11,10 +11,14 @@ set "JUST_INSTALLED="
 
 call :check_python
 if not errorlevel 1 goto have_python
-rem Installed, but Windows doesn't find it by name (yet): use it from its own folder.
-if exist "%PY_DIR%\python.exe" set "PATH=%PY_DIR%;%PY_DIR%\Scripts;%PATH%"
-call :check_python
-if not errorlevel 1 goto have_python
+rem Installed, but Windows doesn't find it by name (the Microsoft Store's placeholder answers instead, or
+rem it isn't on the PATH): use one Windows has on its list, if possible one that has PySide6 already.
+set "PY_FOUND="
+set "WANT_PYSIDE=1"
+call :find_python
+set "WANT_PYSIDE="
+if not defined PY_FOUND call :find_python
+if defined PY_FOUND goto have_python
 
 echo DiscRip needs Python 3.11 or newer, the free program it runs on, and this PC doesn't have it yet.
 echo.
@@ -55,6 +59,22 @@ exit /b 0
 :check_python
 python -c "import sys; sys.exit(sys.version_info < (3, 11))" >nul 2>nul
 exit /b %errorlevel%
+
+:find_python
+for %%K in (HKCU HKLM) do for /f "tokens=2,*" %%A in ('reg query %%K\Software\Python\PythonCore /s /v ExecutablePath 2^>nul') do if "%%A"=="REG_SZ" if not defined PY_FOUND call :try_python "%%B"
+exit /b 0
+
+:try_python
+if not exist "%~dp1pythonw.exe" exit /b 0
+"%~1" -c "import sys; sys.exit(sys.version_info < (3, 11))" >nul 2>nul
+if errorlevel 1 exit /b 0
+if not defined WANT_PYSIDE goto use_python
+"%~1" -c "import importlib.util as u, sys; sys.exit(u.find_spec('PySide6') is None)" >nul 2>nul
+if errorlevel 1 exit /b 0
+:use_python
+set "PY_FOUND=1"
+set "PATH=%~dp1;%~dp1Scripts;%PATH%"
+exit /b 0
 
 :check_signature
 rem Only run the download if it is signed by the people who make Python.
