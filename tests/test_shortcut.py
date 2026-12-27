@@ -1,6 +1,7 @@
 """The Start DiscRip shortcut with DiscRip's icon."""
 
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -44,6 +45,12 @@ class ShortcutTests(unittest.TestCase):
     def test_starts_the_bat_in_the_source_folder(self):
         self.assertEqual(shortcut.target().name, "Start DiscRip.bat")
         self.assertIsNone(shortcut.target(Path("/nowhere")))
+
+    def test_the_bat_looks_for_python_where_it_installs_it(self):
+        text = shortcut.target().read_bytes().decode("ascii")
+        self.assertEqual(text.count("\n"), text.count("\r\n"))        # cmd loses its labels without \r\n
+        major, minor = re.search(r"PY_VERSION=(\d+)\.(\d+)\.\d+", text).groups()
+        self.assertIn(f'\\Programs\\Python\\Python{major}{minor}"', text)
 
     @unittest.skipUnless(sys.platform == "win32", "Windows only")
     def test_makes_a_real_shortcut(self):
