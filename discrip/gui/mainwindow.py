@@ -434,6 +434,7 @@ class MainWindow(QMainWindow):
         root.addWidget(prog)
         self._disc = None                  # timeline of the current/last disc
         self._disc_plans = []              # the episode review's plans of that disc (This disc tab)
+        self._info = {}                    # what the info card shows of that disc (film facts, episode list)
         self._rip_fraction = 0.0
         self._enc_rate = None              # encoding seconds per second of video, from the running encode
         self._enc_seen: dict = {}          # job id -> (start time, first fraction)
@@ -877,7 +878,7 @@ class MainWindow(QMainWindow):
             if width:
                 area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
                 area.setMinimumWidth(width - 40)
-                w.setMinimumWidth(width - 40)
+                w.setMinimumWidth(width - 60)           # room for the pane's own scroll bar
             body.addWidget(area)
             body.setStretchFactor(body.count() - 1, 0 if width else 1)
             panes.append(lay)
@@ -1158,6 +1159,14 @@ class MainWindow(QMainWindow):
         self.mail_box.setText("E-mail me when encodes finish")
         right.addWidget(self.shutdown_box)
         right.addWidget(self.mail_box)
+        from discrip.gui.infocard import InfoText
+        card, lay, _ = self._studio_card("About this disc")     # the film's facts, or the season's episodes
+        self.info_text = InfoText()
+        self.info_text.label.linkActivated.connect(self._open_info_episode)
+        lay.addWidget(self.info_text)
+        card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)     # the room that is left, up to its text
+        self.info_card = card
+        right.addWidget(card, 1)
         right.addStretch()
         self._space_at = None                           # when the free space was last looked up
         self._space = None
@@ -1283,6 +1292,7 @@ class MainWindow(QMainWindow):
         self._show_disc_boxes()
         self._show_tonight(jobs)
         self._show_season(jobs)
+        self._show_info()
         self._show_space()
 
     def _studio_card(self, title):
@@ -1403,6 +1413,85 @@ class MainWindow(QMainWindow):
         done = sum(state == "done" for _, state in squares)
         self.season_count.setText(f"{done} / {len(squares)}")
         self.box_next.setText(nxt[:1].upper() + nxt[1:] if nxt else "")
+
+    def _show_info(self):
+        """About this disc: the film's facts, or the season's episode list with this disc's episodes first."""
+        from discrip.gui import infocard
+        info = self._info
+        if info.get("season"):
+            season = info["season"]
+            s = self._store().active()
+            mine = s is not None and (s.show, s.season) == (season["show"], season["season"])
+            html = infocard.season_html(season, info.get("plans"), info.get("overviews") or {},
+                                        (self._library_have(s) if mine else None) or set(),
+                                        info.get("opened", ""))
+        elif info.get("film"):
+            html = infocard.film_html(info["film"])
+        else:
+            html = f"<span style='color:#888888'>{infocard.SCANNING if info.get('scanning') else infocard.IDLE}</span>"
+        self.info_text.show_html(html)
+
+    def _open_info_episode(self, code):
+        """An episode clicked in the list: its summary opens, or closes again."""
+        self._info["opened"] = "" if self._info.get("opened") == code else code
+        self._show_info()
+
+    def _look_up_info(self, key, work, name):
+        """`work()` in the background; its answer goes in the info card as `name`, unless the disc (or what
+        it is taken for) has changed since."""
+        info, box = self._info, {}
+        info["key"] = key
+
+        def run():
+            try:
+                box["r"] = work()
+            except Exception:  # noqa: BLE001 - facts are extra, never in the way
+                log.debug("info card", exc_info=True)
+        t = threading.Thread(target=run, name="disc-info", daemon=True)
+        t.start()
+
+        def poll():
+            if self._quitting or info is not self._info or info.get("key") != key:
+                return
+            if t.is_alive():
+                QTimer.singleShot(200, poll)
+                return
+            if box.get("r"):
+                info[name] = box["r"]
+                self._show_info()
+        QTimer.singleShot(100, poll)
+
+    def _info_film(self, name, year):
+        from discrip import discinfo
+        if self._info.get("season"):               # a film in a series box: the episode list stays
+            return
+        self._info["film"] = discinfo.FilmFacts(name, year)     # its name at once, the rest when TMDB answers
+        cfg = self.cfg
+        self._look_up_info(("movie", name, year), lambda: discinfo.film_facts(cfg, name, year), "film")
+        self._show_info()
+
+    def _info_other_show(self, session):
+        """Wrong show, or its undo: the same disc with the other show's episode names."""
+        from discrip.discinfo import season_list
+        if self._info.get("season"):
+            for p in self._info.get("plans") or []:
+                if p.title_from != "user":
+                    p.episode_title = p.title_from = ""        # the other show's
+            series.apply_known_titles(self._info.get("plans") or [], session)
+            self._info_season(season_list(session))
+
+    def _info_season(self, season, plans=None):
+        from discrip import discinfo
+        info = self._info
+        info["season"] = season
+        if plans is not None:
+            info["plans"] = plans
+        key = ("tv", season["show"], season["season"], season["tmdb_id"], len(season["titles"]))
+        if info.get("key") != key:
+            info["overviews"] = {}
+            cfg = self.cfg
+            self._look_up_info(key, lambda: discinfo.season_overviews(cfg, season), "overviews")
+        self._show_info()
 
     def _show_space(self):
         """The drives your rips, films and shows are on, like Explorer shows them: icon, name, a bar
@@ -1575,6 +1664,7 @@ class MainWindow(QMainWindow):
         s = self._store().active()
         if s is not None and self._disc is not None:
             self._on_identified(s.show, s.year, "tv", self._disc.get("note", ""))
+            self._info_other_show(s)
         self.refresh_session()
         self.refresh_queue()
 
@@ -1605,6 +1695,7 @@ class MainWindow(QMainWindow):
             for m in msgs:
                 log.info("  %s", m)
             self._on_identified(session.show, session.year, "tv", (self._disc or {}).get("note", ""))
+            self._info_other_show(session)
             self.refresh_session()
             self.refresh_queue()
         QTimer.singleShot(200, poll)
@@ -2170,6 +2261,8 @@ class MainWindow(QMainWindow):
         self._disc = {"label": (drive.disc_name if drive else "") or file or opts.source, "stage": "scan", "jobs": [],
                       "since": time.strftime("%Y-%m-%d %H:%M:%S")}
         self._disc_plans = []
+        self._info = {"scanning": True}
+        self._show_info()
         self._show_timeline()
         cfg, tools, queue, bridge = self.cfg, self.tools, self.queue, self.bridge
 
@@ -2330,6 +2423,8 @@ class MainWindow(QMainWindow):
         self._skip_title.take()                     # a Skip pressed as the rip ended: not for the next disc
         self.rip_bar.setRange(0, 1000)
         self._set_busy(False)
+        self._info.pop("scanning", None)            # stopped or failed before the disc was known
+        self._show_info()
         self.refresh_queue()
         self.refresh_session()
         if error is not None:
@@ -2809,6 +2904,8 @@ class MainWindow(QMainWindow):
             self._disc_details = {}
         self._disc_details.update({k: v for k, v in (details or {}).items() if v})
         self._show_disc_boxes()
+        if (details or {}).get("season"):
+            self._info_season(details["season"], details.get("episode_plans"))
         if (details or {}).get("skipped"):
             self.notify("You skipped something earlier", details["skipped"])
         self._show_preset()                        # the DVD preset for a DVD, the main one for a Blu-ray
@@ -2870,6 +2967,8 @@ class MainWindow(QMainWindow):
                                        if kind in ("tv", "movie") else "")
         self._show_timeline()
         self._load_poster(name, year, kind, self.rip_poster)
+        if kind == "movie":
+            self._info_film(name, year)
 
     def _show_encode_poster(self, job):
         """The poster of the title being encoded, worked out from its name ("Alien (1979)", "Show S01E03 …")."""
