@@ -1619,8 +1619,12 @@ def _known_episode_plans(cfg, sc, parts: dict | None = None) -> list | None:
         t = find_by_source(sc.info, e["source_file"], e.get("duration")) or _find_piece(parts or {}, e["source_file"])
         if t is None:
             return None
-        plans.append(series.EpisodePlan(t, True, e["season"], e.get("episode"), e.get("episode_title", ""),
-                                        e.get("kind", "episode"), "known disc", "user" if e.get("episode_title") else "",
+        title = e.get("episode_title", "")
+        # a bonus clip's name an older DiscRip gave an episode isn't kept: the season's list names it
+        wrong = e.get("kind", "episode") == "episode" and series.looks_extra(title)
+        plans.append(series.EpisodePlan(t, True, e["season"], e.get("episode"), title,
+                                        e.get("kind", "episode"), "known disc",
+                                        "known" if wrong else "user" if title else "",
                                         episode_last=e.get("episode_last")))
     return plans
 
@@ -1808,6 +1812,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
                 if count else None
             if split is not None:
                 plans, parts = split
+    lengths, sure = {}, False               # sure: its episodes were found by their exact lengths
     if source == "heuristic" and not sc.db and not opts.titles and cfg.thediscdb.enabled:
         # the disc isn't on TheDiscDB, but the show may be (another region, another box): number the
         # episodes by their lengths in its episode list
@@ -1824,7 +1829,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
                          "numbered from there", sc.label, session.show, session.season, start,
                          series.first_number(plans, first))
             series.renumber(plans, start)
-            first = start
+            first, sure = start, True
             for p in plans:
                 if p.include and p.kind == "episode":
                     p.note = "; ".join(x for x in (p.note, "numbers: episode lengths on TheDiscDB") if x)
@@ -1836,7 +1841,17 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
     if source == "heuristic" and not opts.titles:
         # a title of no episode's length (nor two together) is an extra, not an episode
         runtimes = series.season_runtimes(session, cfg.tmdb.api_key)
-        changed = series.drop_non_episodes(plans, runtimes, cfg.series.rip_extras)   # numbers the episodes too
+        if series.fit_to_discs(session, plans, lengths):       # the discs say how many episodes there are
+            runtimes = session.episode_runtimes
+        if lengths and not sure and not opts.episodes:
+            found = series.match_among_extras(plans, lengths, session.season, series.first_number(plans, first),
+                                              series.season_length(session), cfg.series.rip_extras)
+            if found:
+                sure = True
+                log.info("'%s': %s found among the disc's other titles by their exact lengths on TheDiscDB", sc.label,
+                         ", ".join(p.code for p in found))
+        # numbers the episodes too
+        changed = [] if sure else series.drop_non_episodes(plans, runtimes, cfg.series.rip_extras)
         if opts.episodes and series.keep_count(plans, opts.episodes, changed):      # your count wins
             series.renumber(plans, series.first_number(plans, first))
         if _known_films(cfg, session.show, plans, runtimes, session.tmdb_id):    # a film of the show that fits: that film
