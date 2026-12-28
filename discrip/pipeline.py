@@ -14,7 +14,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from discrip import dvdifo, handbrake, identify, makemkv, playlist, proc, rawdir, series, subcheck, tracks
+from discrip import discinfo, dvdifo, handbrake, identify, makemkv, playlist, proc, rawdir, series, subcheck, tracks
 from discrip.config import Config, describe_extra
 from discrip.jobqueue import DONE, FAILED, HELD, PENDING, EncodeQueue, Job, move_output, move_output_later
 from discrip.logsetup import log
@@ -100,7 +100,8 @@ class UI:
 
     def disc_details(self, details: dict) -> None:
         """More about the disc for the window: "format" ("DVD · PAL 576"), "found" (how it was named),
-        "language" (the show's original language), "skipped" (what you skipped on the show's earlier discs)."""
+        "language" (the show's original language), "skipped" (what you skipped on the show's earlier discs),
+        "season" (discinfo.season_list: the show's episode list), "episode_plans" (this disc's plans)."""
 
 
 NonInteractiveUI = UI
@@ -1768,6 +1769,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
                      "language_code": session.original_language or ""})
     ui.disc_identified(session.show, session.year, "tv",
                        f"disc {sc.db.disc_index} of {sc.db.disc_count}" if sc.db and sc.db.disc_count else "")
+    ui.disc_details({"season": discinfo.season_list(session)})      # the info card; its episodes are marked below
     waiting = series.skipped_before(cfg, store.all(), session, key, _on_the_way(queue, session))
     if waiting:                             # Skip for now on an earlier disc: so it isn't forgotten
         log.warning("%s: you skipped %s for now. Put %s in again to rip %s", session.show,
@@ -1862,6 +1864,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
         log.info("Resuming '%s': %s already ripped, ripping the rest", sc.label,
                  ", ".join(p.code for p in resumed))
     note_film_names(cfg, session.show, plans, session.tmdb_id)   # so the review says which film names were found
+    ui.disc_details({"season": discinfo.season_list(session), "episode_plans": plans})
     accepted = ui.review_episodes(plans, session.show, cfg.series.naming, session.next_episode, session)
     if accepted is False:
         result.skipped = "cancelled in review"
@@ -1951,6 +1954,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
                     e["episode_title"] = by_id[e["title_id"]].episode_title
             staging = staging_for(session)
             ui.disc_identified(session.show, session.year, "tv", disc_note)
+            ui.disc_details({"season": discinfo.season_list(session), "episode_plans": plans})
             if not film:
                 final = series.episode_path(cfg, session.show, plan, ext, session.year, session.tmdb_id,
                                             session.imdb_id)
