@@ -228,7 +228,7 @@ class BehaviorConfig:
     poll_interval_seconds: int = 5
     encode_while_ripping: bool = False   # False = rip the whole disc first, so it comes out sooner
     sound_when_done: bool = True         # a sound when a disc is ripped (time to swap) or a rip fails
-    done_sound: str = ""                 # your own .wav for "disc done" (blank = Windows' sound)
+    done_sound: str = ""                 # your own .wav for "disc done" (blank = DiscRip's, "windows" = Windows' sound)
     theme: str = "auto"                  # auto (follow Windows) | light | dark
     server_link: str = ""                # your server's address: a button on the main page (blank = none)
     poster_size: int = 150               # the posters: width in pixels (80-400; height x1.5)

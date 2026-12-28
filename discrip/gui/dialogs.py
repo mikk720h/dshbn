@@ -1174,7 +1174,7 @@ class SettingsDialog(QDialog):
             ("Delete raw rip after a verified encode", check("behavior", "delete_raw_after_encode", True)),
             ("Eject when done", check("behavior", "eject_when_done", True)),
             ("Sound when a disc is done", check("behavior", "sound_when_done", True)),
-            ("Your own done sound (.wav)", line("behavior", "done_sound", browse="file", filt="Sounds (*.wav)")),
+            ("Your own done sound (.wav; blank = DiscRip's, windows = Windows' own)", line("behavior", "done_sound", browse="file", filt="Sounds (*.wav)")),
             ("Window look", combo("behavior", "theme", "auto", ["auto", "light", "dark"])),
             ("Link to my server on the main page (blank = none)", line("behavior", "server_link")),
             ("Poster size", slider("behavior", "poster_size", 150, 80, 400, "px")),
