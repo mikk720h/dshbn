@@ -224,7 +224,7 @@ def _tmdb_show_match(api_key: str, show: str, fetch: Callable | None = None, lan
             return r["name"]
     from discrip.lookup import tmdb_by_local_title     # sold under a Danish title
     for d in tmdb_by_local_title(api_key, show, "tv", fetch, langs):
-        name = local_name(d["name"], d.get("original_name") or "", d.get("original_language") or "", langs)
+        name = result_name(api_key, "tv", d, langs, fetch)
         log.info("%r is what the show %s is called in one of your languages", show, name)
         return name
     return ""
@@ -248,7 +248,7 @@ def _tmdb_initials_match(api_key: str, show: str, fetch: Callable | None = None)
     for r in results[:5]:
         for name in (r.get("name") or "", r.get("original_name") or ""):
             if name and letters in initials(name):
-                return name
+                return r.get("name") or name
     return ""
 
 
@@ -1539,12 +1539,61 @@ def tmdb_search(api_key: str, kind: str, query: str, year: int | None = None, fe
     return None
 
 
+OWN_TITLE_LANGS = ("dan",)      # films and shows in these go by their own title; every other one by its English title
+
+
 def local_name(title: str, original: str, original_language: str, langs=()) -> str:
-    """The name a film goes by here: its original title when that is in one of your languages
-    (`langs`, ISO 639-2: 'I Jomfruens tegn', not TMDB's English 'Danish Pastries'), else the
-    English one (Akira stays 'Akira', not 'アキラ')."""
+    """The name a film goes by here: the English one, except that a Danish film keeps its Danish title
+    when Danish is one of your languages (`langs`, ISO 639-2: 'I Jomfruens tegn', not TMDB's English
+    'Danish Pastries'). Japanese among your languages never makes it 'アキラ': that stays 'Akira'."""
     lang = LANG_1_TO_2.get((original_language or "").lower(), (original_language or "").lower())
-    return original if original and lang and lang in set(langs or ()) else (title or original)
+    return original if original and lang in OWN_TITLE_LANGS and lang in set(langs or ()) else (title or original)
+
+
+def latin(text: str) -> bool:
+    """True when every letter of `text` is a Latin one (å, é and ø count)."""
+    import unicodedata
+    return all("LATIN" in unicodedata.name(c, "") for c in text if c.isalpha())
+
+
+def result_name(api_key: str, kind: str, r: dict, langs=(), fetch: Callable | None = None) -> str:
+    """The name (local_name) of a TMDB result. TMDB gives the original title when it has no English one:
+    when that isn't in Latin letters, one of its other titles that is (US and British ones first)."""
+    names = ("name", "original_name") if kind == "tv" else ("title", "original_title")
+    name = local_name(r.get(names[0]) or "", r.get(names[1]) or "", r.get("original_language") or "", langs)
+    if latin(name) or not r.get("id"):
+        return name
+    headers, key_param = _tmdb_auth(api_key)
+    try:
+        q = urllib.parse.urlencode(key_param)
+        data = json.loads((fetch or _urllib_fetch)(f"{TMDB_API}/{kind}/{r['id']}/alternative_titles"
+                                                   + (f"?{q}" if q else ""), None, headers, 10))
+    except Exception as exc:  # noqa: BLE001 - optional, never fatal
+        log.info("TMDB: other titles of %s couldn't be fetched: %s", name, exc)
+        return name
+    others = [t for t in data.get("results" if kind == "tv" else "titles") or []
+              if t.get("title") and latin(t["title"])]
+    rank = {"US": 0, "GB": 1}
+    others.sort(key=lambda t: rank.get(t.get("iso_3166_1"), 2))
+    return others[0]["title"] if others else name
+
+
+def readable_name(api_key: str, kind: str, name: str, year: int | None = None, langs=(),
+                  fetch: Callable | None = None) -> str:
+    """`name`, or its English name on TMDB when it is written in other than Latin letters (a name saved
+    for the disc earlier, or from TheDiscDB). `name` itself when TMDB has none. Never raises."""
+    if not api_key or not name or latin(name):
+        return name
+    try:
+        r = tmdb_search(api_key, kind, name, year, fetch)
+        found = result_name(api_key, kind, r, langs, fetch) if r else ""
+    except Exception as exc:  # noqa: BLE001 - optional, never fatal
+        log.info("TMDB: no English name for %s: %s", name, exc)
+        return name
+    if not found or not latin(found):
+        return name
+    log.info("%s is called %s in English", name, found)
+    return found
 
 
 def tmdb_candidates(api_key: str, kind: str, query: str, fetch: Callable | None = None,
@@ -1573,7 +1622,7 @@ def tmdb_candidates(api_key: str, kind: str, query: str, fetch: Callable | None 
     for r in found[:limit]:
         y = (r.get(names[2]) or "")[:4]
         title, original = r.get(names[0]) or r.get(names[1]) or "", r.get(names[1]) or ""
-        name = local_name(title, original, r.get("original_language") or "", langs)
+        name = result_name(api_key, kind, r, langs, fetch)
         out.append({"id": int(r["id"]), "name": name,
                     "year": int(y) if y.isdigit() else None, "original": title if name == original else original,
                     "poster_path": r.get("poster_path") or "", "overview": r.get("overview") or ""})
@@ -1602,7 +1651,7 @@ def tmdb_by_imdb(api_key: str, kind: str, imdb_id: str, fetch: Callable | None =
     for r in data.get("tv_results" if kind == "tv" else "movie_results") or []:
         y = (r.get(names[2]) or "")[:4]
         title, original = r.get(names[0]) or r.get(names[1]) or "", r.get(names[1]) or ""
-        name = local_name(title, original, r.get("original_language") or "", langs)
+        name = result_name(api_key, kind, r, langs, fetch)
         out.append({"id": int(r["id"]), "name": name,
                     "year": int(y) if y.isdigit() else None, "original": title if name == original else original,
                     "poster_path": r.get("poster_path") or "", "overview": r.get("overview") or "",

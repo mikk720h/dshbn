@@ -487,13 +487,7 @@ def differs(original: str, title: str) -> bool:
     letters (VLC shows the file's title when it starts playing, and Japanese, Chinese or Korean
     letters there are no help: '新世紀エヴァンゲリオン' is left out)."""
     norm = lambda s: re.sub(r"[^0-9a-z]+", "", (s or "").lower())   # noqa: E731
-    return bool(original) and latin(original) and norm(original) != norm(title)
-
-
-def latin(text: str) -> bool:
-    """True when every letter of `text` is a Latin one (å, é and ø count)."""
-    import unicodedata
-    return all("LATIN" in unicodedata.name(c, "") for c in text if c.isalpha())
+    return bool(original) and series.latin(original) and norm(original) != norm(title)
 
 
 def _episode_title_tag(session, plan) -> str:
@@ -1264,6 +1258,9 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
         found = backup_name(cfg, sc, pick, ui)
         if found:
             name, name_year = found.name, found.year
+    if name and not opts.name:           # TheDiscDB's name, or one saved for the disc, in Japanese letters
+        from discrip.lookup import _langs
+        name = series.readable_name(cfg.tmdb.api_key, "movie", name, name_year, _langs(cfg))
     display, title_name, year = movie_name(cfg.behavior.naming, override=opts.name, year_override=opts.year,
                                            db_name=name, db_year=name_year, label=sc.label)
     from discrip import filmlength

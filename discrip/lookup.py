@@ -128,11 +128,11 @@ def _titles(title: str) -> list[str]:
 
 
 def _local_movies(api_key: str, query: str, fetch=None, langs=()) -> list[Found]:
-    from discrip.series import local_name
+    from discrip.series import result_name
     out = []
     for d in tmdb_by_local_title(api_key, query, "movie", fetch, langs):
         year = (d.get("release_date") or "")[:4]
-        out.append(Found(local_name(d["title"], d.get("original_title") or "", d.get("original_language") or "", langs),
+        out.append(Found(result_name(api_key, "movie", d, langs, fetch),
                          int(year) if year.isdigit() else None, "movie", d.get("runtime") or None, "TMDB",
                          float(d.get("popularity") or 0), clue="local title"))
     return out
@@ -140,9 +140,9 @@ def _local_movies(api_key: str, query: str, fetch=None, langs=()) -> list[Found]
 
 def _tmdb_movies(api_key: str, query: str, fetch=None, exact: bool = True, langs=()) -> list[Found]:
     """TMDB's films called `query` (exact=False: every film the search returns, each with its length).
-    A film TMDB marks "adult" is searched for when nothing else is found. A film whose original
-    language is one of `langs` goes by its original title (series.local_name)."""
-    from discrip.series import local_name
+    A film TMDB marks "adult" is searched for when nothing else is found. A film goes
+    by its English title, a Danish one by its Danish title (series.local_name)."""
+    from discrip.series import result_name
     from discrip.series import TMDB_API, _tmdb_auth
     from discrip.thediscdb import _urllib_fetch
     fetch = fetch or _urllib_fetch
@@ -171,7 +171,7 @@ def _tmdb_movies(api_key: str, query: str, fetch=None, exact: bool = True, langs
                 minutes = detail.get("runtime") or None
             except Exception as exc:  # noqa: BLE001
                 log.debug("TMDB movie details failed: %s", exc)
-        name = local_name(r.get("title") or query, r.get("original_title") or "", r.get("original_language") or "", langs)
+        name = result_name(api_key, "movie", r, langs, fetch) or query
         out.append(Found(name, int(year) if year.isdigit() else None, "movie", minutes, "TMDB",
                          float(r.get("popularity") or 0)))
     return out
@@ -183,7 +183,7 @@ def _imdb_movies(cache_dir, query: str) -> list[Found]:
 
 
 def _langs(cfg) -> list[str]:
-    """Your languages (audio and subtitles): a film in one of them goes by its original title."""
+    """Your languages (audio and subtitles): the languages a film's name on the disc may be in."""
     lc = getattr(cfg, "languages", None)
     return list(dict.fromkeys([*(getattr(lc, "audio", None) or []), *(getattr(lc, "subtitles", None) or [])]))
 
