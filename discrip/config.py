@@ -63,8 +63,8 @@ class LanguagesConfig:
     preferred: str = "dan"
     # Two or more tracks of the same kind + language (e.g. English and English commentary):
     # "all" keeps them all, "first" keeps the first, "best" keeps the best one (main track, best format,
-    # most channels), "most" (subtitles) keeps the one with the most lines, counted after the rip
-    # (on anime the English-dub captions), "ask" asks which (first when nobody can answer).
+    # most channels; subtitles: the first that isn't a commentary; on anime the first that translates everything), "most"
+    # (subtitles) keeps the one with the most lines (on anime the English-dub captions), "ask" asks which (first when nobody can answer).
     duplicate_audio: str = "all"
     duplicate_subtitles: str = "all"
     # Forced subtitles (only signs / foreign-language lines). False = drop them when the same

@@ -50,7 +50,8 @@ preferred     = "dan"
 # When a disc has two or more tracks in the same language (e.g. English + English commentary,
 # or two English subtitle tracks): "all" keeps them all, "first" keeps only the first one,
 # "best" keeps only the best one (audio: the main track in the best format with the most
-# channels, never a commentary; subtitles: the first that isn't a commentary),
+# channels, never a commentary; subtitles: the first that isn't a commentary, and on anime not
+# one with only signs or a few lines: there the lines are counted after the rip),
 # "most" (subtitles) keeps the one with the most lines, counted after the rip: on anime that is
 # usually the English-dub captions rather than the translation of the Japanese audio
 # (check a file with: discrip subs <file.mkv>),

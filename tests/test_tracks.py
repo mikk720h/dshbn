@@ -115,7 +115,7 @@ class ChooserTests(unittest.TestCase):
         t = title_with_dupes()
         t.streams[4].attrs[AP_NAME] = "Commentary subtitles"    # first English subtitle is a commentary
         c = tracks.TrackChooser(langs("all", "best"), None).choose(t)
-        self.assertEqual((c.audio, c.subtitles), (None, [2, 3]))
+        self.assertEqual((c.audio, c.subtitles, c.by_lines), (None, [2, 3], []))
 
     def test_drop_forced_keeps_one_full_track_per_language(self):
         # subs: eng, dan, eng forced. The forced English follows the Danish track, so MakeMKV writes it
@@ -272,6 +272,56 @@ class MostLinesTests(unittest.TestCase):
         c = tracks.TrackChooser(langs("all", "most"), None).choose(self.evangelion())
         three = [Track("video", ""), Track("audio", "eng"), Track("audio", "jpn")] + [Track("subtitle", "eng")] * 3
         self.assertIsNone(tracks.check_against_file(c, three))
+
+
+class FullSubtitleTests(unittest.TestCase):
+    """Anime: one English subtitle with only a few lines, one that translates everything."""
+
+    def pick(self, mode, counts, timing=None, subs=("eng", "eng")):
+        t = make_title(1, 6300, audio=("eng", "jpn"), subs=subs)
+        c = tracks.TrackChooser(langs("best", mode), None).choose(t)
+        return tracks.apply_line_counts(c, counts, timing)
+
+    def test_best_passes_over_a_first_track_with_only_a_few_lines(self):
+        c = self.pick("best", {1: 40, 2: 1100})
+        self.assertEqual((c.subtitles, c.decided), ([2], "lines"))
+
+    def test_best_keeps_the_first_of_two_full_tracks(self):
+        self.assertEqual(self.pick("best", {1: 900, 2: 1100}).subtitles, [1])      # 2: sound descriptions too
+        self.assertEqual(self.pick("best", {1: 22, 2: 404, 3: 378, 4: 510}, subs=("eng",) * 4).subtitles, [2])
+
+    def test_best_leaves_other_languages_alone(self):
+        self.assertEqual(self.pick("best", {1: 40, 2: 300, 3: 1100}, subs=("eng", "dan", "eng")).subtitles, [2, 3])
+
+    def test_best_only_counts_on_anime(self):
+        chooser = tracks.TrackChooser(langs("best", "best"), None)
+        both = make_title(1, 6300, audio=("eng", "jpn"), subs=("eng", "eng"))
+        english = make_title(1, 6300, audio=("eng",), subs=("eng", "eng"))
+        for title, original, counted in ((both, "jpn", True), (english, "jpn", True), (both, "", True),
+                                         (both, "eng", False), (english, "", False)):
+            c = chooser.choose(title, original)
+            self.assertEqual((c.subtitles, c.by_lines), (None, [[1, 2]]) if counted else ([1], []))
+        c = tracks.apply_line_counts(chooser.choose(both, "jpn"), None)
+        self.assertEqual(c.subtitles, [1])                      # can't count: the first
+
+    def test_dub_timing_never_picks_a_track_with_only_a_few_lines(self):
+        self.assertEqual(self.pick("dub", {1: 40, 2: 1100}, {1: 0.9, 2: 0.2}).subtitles, [2])
+
+    def test_a_commentary_is_not_counted(self):
+        t = make_title(1, 6300, audio=("jpn",), subs=("eng", "eng", "eng"))
+        t.streams[4].attrs[AP_NAME] = "Commentary subtitles"
+        for mode in ("best", "most", "dub"):
+            c = tracks.TrackChooser(langs("all", mode), None).choose(t)
+            self.assertEqual((c.subtitles, c.by_lines), ([1, 2], [[1, 2]]))
+            self.assertEqual(tracks.apply_line_counts(c, {1: 40, 2: 1100, 3: 2500}).subtitles, [2])
+
+    def test_dvd_subtitles_are_counted_too(self):
+        from unittest import mock
+        from discrip import pipeline
+        cfg, tools = mock.Mock(languages=langs("best", "best")), mock.Mock()
+        with mock.patch.object(pipeline.subcheck, "line_counts", return_value={}), \
+                mock.patch.object(pipeline.subcheck, "vobsub_counts", return_value={1: 30, 2: 400}):
+            self.assertEqual(pipeline.subtitle_evidence(cfg, tools, Path("x.mkv")), ({1: 30, 2: 400}, None))
 
 
 class TinyTrackTests(unittest.TestCase):

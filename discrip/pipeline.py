@@ -792,16 +792,22 @@ def _rip_and_verify(cfg: Config, tools: Toolset, sc, title, raw_dir: Path, extra
 
 
 def subtitle_evidence(cfg: Config, tools: Toolset, path: Path) -> tuple[dict | None, dict | None]:
-    """(line counts, dub timing scores) of a rip's subtitles, for "most" and "dub"."""
+    """(line counts, dub timing scores) of a rip's subtitles, for "best", "most" and "dub"."""
     if cfg.languages.duplicate_subtitles != "dub":
-        return subcheck.line_counts(tools.mkvmerge, path), None
+        counts = subcheck.line_counts(tools.mkvmerge, path)
+        if counts == {}:                # a DVD: its (VobSub) subtitles are counted another way
+            counts = subcheck.vobsub_counts(tools.mkvmerge, path)
+        return counts, None
     from discrip import dubmatch
     try:
         reports = subcheck.check_file(tools.mkvmerge, path)
     except (subcheck.SubCheckError, OSError) as exc:
         log.warning("Could not read the subtitles of %s: %s", path.name, exc)
         return None, None
-    return {r.number: r.lines for r in reports if r.read}, dubmatch.timing_scores(tools.mkvmerge, path, reports)
+    counts = {r.number: r.lines for r in reports if r.read}
+    if reports and not counts:
+        counts = subcheck.vobsub_counts(tools.mkvmerge, path)
+    return counts, dubmatch.timing_scores(tools.mkvmerge, path, reports)
 
 
 def _step(ui: UI, status: str) -> None:
@@ -1331,7 +1337,7 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
     flags = [pick.flagged] + [f.flag for f in films]
     result = RipResult(sc.label, "movie", flagged="; ".join(x for x in flags if x))
     chooser = tracks.TrackChooser(cfg.languages, ui.ask_tracks, subtitles=opts.subtitle_pick)
-    choices = {o["title"].id: chooser.choose(o["title"]) for o in outputs}   # ask before ripping starts
+    choices = {o["title"].id: chooser.choose(o["title"], o["original"]) for o in outputs}   # ask before ripping starts
     raw_dir = _raw_dir(cfg, sc.label)
     log.info("Name: %s", "; ".join(dict.fromkeys(o["display"] for o in outputs)) or display)
     log.info("HandBrake preset for this %s: %r (.%s)", {"dvd": "DVD", "bluray": "Blu-ray"}.get(sc.kind, "disc"),
@@ -1890,7 +1896,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
                                                  if o.show == session.show and o.season != session.season]) \
         if cfg.series.remember_tracks else None
     chooser = tracks.TrackChooser(cfg.languages, ui.ask_tracks, memory, subtitles=opts.subtitle_pick)
-    choices = {p.title.id: chooser.choose(p.title) for p in todo}   # same layout on every episode: asks once
+    choices = {p.title.id: chooser.choose(p.title, session.original_language) for p in todo}   # same layout on every episode: asks once
     pending_entry = {"disc_key": key, "label": sc.label, "plans": []}
     def staging_for(s):
         return series.staging_dir(cfg, s.show, s.season, s.year, s.tmdb_id, s.imdb_id) / safe_name(sc.label or key)
