@@ -167,24 +167,36 @@ def _by_name(found) -> list[dict]:
     return sorted(found, key=lambda f: (f["name"].casefold(), f["year"] or 0))
 
 
+def _key(about: dict) -> str:
+    return str(about["tmdb"]) if about["tmdb"] else f"{about['name'].casefold()}|{about['year']}"
+
+
 def _films(items) -> list[dict]:
+    from discrip import duplicates
     from discrip.serverfilms import FROM
     found: dict[str, dict] = {}
+    every: dict[str, list] = {}                      # each film's files with their whole paths
     others = 0
     for i in items:
         about, files = _about(i), []
         for s in i.get("MediaSources") or [{}]:
             ext = _kind(s, i)
             if ext:
-                path = _name(str(s.get("Path") or i.get("Path") or ""))
+                path = str(s.get("Path") or i.get("Path") or "")
+                every.setdefault(_key(about), []).append({"path": path, "kind": FROM[ext],
+                                                          "seconds": (s.get("RunTimeTicks") or 0) / 10 ** 7})
+                path = _name(path)
                 files.append((path if path.lower().endswith(ext) else f"{path or about['name']}{ext}", ext))
         if not files:
             others += 1
             continue
-        key = str(about["tmdb"]) if about["tmdb"] else f"{about['name'].casefold()}|{about['year']}"
-        film = found.setdefault(key, {**about, "kinds": [], "files": []})
+        film = found.setdefault(_key(about), {**about, "kinds": [], "files": []})
         film["kinds"] = sorted({FROM[ext] for _, ext in files} | set(film["kinds"]))
         film["files"] += [f for f, _ in files if f not in film["files"]]
+    for key, film in found.items():
+        twice = duplicates.of_film([film["name"], film.get("original", "")], every[key])
+        if twice:
+            film["twice"] = twice
     if others:
         log.info("%d films in Jellyfin are neither MKV nor MP4 and aren't in the list", others)
     return _by_name(found.values())
@@ -193,8 +205,10 @@ def _films(items) -> list[dict]:
 def _shows(shows, episodes) -> list[dict]:
     """[{"name", "year", "tmdb", "seasons": {"1": {"4": ["DVD"]}}}]. The numbers are those in your file names, as you
     count them; Jellyfin's own only when a name has none."""
+    from discrip import duplicates
     from discrip.series import file_episodes
     from discrip.serverfilms import FROM
+    every: dict[str, list] = {}                      # each show's files, of all the libraries it is in
     found = {i["Id"]: {**_about(i), "seasons": {}} for i in shows}
     for e in episodes:
         show, ext = found.get(e.get("SeriesId")), _kind({}, e)
@@ -206,11 +220,17 @@ def _shows(shows, episodes) -> list[dict]:
             if season is None or first is None:
                 continue
             code = season, list(range(first, max(first, e.get("IndexNumberEnd") or first) + 1))
+        every.setdefault(_key(show), []).append({"path": str(e["Path"]), "kind": FROM[ext], "season": code[0],
+                                                 "numbers": code[1]})
         for n in code[1]:
             kinds = show["seasons"].setdefault(str(code[0]), {}).setdefault(str(n), [])
             if FROM[ext] not in kinds:
                 kinds.append(FROM[ext])
                 kinds.sort()
+    for show in found.values():
+        twice = duplicates.of_show(every.pop(_key(show), []))
+        if twice:
+            show["twice"] = twice
     return _by_name(s for s in found.values() if s["seasons"])
 
 

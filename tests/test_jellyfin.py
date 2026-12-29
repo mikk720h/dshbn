@@ -140,7 +140,7 @@ class JellyfinTests(unittest.TestCase):
 
     def test_a_list_from_before_shows_is_fetched_again(self):
         data = serverfilms.refresh(self.cfg)
-        del data["shows"]
+        del data["shows"], data["list"]
         (self.cfg.state_dir / serverfilms.FILE).write_text(json.dumps(data))
         self.assertTrue(serverfilms.episodes(self.cfg, "Matador", 1978))
 

@@ -579,6 +579,11 @@ For a disc of a show you're asked once, after the episode review. When you have 
 leaves the disc, and the next disc's numbers go on after it. When you have some: rip only the others? Episodes are
 compared by the season and episode numbers in your own file names.
 
+A film or episode that is in Jellyfin twice gets a note under **DiscRip's notes**, with the files that can be deleted:
+the MP4 when you have the same one as MKV. Different cuts and the parts of a long film aren't counted as twice. DiscRip
+can't delete anything there; do it in Jellyfin or on the server, and the note goes away within an hour (or at once with
+**Look again** in the list). A note you tick doesn't come back.
+
 1. In Jellyfin, open **Dashboard → Users → + (Add User)**. Call it `DiscRip`, give it a password, untick **Enable
    access to all libraries**, tick only your film and TV libraries, and press **Save**.
 2. A new user isn't an administrator and can't delete anything. Leave **Allow this user to manage the server** and

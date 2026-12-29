@@ -130,6 +130,7 @@ class ServerFilmsDialog(QDialog):
         self.data = (self._out[0] if self._out else {}) or self.data
         self.look_btn.setEnabled(True)
         self.fill()
+        getattr(self.parent(), "_count_notes", lambda: None)()       # what is there twice is told in the notes
 
     def copy(self):
         QApplication.clipboard().setText("\n".join(
