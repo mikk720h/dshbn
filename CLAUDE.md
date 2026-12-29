@@ -16,10 +16,10 @@ change only takes effect after DiscRip is restarted.
   - **medium**, the 3rd number (0.12.3.2 → 0.12.4): something new that DiscRip could do without. Quality of
     life, or a very small addition;
   - **big**, the 2nd number (0.12.4 → 0.13.0): it changes how someone uses DiscRip from now on, like "Start a
-    series" or an e-mail when something is done.
+    series" or an e-mail when something is done. A really big redesign of the program is big too.
 
-  To choose, ask in this order: Is anything new? No: small. Will the owner use DiscRip differently from now
-  on? Yes: big. Otherwise: medium. If it is still a close call, take medium, and tell the owner which size you
+  To choose, ask in this order: Will the owner use DiscRip differently from now on, or is its design
+  fundamentally changed? Yes: big. Is anything new? Yes: medium. Otherwise: small. If it is still a close call, take medium, and tell the owner which size you
   chose and why.
 
   The numbers after the raised one start over, and 9 is followed by 10 (0.12.9 → 0.12.10). Work done side by

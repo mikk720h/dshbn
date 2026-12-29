@@ -41,7 +41,7 @@ uses the number that is in the files. Don't raise it once more just because it i
 
 - Read the commits since the last release. If a change didn't raise the number, raise it now by the rule:
   small (nothing new, only better), the 4th number; medium (new, but DiscRip could do without it), the 3rd;
-  big (it changes how someone uses DiscRip from now on), the 2nd.
+  big (it changes how someone uses DiscRip from now on, or is a really big redesign), the 2nd.
 - Numbers used only on a test branch are simply skipped in the list of releases. That is fine.
 - The skill's own idea of major/minor/patch doesn't count here.
 
