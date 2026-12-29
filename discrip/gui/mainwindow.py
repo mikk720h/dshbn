@@ -1198,6 +1198,7 @@ class MainWindow(WindowHelpers, QMainWindow):
         self.mail_box.setText("E-mail me when encodes finish")
         right.addWidget(self.shutdown_box)
         right.addWidget(self.mail_box)
+        right.addWidget(self.on_top_box)
         from discrip.gui.infocard import InfoText
         card, lay, _ = self._studio_card("About this disc")     # the film's facts, or the season's episodes
         self.info_text = InfoText()
@@ -4596,7 +4597,7 @@ class MainWindow(WindowHelpers, QMainWindow):
         self.shortest_act.setChecked(cfg.behavior.shortest_first)
         self.shortest_act.blockSignals(False)
         for button, on in ((self.queue_seasons_btn, cfg.behavior.season_on_one_line),
-                           (self.on_top_btn, cfg.behavior.stay_on_top)):
+                           (self.on_top_box, cfg.behavior.stay_on_top)):
             button.blockSignals(True)
             button.setChecked(on)
             button.blockSignals(False)
@@ -4784,7 +4785,6 @@ class MainWindow(WindowHelpers, QMainWindow):
                 self.set_poster_size(self.rip_poster.width())      # the boxes' heights are worked out again
         if hasattr(self, "studio_status"):
             self.version_btn.setVisible(w >= self.NARROW)
-            self.on_top_btn.setText("Stay on top" if w >= self.NARROW else "On top")
             self.small_btn.setText("Small window" if w >= self.NARROW else "Small")
 
     def _smallest(self, screen=None):

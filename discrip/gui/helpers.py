@@ -9,8 +9,8 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QGridLayout, QLabel, QProgressBar, QPushButton, QToolButton,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QGridLayout, QLabel, QProgressBar, QPushButton,
+                               QToolButton, QVBoxLayout, QWidget)
 
 from discrip.jobqueue import DONE, FAILED, HELD
 from discrip.logsetup import log
@@ -148,19 +148,16 @@ class WindowHelpers:
     """Mixed into MainWindow."""
 
     def _add_helper_buttons(self, header):
-        """Stay on top and Small window, in the top bar."""
-        self.on_top_btn, self.small_btn = QToolButton(), QToolButton()
-        self.on_top_btn.setText("Stay on top")
-        self.on_top_btn.setCheckable(True)
-        self.on_top_btn.setChecked(self.cfg.behavior.stay_on_top)
-        self.on_top_btn.setToolTip("Keep DiscRip in front of your other windows; press again to stop")
-        self.on_top_btn.toggled.connect(self.set_stay_on_top)
+        """Small window, in the top bar; and the Stay on top box, which goes with Shut down and E-mail me."""
+        self.on_top_box, self.small_btn = QCheckBox("Stay on top of other windows"), QToolButton()
+        self.on_top_box.setChecked(self.cfg.behavior.stay_on_top)
+        self.on_top_box.setToolTip("Keep DiscRip in front of your other windows until you untick it")
+        self.on_top_box.toggled.connect(self.set_stay_on_top)
         self.small_btn.setText("Small window")
         self.small_btn.setToolTip("Only the rip, the encode and the time left, in front of your other windows")
         self.small_btn.clicked.connect(self.show_small)
-        for b in (self.on_top_btn, self.small_btn):
-            b.setObjectName("menu")
-            header.addWidget(b)
+        self.small_btn.setObjectName("menu")
+        header.addWidget(self.small_btn)
         self._small = None
         self._away_since = None
         self._next_disc, self._next_shown = "", False

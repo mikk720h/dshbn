@@ -56,7 +56,7 @@ class HelperTests(_Window):
     def test_on_top_and_small(self):
         from PySide6.QtCore import Qt
         win = self.open()
-        win.on_top_btn.setChecked(True)
+        win.on_top_box.setChecked(True)
         self.assertTrue(win.windowFlags() & Qt.WindowStaysOnTopHint)
         self.assertTrue(win.isVisible())
         self.assertIn("stay_on_top = true", win.cfg.source.read_text())
@@ -69,7 +69,7 @@ class HelperTests(_Window):
         self.assertEqual(win._small.rows[0][3].value(), 400)
         win._small.close()
         self.assertTrue(win.isVisible())
-        win.on_top_btn.setChecked(False)
+        win.on_top_box.setChecked(False)
         self.assertFalse(win.windowFlags() & Qt.WindowStaysOnTopHint)
         self.close(win)
 

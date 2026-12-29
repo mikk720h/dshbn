@@ -60,7 +60,7 @@ class SettingsTests(_Window):
         self.assertIn("Eject when done: off → on", lines)
         self.assertIn("Audio languages: dan, eng → dan", lines)
         self.assertEqual(len(lines), 2)                     # only what changed
-        win.on_top_btn.setChecked(True)
+        win.on_top_box.setChecked(True)
         self.assertEqual(settingslog.line(settingslog.read(state)[-1]), "Stay on top: off → on")
         self.assertTrue(json.loads((state / settingslog.FILE).read_text()))
         self.close(win)
