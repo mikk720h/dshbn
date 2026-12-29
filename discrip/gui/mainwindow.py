@@ -5003,6 +5003,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
     def refresh_queue(self):
         self._hold_windows()
         self._check_update_when_done()
+        self._check_series_end()
         self._count_notes()
         jobs = list(self.queue.jobs)
         self._check_away(jobs)

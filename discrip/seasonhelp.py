@@ -176,6 +176,38 @@ def following_session(cfg, store, session):
     return nxt if series.season_runtimes(nxt, cfg.tmdb.api_key) else None
 
 
+def show_complete(cfg, store, session, fetch=None) -> bool | None:
+    """Every episode of every season of the session's show is in your library. Seasons that aren't out yet and the
+    specials don't count. A season whose files were all moved elsewhere counts by what was ripped of it. None: it
+    can't be told (no TMDB key, TMDB doesn't answer). Never raises."""
+    import time
+    from discrip import discinfo, series
+    if not cfg.tmdb.api_key or not session.tmdb_id:
+        return None
+    try:
+        seasons = discinfo._get(cfg.tmdb.api_key, f"tv/{session.tmdb_id}", fetch).get("seasons") or []
+    except Exception as exc:  # noqa: BLE001 - asked again later
+        log.info("TMDB's list of seasons of %s: %s", session.show, exc)
+        return None
+    today = time.strftime("%Y-%m-%d")
+    out = [s for s in seasons if s.get("season_number") and s.get("air_date") and s["air_date"] <= today]
+    if not out:
+        return None
+    for s in out:
+        n = int(s["season_number"])
+        mine = store.load(series.Session(session.show, n).file_name)
+        listed = mine is not None and (series.titled_episodes(mine) or mine.episode_runtimes)
+        count = series.season_length(mine) if listed else int(s.get("episode_count") or 0)
+        have = series.library_episodes(cfg, session.show, n, session.year, session.tmdb_id, session.imdb_id)
+        if not have and mine is not None:
+            have = {e for d in mine.discs.values() for e in d.get("episodes") or []}
+        missing = [e for e in range(1, count + 1) if e not in have]
+        if missing or not count:
+            log.info("%s isn't complete yet: season %d misses %d of its %d episodes", session.show, n, len(missing), count)
+            return False
+    return True
+
+
 # --------------------------------------------------------------------------- creditless openings and endings
 
 def name_creditless(plans, language: str) -> list:

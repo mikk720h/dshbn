@@ -259,8 +259,9 @@ More in the window:
   or **Back to …**: nothing is ripped and the disc comes out. Only a disc without a readable name (*DISC_2*) also
   gets **It is …**, for when it is a disc of your series after all. Every question stays in front of all your other
   windows until you answer it or press **Cancel**. **Cancel** stops the series, and the disc isn't ripped (if a part
-  of it is ripped already, it is finished first). The
-  button reads **Stop the series** while it is on; without it, a new disc is only scanned.
+  of it is ripped already, it is finished first). The series ends by itself when every episode of every season
+  (TMDB's list, without the specials) is in your library and nothing of it is left to encode. The button reads
+  **Stop the series** while it is on; without it, a new disc is only scanned.
   Tick **Next disc waits for the next update** (there while the series is on) when a new DiscRip is on its way: a disc
   you put in is only scanned then. When the new version is ready and everything in the encode queue is done, DiscRip
   updates, opens again and starts the disc by itself. It counts for one update; untick

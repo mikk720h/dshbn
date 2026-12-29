@@ -5,15 +5,18 @@ because the disc is one of several. A film, or a disc of another series, is aske
 from __future__ import annotations
 
 import json
+import re
 import sys
 import threading
+import time
 from contextlib import contextmanager
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtWidgets import QApplication, QCheckBox, QDialog, QMessageBox, QPushButton
 
-from discrip import selfupdate
+from discrip import seasonhelp, selfupdate
 from discrip.gui.helpers import keep_on_top
+from discrip.jobqueue import DONE, FAILED
 from discrip.logsetup import log
 
 TIP_OFF = ("Rip a whole series: press once, then only swap the discs. Each new disc starts by itself and asks the "
@@ -72,6 +75,9 @@ class SeriesRun:
                                  "Untick it to start the disc now")
         self.wait_box.setVisible(False)
         self.wait_box.toggled.connect(self._wait_toggled)
+        self._show_checked = None                  # (finished season, encodes done) when the whole show was looked at last
+        self._show_check = None                    # ... that is being looked at now
+        self._show_check_after = 0.0
         self._newer_folder = False                 # DiscRip's folder is newer than the DiscRip that is open
         self._wait_ticks = 0
         self.wait_timer = QTimer(self)
@@ -84,7 +90,7 @@ class SeriesRun:
     def series_toggled(self, on: bool):
         self.series_btn.setText("Stop the series" if on else "Start a series")
         self.series_btn.setToolTip(TIP_ON if on else TIP_OFF)
-        self._series_follows = None
+        self._series_follows = self._show_checked = None
         self.wait_box.setVisible(on and selfupdate.source_dir() is not None)     # the built program can't update itself
         if not on:
             self.wait_box.setChecked(False)
@@ -195,6 +201,60 @@ class SeriesRun:
         if self.series_on and result is not None and result.ripped:
             self._series_follows = next(((s.show, s.season) for s in self._store().all()
                                          if done and done == f"{s.show} season {s.season}"), None)
+
+    def _show_is_busy(self, show: str) -> bool:
+        """Something of the show is still to encode, or waits for you. (One that failed isn't in the library.)"""
+        of_show = re.compile(re.escape(show) + r" S\d")
+        return any(j.status not in (DONE, FAILED) and of_show.match(j.label or "") for j in list(self.queue.jobs))
+
+    def _may_end_series(self, season) -> bool:
+        """`season` (show, number) was the last one finished, and nothing goes on that still belongs to the series: no
+        rip, no disc that waits for an update, no encode of the show."""
+        return (self.series_on and season is not None and season == self._series_follows and not self._quitting
+                and not self.series_waits and not self.busy() and not getattr(self, "_finishing_rip", False)
+                and not (self.worker and self.worker.busy) and not self._show_is_busy(season[0]))
+
+    def _check_series_end(self):
+        """A season was finished: once its last file is in the library, look whether that was the whole show. Then the
+        series ends by itself. Looking is done in the background, again only when more files are done."""
+        season = self._series_follows
+        now = (season, sum(j.status == DONE for j in self.queue.jobs))
+        if self._show_check is not None or now == self._show_checked or time.monotonic() < self._show_check_after \
+                or not self._may_end_series(season):
+            return
+        store = self._store()
+        session = next((s for s in store.all() if (s.show, s.season) == season), None)
+        if session is None:
+            return
+        self._show_check, cfg, result = season, self.cfg, []
+
+        def work():
+            try:
+                result.append(seasonhelp.show_complete(cfg, store, session))
+            except Exception as exc:  # noqa: BLE001 - asked again later
+                log.info("Is %s complete? %s", season[0], exc)
+        t = threading.Thread(target=work, name="show-complete", daemon=True)
+        t.start()
+
+        def poll():
+            if t.is_alive():
+                QTimer.singleShot(300, poll)
+                return
+            self._show_check = None
+            complete = result[0] if result else None
+            if complete is None:                       # no answer: again in ten minutes
+                self._show_check_after = time.monotonic() + 600
+            elif not complete:
+                self._show_checked = now
+            elif self._may_end_series(season):         # else a disc went in meanwhile: looked at again after it
+                self._end_series(season[0])
+        QTimer.singleShot(300, poll)
+
+    def _end_series(self, show: str):
+        log.info("Series: every episode of %s is in your library, so the series is done.", show)
+        self.series_btn.setChecked(False)
+        self.statusBar().showMessage(f"{show} is complete: the series is done.", 15000)
+        self.notify("Series complete", f"Every episode of {show} is in your library. The series is done.")
 
     def series_disc_in(self) -> bool:
         """A disc went in. True: its rip was started, as a press on Rip disc would."""
