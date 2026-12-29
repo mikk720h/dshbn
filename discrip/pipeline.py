@@ -134,6 +134,8 @@ class RipOptions:
     language_answer: list[str] | None = None  # your answer to "other languages?" (kept with a show's session)
     resume: dict | None = None      # filled by a rip that runs: what it needs to go on when the disc came out
     series_only: bool = False       # started by itself (Start a series): a film or another show is asked about first
+    in_turn: bool = False           # Start a series: the disc is taken for the next one, never guessed to be a later
+    follows: tuple | None = None    # ... and the (show, season) finished just before it: the next season comes next
     same_series: bool = False       # you said it is a disc of the current series: not asked again
 
 
@@ -1675,7 +1677,7 @@ def ripped_before(queue: EncodeQueue | None, key: str) -> set[str]:
             and (j.status == DONE or (j.status != FAILED and Path(j.src).exists()))}
 
 
-def _series_session(cfg, ui, sc, store, session, same=False):
+def _series_session(cfg, ui, sc, store, session, same=False, follows=None):
     """Active session, or one started from TheDiscDB / by asking. Returns (session, provisional)."""
     db = sc.db
     db_states_season = bool(db) and any(t.season for t in db.titles if t.item_type.lower() == "episode")
@@ -1707,13 +1709,18 @@ def _series_session(cfg, ui, sc, store, session, same=False):
         log.info("Starting series session from TheDiscDB: %s season %d", db.media_title, season)
         return store.start(db.media_title, season, year=db.year), False
     named_season = series.label_season(sc.label)
-    if named_season is not None and series.label_starts_season(sc.label) and series.show_from_label(sc.label):
+    coming = ""                                        # Start a series: the season after the one just finished
+    if follows and (_unnamed(sc) or any(series.same_show(v, follows[0]) for v in series.show_variants(sc.label))):
+        coming, named_season = follows[0], named_season if named_season is not None else follows[1] + 1
+        if series.label_season(sc.label) is None:
+            log.info("'%s' is taken for %s season %d, after season %d", sc.label, coming, named_season, follows[1])
+    if not coming and named_season is not None and series.label_starts_season(sc.label) and series.show_from_label(sc.label):
         # 'ONE_PIECE_S1_P1_D1': show, season and first episode all come from the label
         show = series.known_show(sc.label, cfg.tmdb.api_key, cfg)
         log.info("Starting series session from the disc name: %s season %d, from episode 1 (change it in the "
                  "episode review)", show, named_season)
         return store.start(show, named_season, 1), False
-    show = ui.ask_text("Show name", series.known_show(sc.label, cfg.tmdb.api_key, cfg))
+    show = ui.ask_text("Show name", coming or series.known_show(sc.label, cfg.tmdb.api_key, cfg))
     label_season, start = named_season or 1, 1
     which = "Season number"
     if show and named_season is None:                # its name doesn't say: the lengths of its episodes may
@@ -2072,7 +2079,7 @@ def _fill_gaps(ui, sc, session, plans, gaps, had_eps, result) -> bool:
 
 
 def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_client=None) -> RipResult:
-    session, provisional = _series_session(cfg, ui, sc, store, session, opts.same_series)
+    session, provisional = _series_session(cfg, ui, sc, store, session, opts.same_series, opts.follows)
     if opts.language_answer is not None:            # the rest of the show's discs aren't asked again
         session.language_answer = list(opts.language_answer)
         store.save(session)
@@ -2143,7 +2150,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
         disc_no = series.label_disc(sc.label)
         first = identify.first_episode_from_db(cfg, sc, db_client) or (min(had_eps) if gaps and had_eps else
                                                                           session.forgotten_first(key))
-        if not first and not sc.db:                     # disc 3 before disc 2: as on its other seasons
+        if not first and not sc.db and not opts.in_turn:       # disc 3 before disc 2: as on its other seasons
             first = seasonhelp.learned_first(store.all(), session, disc_no, key)
             length = len(series.season_runtimes(session, cfg.tmdb.api_key)) if first else 0
             if first and length and first > length:

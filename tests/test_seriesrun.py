@@ -59,6 +59,26 @@ class SeriesOnlyTests(Base):
         self.assertFalse([q for k, q in ui.asked if k == "confirm" and "Continue" in q])      # not asked twice
         self.assertEqual(store.start("Matador", 1).next_episode, 5)                            # kept for later
 
+    def test_the_first_guess_is_the_next_disc(self):
+        store = series.SessionStore(self.cfg.state_dir)
+        for season, discs in ((1, (1, 2, 3)), (2, (1,))):              # season 1 had 4 episodes a disc
+            s = store.start("Matador", season)
+            for n in discs:
+                s.record_disc(f"k{season}{n}", f"MATADOR_S{season}_D{n}", list(range(n * 4 - 3, n * 4 + 1)))
+            store.save(s)
+        ui = ScriptedUI(confirm=True)
+        self.use_disc({**DISC_2, "volume": "MATADOR_S2_D3"})
+        self.rip(ui, series_only=True, in_turn=True)
+        self.assertIn(("review", ["S02E05", "S02E06", "S02E07"]), ui.asked)      # not a guess at disc 3's: E09
+
+    def test_after_a_finished_season_comes_the_next_one(self):
+        ui = ScriptedUI(confirm=True, text={})
+        self.use_disc({**DISC_2, "volume": "DISC_1"})
+        self.rip(ui, series_only=True, in_turn=True, follows=("Matador", 1))
+        self.assertEqual((self.active().show, self.active().season), ("Matador", 2))
+        self.assertIn(("review", ["S02E01", "S02E02", "S02E03"]), ui.asked)
+        self.assertIn(("text", "Show name"), ui.asked)                            # still asked, as with Rip
+
     LONG = {"name": "", "titles": [{**ep("Long", 0, "00001.mpls", "10,11"), "duration": "1:35:00"}]}
 
     def test_only_a_disc_without_a_name_can_be_the_series_after_all(self):

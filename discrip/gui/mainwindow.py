@@ -2533,7 +2533,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
                                    extra_languages=list(self.extra_languages), subtitle_pick=list(self.subtitle_pick),
                                    episodes=self.episodes_spin.value(), film_only=self.film_only_btn.isChecked(),
                                    show_choice=pipeline.ShowChoice(), skip_title=self._skip_title,
-                                   series_only=series_only)
+                                   series_only=series_only, in_turn=self.series_on, follows=self._series_follows)
         self._show_choice = opts.show_choice
         self.episodes_spin.setValue(0)                  # next rip only
         self.film_only_btn.setChecked(False)
@@ -2687,6 +2687,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         if self._arrived:              # the ripped disc came out and went back in during the rip: not a new one
             self._scanned_name = getattr(self, "_rip_disc_name", None)
         self._note_disc_done(result)
+        self._note_season_done(result)
         self._finish_rip(result, error)
         left = self._show_choice.take() if self._show_choice else None
         self._show_choice = None

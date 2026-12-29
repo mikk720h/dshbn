@@ -19,6 +19,7 @@ class SeriesRun:
 
     def _make_series_button(self):
         self._disc_done = ""        # the disc still in the drive: "ripped", "tried" (stopped, sent back) or not yet
+        self._series_follows = None                # (show, season) that was finished while this was on
         self.series_btn = QPushButton("Start a series")
         self.series_btn.setCheckable(True)
         self.series_btn.setToolTip(TIP_OFF)
@@ -31,6 +32,7 @@ class SeriesRun:
     def series_toggled(self, on: bool):
         self.series_btn.setText("Stop the series" if on else "Start a series")
         self.series_btn.setToolTip(TIP_ON if on else TIP_OFF)
+        self._series_follows = None
         if not on:
             log.info("Series: a new disc no longer starts by itself.")
             return
@@ -54,6 +56,13 @@ class SeriesRun:
         letter = self._drive_letter()
         out = letter in self._left or letter in self._arrived
         self._disc_done = "" if out else "ripped" if result is not None and result.ripped else "tried"
+
+    def _note_season_done(self, result):
+        """The season is complete, so its session is ended; the next disc is guessed to be the season after it."""
+        done = getattr(result, "season_done", "") if result is not None else ""
+        if self.series_on and result is not None and result.ripped:
+            self._series_follows = next(((s.show, s.season) for s in self._store().all()
+                                         if done and done == f"{s.show} season {s.season}"), None)
 
     def series_disc_in(self) -> bool:
         """A disc went in. True: its rip was started, as a press on Rip disc would."""

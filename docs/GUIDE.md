@@ -252,7 +252,9 @@ More in the window:
   still rips.
 * **Start a series** (beside **Rip disc**, also in the **Disc** menu): press it once, then only swap the discs.
   Each disc you put in starts by itself, just as if you had pressed **Rip disc**: the same questions, names and
-  episode review. Put a film or another series in and DiscRip asks first: **Start something new** (after a film
+  episode review. The first guess is always the next disc of the series: its episodes go on from the last disc,
+  and after a season's last disc comes the next season (unless the disc's own data, like TheDiscDB, says
+  otherwise). Put a film or another series in and DiscRip asks first: **Start something new** (after a film
   the series goes on; another series takes over, and the first one keeps its place for **Continue a show…**),
   or **Back to …**: nothing is ripped and the disc comes out. Only a disc without a readable name (*DISC_2*) also
   gets **It is …**, for when it is a disc of your series after all. The
