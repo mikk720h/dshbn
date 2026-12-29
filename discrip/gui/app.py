@@ -26,6 +26,8 @@ def run(cfg: Config) -> int:
     win.open_window()
     _first.window = win
     QTimer.singleShot(2000, win.make_start_file)
+    from discrip import selfupdate
+    QTimer.singleShot(1000, selfupdate.say_opened)         # an update that can't get this far is taken back
 
     # Ctrl+C / SIGTERM / logout: shut down cleanly (kill children, restore MakeMKV settings,
     # re-queue a running encode). Python only sees signals while it runs code, so a tiny timer
@@ -45,11 +47,11 @@ def run(cfg: Config) -> int:
     heartbeat.start(250)
     code = app.exec()
     if getattr(win, "restart_after", False):        # "Update and restart": open the updated DiscRip
-        from discrip import selfupdate
         if _first.server is not None:               # or the new one finds this one and thinks it's still open
             _first.server.close()
         try:
-            selfupdate.restart()
+            before = getattr(win, "updated_from", "")
+            selfupdate.restart_guarded(before) if before else selfupdate.restart()
         except OSError as exc:
             from discrip.logsetup import log
             log.warning("DiscRip couldn't start again by itself: %s. Start it yourself.", exc)

@@ -1309,7 +1309,7 @@ class SeriesPipelineTests(Base):
                                             "First episode on this disc": "1"})
         res = self.rip(ui)
         self.assertEqual(Path(res.jobs[0].dst).name, "Matador - S02E01.mkv")
-        self.assertIn("confirm", [a[0] for a in ui.asked])
+        self.assertNotIn("confirm", [a[0] for a in ui.asked])       # three of one length: no film
 
     def test_watch_mode_holds_naming_until_review(self):
         self.store.start("Matador", 1)

@@ -755,6 +755,20 @@ def _install_signal_handlers() -> None:
                 pass
 
 
+def _move_in() -> None:
+    """A file from your other PC waits to be read ("Read everything from another PC…")."""
+    from discrip import moving
+    from discrip.config import find_config
+    if not (user_config_dir() / moving.WAITING).is_file():
+        return
+    setup_logging(user_config_dir(), False)
+    try:
+        path = find_config()
+    except ConfigError:
+        path = None
+    moving.read_waiting(user_config_dir(), path)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -772,6 +786,8 @@ def main(argv: list[str] | None = None) -> int:
         setup_logging(user_config_dir(), args.verbose)
         return cmd_init(args)
 
+    if args.command == "gui" and not args.config:
+        _move_in()
     try:
         cfg, warnings = load_config(args.config)
     except ConfigError as exc:

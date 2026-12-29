@@ -72,7 +72,7 @@ def slower(sc, on: bool = True):
     if not on or not str(getattr(sc, "source", "")).startswith(("disc:", "dev:")):
         yield
         return
-    speed, done = SLOW.get(sc.kind or "", SLOW["dvd"]), threading.Event()
+    speed, done = SLOW.get(getattr(sc, "kind", "") or "", SLOW["dvd"]), threading.Event()
     if ask(sc, speed):
         log.info("The drive is asked to read slower, to get through the bad spot")
 

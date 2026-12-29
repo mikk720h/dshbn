@@ -282,7 +282,9 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         QTimer.singleShot(5000, self._look_at_server)
         self.self_update_timer = QTimer(self)
         self.self_update_timer.timeout.connect(lambda: self.look_for_update())
+        self.self_update_timer.timeout.connect(self._look_at_key)
         self.self_update_timer.start(3 * 3600 * 1000)          # and every 3 hours
+        QTimer.singleShot(15000, self._look_at_key)
         QTimer.singleShot(4000, self._put_shows_away)
         QTimer.singleShot(3000, self._prune_posters)            # posters older than a day go
         QTimer.singleShot(30000, self._names_catch_up)          # episode checks that were cut off, old warnings
@@ -494,6 +496,8 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
                                       "You can also drop files or folders on the window.")
         self.add_files_btn.clicked.connect(self.add_files_clicked)
         self.retry_btn = QPushButton("Retry failed")
+        self.fix_btn = QPushButton("Try again")          # a failed row is selected: the button that fixes it
+        self.fix_btn.setVisible(False)
         self.clear_failed_btn = QPushButton("Clear failed")
         self.clear_failed_btn.setToolTip("Remove failed encodes from the list (raw files that are left stay on disk)")
         self.clear_btn = QPushButton("Clear finished")
@@ -508,7 +512,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         self.xxx_job_btn.clicked.connect(lambda: self.add_xxx(self.selected_jobs()))
         self.remove_job_btn = QPushButton("Remove")
         self.remove_job_btn.setToolTip("Remove the selected encode from the list (no files are deleted)")
-        for b in (self.add_files_btn, self.retry_btn, self.clear_failed_btn, self.clear_btn, self.rename_job_btn,
+        for b in (self.add_files_btn, self.fix_btn, self.retry_btn, self.clear_failed_btn, self.clear_btn, self.rename_job_btn,
                   self.undo_rename_btn,
                   self.xxx_job_btn, self.remove_job_btn):
             qb.addWidget(b)
@@ -672,7 +676,9 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         self.shortest_act = act
         add("&Settings", (("&Settings…\tCtrl+,", self.open_settings),
                           ("Check for tool &updates…", lambda: self.check_updates(quiet=False)),
-                          ("Set up this &PC…", self.setup_pc)))
+                          ("Set up this &PC…", self.setup_pc), (None, None),
+                          ("Save everything for a &new PC…", self.save_for_new_pc),
+                          ("&Read everything from another PC…", self.read_other_pc)))
         repo = "https://github.com/mikk720h/dshbn"
         add("&Help", (("&Guide\tF1", self.show_guide), (None, None),
                       ("&Project page", lambda: QDesktopServices.openUrl(QUrl(repo))),
@@ -2108,6 +2114,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         self.clear_lang_btn.clicked.connect(lambda: (self.set_extra_languages([]), self.set_subtitle_pick([])))
         self.disc_subs_btn.clicked.connect(self.check_disc_subtitles)
         self.rip_later_btn.clicked.connect(self.rip_later_clicked)
+        self.fix_btn.clicked.connect(self.fix_job)
         self.retry_btn.clicked.connect(lambda: (self.queue.retry_failed(), self.refresh_queue()))
         self.clear_btn.clicked.connect(lambda: (self.queue.clear_done(), self.refresh_queue()))
         self.clear_failed_btn.clicked.connect(self.clear_failed)
@@ -2835,7 +2842,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
             self._paint_bars()
             sounds.disc_done(self.cfg, ok=False)
             log.error("%s", error)
-            QMessageBox.warning(self, "Rip failed", str(error))
+            self._rip_error(str(error))
             return
         if result.skipped:
             self.rip_label.setText(f"Skipped: {result.skipped}")
@@ -2863,6 +2870,121 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         msg = ("Rip done — insert the next disc." + (" It starts by itself." if self.series_on else "") + (f" Flagged: {result.flagged}" if result.flagged else "")
                + (f" Note: {result.warning}" if getattr(result, "warning", "") else ""))
         self.notify("DiscRip", msg)
+
+    def _rip_error(self, error: str):
+        """The error, with the one button that does what is needed."""
+        from discrip import fixes
+        fix = fixes.fix_for(error)
+        box = QMessageBox(QMessageBox.Warning, "Rip failed", error, QMessageBox.Close, self)
+        if fix.why:
+            box.setInformativeText(fix.why)
+        button = box.addButton(fix.label, QMessageBox.AcceptRole)
+        box.setDefaultButton(button)
+        box.exec()
+        if box.clickedButton() is button:
+            QTimer.singleShot(0, lambda: self.do_fix(fix.do, self.rip_btn.click))
+
+    def do_fix(self, do: str, again):
+        """`again()`: what "Try again" does here."""
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        from discrip import fixes, makemkvkey
+        if do == fixes.ROOM:
+            if self.make_room():
+                again()
+        elif do in (fixes.INSTALL, fixes.UPDATE):
+            self.setup_pc()
+        elif do == fixes.KEY:
+            QDesktopServices.openUrl(QUrl(makemkvkey.PAGE))
+        elif do == fixes.SETTINGS:
+            self.open_settings()
+        else:
+            again()
+
+    def make_room(self) -> bool:
+        """Raw rips whose film is finished and in the library, deleted when you say yes. Nothing to delete: the rip
+        folder opens. True when there is more room now."""
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        from discrip import fixes
+        old, gb = fixes.leftovers(self.cfg, list(self.queue.jobs)), 1024 ** 3
+        if not old:
+            QMessageBox.information(self, "Make room", "DiscRip has no old raw rips left to delete, so its rip folder "
+                                    "opens now: delete or move something there or on the same drive, and try again.")
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.cfg.paths.rip_dir)))
+            return False
+        names = "\n".join(f"{p.name}: {size / gb:.1f} GB" for p, size in old[:12])
+        more = f"\n… and {len(old) - 12} more" if len(old) > 12 else ""
+        if QMessageBox.question(self, "Make room", f"These raw rips are encoded and in your library, so they aren't "
+                                f"needed any more. Delete them and free {sum(s for _, s in old) / gb:.1f} GB?\n\n"
+                                f"{names}{more}") != QMessageBox.Yes:
+            return False
+        freed = 0
+        for p, size in old:
+            try:
+                p.unlink()
+                freed += size
+                log.info("Deleted to make room: %s", p)
+            except OSError as exc:
+                log.warning("%s couldn't be deleted: %s", p, exc)
+        return freed > 0
+
+    def save_for_new_pc(self):
+        from discrip import moving
+        name, _ = QFileDialog.getSaveFileName(self, "Save everything for a new PC",
+                                              str(Path.home() / "DiscRip for my new PC.zip"), "Zip file (*.zip)")
+        if not name:
+            return
+        try:
+            moving.save(self.cfg, Path(name))
+        except moving.MoveError as exc:
+            QMessageBox.warning(self, "New PC", str(exc))
+            return
+        QMessageBox.information(self, "New PC", f"Saved in {name}.\n\nOn the new PC: open DiscRip there and pick "
+                                "Settings, Read everything from another PC.\n\nIt holds your settings with their keys "
+                                "(TMDB and such), so keep it to yourself. Films, raw rips and the e-mail password "
+                                "aren't in it.")
+
+    def read_other_pc(self):
+        from discrip import moving
+        if self.jobs_running():
+            QMessageBox.information(self, "Another PC", "Try again when nothing is ripping or encoding.")
+            return
+        name, _ = QFileDialog.getOpenFileName(self, "Read everything from another PC", str(Path.home()),
+                                              "Zip file (*.zip)")
+        if not name:
+            return
+        try:
+            what = moving.look(Path(name))
+            if QMessageBox.question(self, "Another PC", f"{what}.\n\nPut its settings, history and learned discs in "
+                                    "place of the ones on this PC? What is here now is kept in a folder of its own. "
+                                    "DiscRip closes and opens again.") != QMessageBox.Yes:
+                return
+            moving.bring_in(Path(name), self.cfg.state_dir)
+        except moving.MoveError as exc:
+            QMessageBox.warning(self, "Another PC", str(exc))
+            return
+        self._quitting = self.restart_after = True
+        self.close()
+
+    def _look_at_key(self):
+        """MakeMKV's free key ends soon? Told a few days before."""
+        if not self.cfg.behavior.check_updates or getattr(self, "_key_asked", None) == time.strftime("%Y-%m-%d"):
+            return
+        self._key_asked = time.strftime("%Y-%m-%d")
+        from discrip import makemkvkey
+        cfg, result = self.cfg, {}
+        t = threading.Thread(target=lambda: result.update(text=makemkvkey.look(cfg)), name="key", daemon=True)
+        t.start()
+
+        def poll():
+            if t.is_alive():
+                QTimer.singleShot(500, poll)
+                return
+            if result.get("text"):
+                self.notify("DiscRip", result["text"].partition(" Paste it")[0])
+            self._count_notes()
+        QTimer.singleShot(500, poll)
 
     def _update_pause_button(self):
         """Pause works while something rips or encodes (or waits to); Resume always while paused."""
@@ -3405,6 +3527,26 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         self.remove_job_btn.setEnabled(ok)
         self.clear_failed_btn.setEnabled(any(j.status == FAILED for j in self.queue.jobs))
         self.retry_btn.setEnabled(any(j.status == FAILED for j in self.queue.jobs))
+        fix = self._fix_of(job)
+        self.fix_btn.setVisible(fix is not None)
+        if fix is not None:
+            self.fix_btn.setText(fix.label)
+            self.fix_btn.setToolTip(" ".join(x for x in (fix.why, job.error) if x))
+
+    def _fix_of(self, job):
+        from discrip import fixes
+        return fixes.fix_for(job.error) if job is not None and job.status == FAILED else None
+
+    def fix_job(self):
+        job = self.selected_job()
+        fix = self._fix_of(job)
+        if fix is None:
+            return
+
+        def again():
+            self.queue.update(job, status=PENDING, error="", attempts=0)
+            self.refresh_queue()
+        self.do_fix(fix.do, again)
 
     def queue_menu(self, pos):
         job = self.selected_job()
@@ -3428,7 +3570,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         if unswap is not None:
             unswap.setToolTip("Give these episodes back the names they had before DiscRip's episode check changed them")
         rem = menu.addAction("Remove from list")
-        retry = menu.addAction("Retry") if job.status == FAILED else None
+        retry = menu.addAction(self._fix_of(job).label) if job.status == FAILED else None
         play = menu.addAction("Play")
         play.setEnabled(job.status == DONE and Path(job.dst).is_file())
         folder = menu.addAction("Open folder")
@@ -5296,7 +5438,9 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
                 t.join(max(0.1, deadline - time.monotonic()))
         if self._update_on_quit:                    # "Update and restart": everything has stopped now
             from discrip import selfupdate
+            before = selfupdate.head_commit()
             ok, msg = selfupdate.apply()
+            self.updated_from = before if ok else ""
             (log.info if ok else log.warning)("%s", msg)
             if not ok:
                 QMessageBox.warning(self, "DiscRip wasn't updated", f"{msg}.\n\nDiscRip opens again as it was.")

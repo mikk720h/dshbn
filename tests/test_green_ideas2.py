@@ -51,7 +51,7 @@ class ReadTestTests(unittest.TestCase):
 
     def test_the_question(self):
         from discrip import pipeline
-        cfg, sc = NS(behavior=NS(read_test=True)), NS(source="disc:0", mount=self.tmp, label="LOST")
+        cfg, sc = NS(behavior=NS(read_test=True)), NS(source="disc:0", mount=self.tmp, label="LOST", stats={})
         ui = mock.Mock()
         ui.cancelled.return_value = False
         with mock.patch.object(readtest, "run", return_value=readtest.ReadTest(24, [0.1, 0.9])):

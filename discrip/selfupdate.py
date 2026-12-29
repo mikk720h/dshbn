@@ -9,10 +9,13 @@ download the new version instead."""
 
 from __future__ import annotations
 
+import json
+import os
 import re
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -105,6 +108,8 @@ def look(root: Path | None = None) -> tuple[Update | None, str]:
     if _is_zip_copy(root):
         try:
             found = zipupdate.newer(root)
+            if found and found[1] == bad_update():
+                return None, ""
             return (Update(_current_version(), zipupdate.remote_version(found[1]), found[2]) if found else None), ""
         except (OSError, ValueError, KeyError) as exc:
             return None, f"GitHub couldn't be reached: {exc}"
@@ -122,7 +127,7 @@ def look(root: Path | None = None) -> tuple[Update | None, str]:
         if not fetched:
             return None, f"GitHub couldn't be reached: {problem}"
         target, behind = _newer(root, fetched)
-        if not target:
+        if not target or _git(root, "rev-parse", f"origin/{target}").stdout.strip() == bad_update():
             return None, ""
         r = _git(root, "show", f"origin/{target}:discrip/__init__.py")
         m = _VERSION_RE.search(r.stdout or "") if r.returncode == 0 else None
@@ -176,7 +181,94 @@ def restart_command() -> list[str]:
     return [sys.executable, *sys.argv]
 
 
-def restart(root: Path | None = None) -> None:
+# --------------------------------------------------------------------------- a new version that can't open
+
+OPENED = "DISCRIP_OPENED"               # the new DiscRip writes this file once its window is open
+BAD_FILE = "bad_update.json"
+
+
+def bad_update() -> str:
+    """The commit that couldn't open here and was taken back: it isn't offered again (a later one is)."""
+    from discrip.config import user_config_dir
+    try:
+        return str(json.loads((user_config_dir() / BAD_FILE).read_text(encoding="utf-8")).get("commit") or "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def say_opened() -> None:
+    """The window is open: the DiscRip that started this one needs to do nothing."""
+    path = os.environ.pop(OPENED, "")
+    if path:
+        try:
+            Path(path).write_text("open", encoding="utf-8")
+        except OSError:
+            pass
+
+
+def take_back(root: Path, before: str) -> str:
+    """Put the version before the update back. The commit taken away, "" when it couldn't be."""
+    if _is_zip_copy(root):
+        return zipupdate.undo(root)
+    now = head_commit(root)
+    if not before or now == before or _git(root, "merge-base", "--is-ancestor", before, now).returncode != 0:
+        return ""
+    return now if _git(root, "reset", "--keep", before).returncode == 0 else ""      # --keep: never over your changes
+
+
+def restart_guarded(before: str, wait: float = 120) -> bool:
+    """Start the updated DiscRip and stay until its window is open. When it stops before that, the version `before`
+    is put back and started instead. This is still the old DiscRip, so nothing in the new one can break it.
+    False: the update was taken back."""
+    from discrip import notes
+    from discrip.config import user_config_dir
+    root, state = source_dir(), user_config_dir()
+    opened, said = state / "opened.tmp", state / "update-error.txt"
+    if root is None or not before:
+        restart()
+        return True
+    try:
+        state.mkdir(parents=True, exist_ok=True)
+        opened.unlink(missing_ok=True)
+        with open(said, "wb") as err:
+            p = restart(env={**os.environ, OPENED: str(opened)}, stderr=err)
+    except OSError:
+        restart()
+        return True
+    end = time.monotonic() + wait
+    while time.monotonic() < end and not opened.is_file():
+        code = p.poll()
+        if code is not None and not opened.is_file():
+            if code == 0:                                # it closed as it should (another DiscRip was open)
+                break
+            lines = said.read_text(encoding="utf-8", errors="replace").strip().splitlines()
+            why = lines[-1][:200] if lines else f"it stopped with code {code}"
+            version = zipupdate.local_version(root)
+            try:
+                gone = take_back(root, before)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                log.error("The version before couldn't be put back: %s", exc)
+                gone = ""
+            if not gone:
+                log.error("DiscRip %s can't open: %s", version, why)
+                return True
+            back = zipupdate.local_version(root)
+            log.error("DiscRip %s can't open (%s): %s is put back.", version, why, back)
+            (state / BAD_FILE).write_text(json.dumps({"commit": gone, "why": why}), encoding="utf-8")
+            notes.add(state, f"DiscRip {version} couldn't open, so {back} was put back. It isn't offered again; the "
+                             f"next version is. What it said: {why}")
+            restart()
+            return False
+        time.sleep(0.2)
+    for f in (opened, said):
+        try:
+            f.unlink(missing_ok=True)
+        except OSError:                                  # the new DiscRip still holds it
+            pass
+    return True
+
+
+def restart(root: Path | None = None, env: dict | None = None, stderr=subprocess.DEVNULL) -> subprocess.Popen:
     """Start DiscRip again, on its own (this one is closing)."""
     cmd = restart_command()
     flags = {}
@@ -185,5 +277,5 @@ def restart(root: Path | None = None) -> None:
     else:
         flags["start_new_session"] = True
     log.info("Starting DiscRip again: %s", subprocess.list2cmdline(cmd))
-    subprocess.Popen(cmd, cwd=str(root or source_dir() or Path.cwd()), stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, **flags)
+    return subprocess.Popen(cmd, env=env, cwd=str(root or source_dir() or Path.cwd()), stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=stderr, close_fds=True, **flags)

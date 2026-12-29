@@ -24,6 +24,7 @@ REPO = "mikk720h/dshbn"
 MASTER = "master"
 MARKER = ".discrip-copy.json"
 BACKUP = ".discrip-backup"
+UNDO = "_undo.json"                      # in BACKUP: how to go back to the version before
 _VERSION_RE = re.compile(r'__version__\s*=\s*"([^"]+)"')
 _NUMBERING_RE = re.compile(r"^NUMBERING\s*=\s*(\d+)", re.M)
 
@@ -178,6 +179,8 @@ def install(root: Path, branch: str, commit: str, files: dict[str, bytes]) -> No
             os.replace(tmp, p)
         for n in gone:
             (root / n).unlink()
+        marker = (root / MARKER).read_text(encoding="utf-8") if (root / MARKER).is_file() else None
+        (backup / UNDO).write_text(json.dumps({"new": new, "marker": marker, "commit": commit}), encoding="utf-8")
         _write_marker(root, branch, commit, files)
     except OSError as exc:
         for n in kept:
@@ -187,6 +190,30 @@ def install(root: Path, branch: str, commit: str, files: dict[str, bytes]) -> No
         for n in new:
             (root / n).unlink(missing_ok=True)
         raise ZipUpdateError(f"the files couldn't be replaced, so they were put back: {exc}") from exc
+
+
+def undo(root: Path) -> str:
+    """Put the version before the last update back. The commit that was taken away ("" when there is nothing to undo)."""
+    backup = root / BACKUP
+    try:
+        how = json.loads((backup / UNDO).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if how.get("commit") != read_marker(root).get("commit"):
+        return ""
+    for p in sorted(backup.rglob("*")):
+        rel = p.relative_to(backup)
+        if p.is_file() and rel.as_posix() != UNDO:
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(p, root / rel)
+    for n in how.get("new") or []:
+        (root / n).unlink(missing_ok=True)
+    if how.get("marker") is None:
+        (root / MARKER).unlink(missing_ok=True)
+    else:
+        (root / MARKER).write_text(how["marker"], encoding="utf-8")
+    (backup / UNDO).unlink()
+    return how["commit"]
 
 
 def update(root: Path, fetch: Fetch = _fetch) -> bool:

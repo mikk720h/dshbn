@@ -1347,6 +1347,11 @@ class SettingsDialog(QDialog):
 
         lay = QVBoxLayout(self)
         lay.addWidget(tabs)
+        self.clash_box = QWidget()                      # two settings that work against each other
+        self.clash_rows = QVBoxLayout(self.clash_box)
+        self.clash_rows.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.clash_box)
+        self._clashes = None
         bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         bb.accepted.connect(self._save)
         bb.rejected.connect(self.reject)
@@ -1359,6 +1364,46 @@ class SettingsDialog(QDialog):
             log_btn.clicked.connect(self._show_changes)
         lay.addWidget(bb)
         self._before = self.changes()
+        self._clash_timer = QTimer(self)
+        self._clash_timer.setSingleShot(True)
+        self._clash_timer.setInterval(300)              # not at every letter
+        self._clash_timer.timeout.connect(self._show_clashes)
+        for field in self.fields.values():
+            field = field[1] if isinstance(field, tuple) else field
+            for s in ("toggled", "valueChanged", "currentTextChanged", "textChanged"):
+                if hasattr(field, s):
+                    getattr(field, s).connect(lambda *_: self._clash_timer.start())
+                    break
+        self._show_clashes()
+
+    def _show_clashes(self) -> None:
+        """Under the tabs: each pair of settings that don't go together, with a button for the pair that does."""
+        from discrip import settingsfit
+        found = settingsfit.clashes(lambda s, k: self.value((s, k)) if (s, k) in self.fields else None)
+        if found == self._clashes:
+            return
+        self._clashes = found
+        while self.clash_rows.count():
+            old = self.clash_rows.takeAt(0).widget()
+            old.hide()
+            old.deleteLater()
+        for c in found:
+            row = QWidget()
+            h = QHBoxLayout(row)
+            h.setContentsMargins(0, 0, 0, 0)
+            label = QLabel(f"⚠ {c.text}")
+            label.setWordWrap(True)
+            button = QPushButton(c.offer)
+            button.clicked.connect(lambda _=False, change=c.change: self._fit(change))
+            h.addWidget(label, 1)
+            h.addWidget(button)
+            self.clash_rows.addWidget(row)
+        self.clash_box.setVisible(bool(found))
+
+    def _fit(self, change: dict) -> None:
+        for setting, value in change.items():
+            self.set_value(setting, value)
+        QTimer.singleShot(0, self._show_clashes)
 
     # -- back to normal, one setting at a time
     def _with_arrow(self, setting, widget):
