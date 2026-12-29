@@ -276,7 +276,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         threading.Thread(target=self._note_commit, name="commit", daemon=True).start()
         QTimer.singleShot(12000, self.look_for_update)
         self._server_timer = QTimer(self)                       # films on your server, and notes that are done
-        self._server_timer.setInterval(3600 * 1000)
+        self._server_timer.setInterval(20 * 60 * 1000)
         self._server_timer.timeout.connect(self._look_at_server)
         self._server_timer.start()
         QTimer.singleShot(5000, self._look_at_server)
@@ -796,11 +796,16 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         you have deleted go away."""
         import threading
         from discrip import serverfilms
-        cfg, bridge = self.cfg, self.bridge
+        cfg, bridge, queue = self.cfg, self.bridge, self.queue
 
         def work():
             serverfilms.films(cfg)
             serverfilms.tidy_notes(cfg)
+            try:
+                from discrip import nameslater
+                nameslater.look_again(cfg, queue)        # films ripped while TMDB was away
+            except Exception as exc:  # noqa: BLE001 - tried again in an hour
+                log.debug("names weren't looked up again: %s", exc)
             try:
                 bridge.queue_changed.emit()
             except RuntimeError:                         # the window is closed

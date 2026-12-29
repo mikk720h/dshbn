@@ -29,6 +29,7 @@ class Found:
     source: str              # TMDB | IMDb
     popularity: float = 0.0
     clue: str = "name"       # what the name was found by (filmguess: name, no length, region, initials, ...)
+    tmdb_id: int | None = None
     linked: bool = False     # linked to the show on Wikidata (based on it, its series or franchise)
 
 
@@ -173,7 +174,7 @@ def _tmdb_movies(api_key: str, query: str, fetch=None, exact: bool = True, langs
                 log.debug("TMDB movie details failed: %s", exc)
         name = result_name(api_key, "movie", r, langs, fetch) or query
         out.append(Found(name, int(year) if year.isdigit() else None, "movie", minutes, "TMDB",
-                         float(r.get("popularity") or 0)))
+                         float(r.get("popularity") or 0), tmdb_id=r.get("id")))
     return out
 
 

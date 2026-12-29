@@ -326,6 +326,44 @@ def catalog(api_key: str, name: str, fetch: Callable | None = None) -> tuple[dic
     return record, out
 
 
+def series_of_shorts(cfg, sc, fetch: Callable | None = None) -> list[Short]:
+    """'Wallace & Gromit': a disc whose name is one of TMDB's film collections, and whose titles are as long as the
+    short films in it. The shorts, or [] when most of the disc's titles aren't among them. Never raises."""
+    from discrip.imdb import key as plain
+    from discrip.naming import clean_label
+    from discrip.series import TMDB_API, _tmdb_auth
+    name = clean_label(sc.label)
+    titles = candidates(sc.info, None, set(), COLLECTION_MIN)
+    if not cfg.behavior.find_short_films or not cfg.tmdb.api_key or not name or len(titles) < 2 \
+            or any(t.duration > SHORT_MAX and t.id not in find_play_all(sc.info.titles, min_part=COLLECTION_MIN)
+                   for t in sc.info.titles):
+        return []
+    fetch = fetch or _urllib_fetch
+    headers, kp = _tmdb_auth(cfg.tmdb.api_key)
+    try:
+        q = urllib.parse.urlencode({**kp, "query": name})
+        hit = next((r for r in _get(f"{TMDB_API}/search/collection?{q}", fetch, headers).get("results") or []
+                    if plain(re.sub(r"(?i)\bcollection\b", "", r.get("name") or "").replace("&", "and"))
+                    == plain(name.replace("&", "and"))), None)
+        if hit is None:
+            return []
+        p = urllib.parse.urlencode(kp)
+        tail = f"?{p}" if p else ""
+        out = []
+        for r in _get(f"{TMDB_API}/collection/{hit['id']}{tail}", fetch, headers).get("parts") or []:
+            minutes = _get(f"{TMDB_API}/movie/{r['id']}{tail}", fetch, headers).get("runtime")
+            date = r.get("release_date") or ""
+            if minutes and minutes <= 40:
+                out.append((date or "9", Short(int(r["id"]), r.get("title") or "",
+                                               int(date[:4]) if date[:4].isdigit() else None, minutes)))
+    except Exception as exc:  # noqa: BLE001 - optional, never fatal
+        log.info("TMDB lookup of the short films %r failed: %s", name, exc)
+        return []
+    shorts_ = [s for _, s in sorted(out, key=lambda x: x[0])]
+    found = align(titles, shorts_)
+    return shorts_ if len(found) >= 2 and len(found) >= 0.6 * len(titles) else []
+
+
 def _disc_order(t) -> tuple:
     m = re.search(r"(\d+)", t.source_file or "")
     return (int(m.group(1)) if m else 10**9, t.id)
@@ -367,7 +405,8 @@ def align(titles: list, shorts: list[Short]) -> dict[int, Short]:
     return out
 
 
-def collection(cfg, sc, force: bool = False, fetch: Callable | None = None) -> Collection | None:
+def collection(cfg, sc, force: bool = False, fetch: Callable | None = None,
+               known: list[Short] | None = None) -> Collection | None:
     """A disc of short films only (Pixar Short Films Collection, DC Showcase Original Shorts
     Collection): every short becomes a film of its own, gathered in a folder named after the
     collection. Only for a disc whose name says it is a collection (or force: no title on the disc
@@ -376,12 +415,12 @@ def collection(cfg, sc, force: bool = False, fetch: Callable | None = None) -> C
     if not cfg.behavior.find_short_films or not cfg.tmdb.api_key:
         return None
     name = sc.db.media_title if sc.db and sc.db.media_title else clean_label(sc.label)
-    if not name or not (force or looks_like_collection(name)):
+    if not name or not (force or looks_like_collection(name) or known):
         return None
     titles = candidates(sc.info, None, set(), COLLECTION_MIN)
     if len(titles) < 2:
         return None
-    record, shorts_ = catalog(cfg.tmdb.api_key, name, fetch)
+    record, shorts_ = ({"title": name}, known) if known else catalog(cfg.tmdb.api_key, name, fetch)
     mapping = match_db_titles(sc.info, sc.db) if sc.db else {}
     named = {}
     for t in titles:                                       # TheDiscDB's names first

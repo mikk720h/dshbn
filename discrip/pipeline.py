@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import json
 import re
+import threading
 import time
 from collections import ChainMap
 from collections import Counter
@@ -136,6 +137,7 @@ class RipOptions:
     series_only: bool = False       # started by itself (Start a series): a film or another show is asked about first
     in_turn: bool = False           # Start a series: the disc is taken for the next one, never guessed to be a later
     follows: tuple | None = None    # ... and the (show, season) finished just before it: the next season comes next
+    shorts: list | None = None      # the short films this disc is full of (shorts.series_of_shorts)
     have_asked: bool = False        # "you already have this film" was asked (the rip starts over: not again)
     same_series: bool = False       # you said it is a disc of the current series: not asked again
 
@@ -1159,6 +1161,16 @@ def _what_kind(cfg: Config, sc, session, requested: str):
         kind, why = _name_kind(cfg, sc.label)
     limit = 0 if sc.db else series.short_episode_limit(sc.info, cfg.series)      # a disc of 6-minute cartoons
     short = replace(cfg, series=replace(cfg.series, min_episode_seconds=limit)) if limit else cfg
+    if session is not None and any(session.episode_runtimes):      # a mini-series: its parts are long
+        longest = int(max(session.episode_runtimes) * 63) + 60
+        if longest > short.series.max_episode_seconds:
+            short = replace(short, series=replace(short.series, max_episode_seconds=longest))
+    if requested == "auto" and session is None and not sc.db and kind != "movie":
+        from discrip import whatkind
+        mini = whatkind.mini_series(cfg, sc.info)
+        if mini:
+            return mini[0], replace(short, series=replace(short.series, max_episode_seconds=max(
+                mini[1], short.series.max_episode_seconds))), limit
     guess = series.detect_mode(sc.info, sc.db, short.series if kind == "tv" or session else cfg.series, requested, session_active=session is not None,
                                name_kind=kind, name_reason=why,
                                session_labels=[d.get("label", "") for d in session.discs.values()] if session else (),
@@ -1323,6 +1335,14 @@ def _rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipO
         store = series.SessionStore(cfg.state_dir)
         session = store.active()
         guess, short, limit = _what_kind(cfg, sc, session, opts.mode)
+        if opts.mode == "auto" and session is None and not sc.db and not opts.titles:
+            from discrip import shorts, whatkind
+            films = shorts.series_of_shorts(cfg, sc) if guess.confirm or guess.mode == "series" else []
+            if films and "names a season" not in guess.reason:
+                opts = replace(opts, shorts=films)
+                guess = series.ModeGuess("movie", False, "its titles are short films, each with its own name")
+            guess = whatkind.settle(short, sc.info, guess, lambda: _which_season(
+                short, sc, series.known_show(sc.label, cfg.tmdb.api_key, cfg)))
         mode = guess.mode
         if guess.confirm:
             other = "movie" if mode == "series" else "series"
@@ -1479,7 +1499,7 @@ def _rip_though_there(cfg, queue, ui, sc, pick, name, year, display) -> bool:
 def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
     from discrip import shorts
     # a disc of short films only (Pixar Short Films Collection): every short is a film of its own
-    coll = None if opts.titles else shorts.collection(cfg, sc)
+    coll = None if opts.titles else shorts.collection(cfg, sc, known=opts.shorts)
     if coll is None:
         try:
             pick = identify.choose(cfg, sc, override=opts.titles, ask=ui.ask_titles)
@@ -1511,6 +1531,13 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
         name = series.readable_name(cfg.tmdb.api_key, "movie", name, name_year, _langs(cfg))
     display, title_name, year = movie_name(cfg.behavior.naming, override=opts.name, year_override=opts.year,
                                            db_name=name, db_year=name_year, label=sc.label)
+    name_later = {}
+    if not name and not opts.name and cfg.tmdb.api_key and len(pick.titles) == 1:
+        from discrip import nameslater
+        if not nameslater.answers(cfg):
+            log.info("TMDB doesn't answer now: the film goes by the disc's name, and gets its right name when TMDB is "
+                     "back")
+            name_later = {"display": display, "query": clean_label(sc.label)}
     from discrip import filmlength
     length = filmlength.check(cfg, sc, pick, title_name, year, queue, display)   # TMDB's runtime vs the title
     box = filmbox.load(cfg).get("name", "") if clue == filmguess.BOX else ""
@@ -1628,7 +1655,7 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
                   preset_name=preset_name, expected_duration=title.duration,
                   delete_raw=cfg.behavior.delete_raw_after_encode, label=dst.stem, kind="movie",
                   flag=o["flag"], extra_languages=list(opts.extra_languages), **_track_fields(choice),
-                  disc_kind=sc.kind or "", xxx=o.get("xxx", ""), sure=o.get("sure", ""), **(split if i == 1 else {}))
+                  name_later=name_later if i == 1 and len(outputs) == 1 else {}, disc_kind=sc.kind or "", xxx=o.get("xxx", ""), sure=o.get("sure", ""), **(split if i == 1 else {}))
         if queue is not None and opts.encode:
             result.jobs.append(queue.add(job))
     named_now = pick.source == "known" and bool(name) and not pick.name     # a known disc whose name was found now
@@ -2129,6 +2156,9 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
     if made and (session.made is None or made < session.made):
         session.made = made                 # nothing of the show is newer than its discs
     settle_show(cfg, session)               # name and year, before the poster is shown
+    if cfg.tmdb.api_key and session.tmdb_id:
+        threading.Thread(target=seasonhelp.fetch_show, args=(cfg, replace(session)), name="all-seasons",
+                         daemon=True).start()
     key = _disc_key(sc)
     going_on = opts.resume if opts.resume and opts.resume.get("plans") else None     # the disc came out and is back
     if going_on and going_on["key"] != key:

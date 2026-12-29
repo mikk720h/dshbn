@@ -61,6 +61,7 @@ class Job:
     renamed: list[str] = field(default_factory=list)   # your last Rename…: [old file, old label, new file]
     disc_kind: str = ""           # "dvd" / "bluray": what this film was ripped from
     reminder: str = ""            # for you, when it's done: "Remember to delete the DVD version: ..."
+    name_later: dict = field(default_factory=dict)    # TMDB was away: {"display", "query"}, looked up again
     by_processor: bool = False    # the graphics card failed on this one: the processor encodes it
     unstuck: bool = False         # it got stuck once and was started again
     away: bool = False            # encoded, but the library drive is gone: moved when it is back

@@ -36,6 +36,38 @@ def _other_seasons(sessions, session) -> list[dict[int, int]]:
             and (c := _per_disc(s))]
 
 
+_fetched: set = set()
+
+
+def fetch_show(cfg, session, fetch=None) -> bool:
+    """With a show's first disc: the names and lengths of every season's episodes and the posters, in the background,
+    into DiscRip's cache. The next discs start faster, also without internet. Once a show while DiscRip runs."""
+    import json
+    import urllib.parse
+
+    from discrip import series
+    from discrip.logsetup import log
+    if not cfg.tmdb.api_key or not session.tmdb_id or session.tmdb_id in _fetched:
+        return False
+    _fetched.add(session.tmdb_id)
+    get = fetch or series._urllib_fetch
+    try:
+        headers, key = series._tmdb_auth(cfg.tmdb.api_key)
+        q = urllib.parse.urlencode(key)
+        about = json.loads(get(f"{series.TMDB_API}/tv/{session.tmdb_id}" + (f"?{q}" if q else ""), None, headers, 10))
+        seasons = [s["season_number"] for s in about.get("seasons") or [] if s.get("season_number")]
+        for n in seasons:
+            other = series.Session(session.show, n, year=session.year, tmdb_id=session.tmdb_id, made=session.made)
+            series.fill_titles(other, cfg, get)
+            series.season_runtimes(other, cfg.tmdb.api_key, get)
+        log.info("%s: names and lengths of all %d seasons are here, for the next discs", session.show, len(seasons))
+        return True
+    except Exception as exc:  # noqa: BLE001 - only to be quicker later
+        _fetched.discard(session.tmdb_id)
+        log.info("%s: the other seasons couldn't be fetched (%s)", session.show, exc)
+        return False
+
+
 def learned_count(sessions, session, disc: int | None) -> int:
     """How many episodes this disc number had in the show's other seasons; 0 when they don't agree or none
     is known."""
