@@ -32,11 +32,38 @@ class TidyTests(unittest.TestCase):
         self.assertEqual(vobsub._tidy("l'm here, | know.\n\n lf  lam late"), "I'm here, I know.\nIf I am late")
         self.assertEqual(vobsub._tidy("Et lam", "dan"), "Et lam")
 
+    def test_letters_it_takes_for_others(self):
+        for read, right in (("...50 what?", "...so what?"), ("...50 dollars.", "...50 dollars."), ("Room 50.", "Room 50."),
+                            ("hetween us, hefore", "between us, before"), ("Itisn't", "It isn't"), ("=No.", "-No."),
+                            ("llludium", "Illudium"), ("WWhat? Wiil he?", "What? Will he?"), ("He's here.", "He's here.")):
+            self.assertEqual(vobsub._tidy(read), right)
+
     def test_how_long_a_dvd_picture_stays(self):
         stop = bytes([0, 176, 0, 9, 2, 0xFF])                   # 176 * 1024 / 90000 s
         spu = bytes([0, 15, 0, 4]) + bytes([0, 0, 0, 9, 0xFF]) + stop
         self.assertAlmostEqual(vobsub.spu_seconds(spu), 2.0025, places=3)
         self.assertEqual(vobsub.spu_seconds(b""), 0.0)
+
+
+class SpeakerTests(unittest.TestCase):
+    def test_two_speakers_keep_a_line_each_and_short_words_are_right(self):
+        asked = []
+
+        def fetch(_url, body, *_):
+            import json
+            import urllib.parse
+            lines = urllib.parse.parse_qs(body.decode())["q"][0].split("\n")
+            asked.extend(lines)
+            return json.dumps([[["\n".join("\u200bd:" + x for x in lines)]]]).encode()
+        cues = [subtranslate.Cue("a", "b", t) for t in ("-Have you been\nusing it?\n-No.", "Are you\nkidding?", "-Hi.")]
+        got = subtranslate.translate_cues(cues, "eng", "dan", fetch=fetch)
+        self.assertEqual(asked, ["Have you been using it?", "No.", "Are you joking?", "-Hi."])
+        self.assertEqual([c.text for c in got], ["- d:Have you been using it?\n- Nej.", "d:Are you joking?", "d:-Hi."])
+
+    def test_a_sound_beside_talk_is_left_out(self):
+        from discrip.opensubs import spoken
+        self.assertEqual(spoken("-[QUACKS]\n-DAFFY: Hey, kid."), "Hey, kid.")
+        self.assertEqual(spoken("[DAFFY GRUNTS\nAND SCREECHING]"), "")
 
 
 @unittest.skipUnless(FONT and shutil.which("tesseract"), "needs Pillow and Tesseract")

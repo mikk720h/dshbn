@@ -170,9 +170,48 @@ def translate_texts(texts: list[str], src: str, dst: str, engine: str = "google"
 
 def translate_cues(cues: list[Cue], src: str, dst: str, engine: str = "google", key: str = "",
                    fetch=None, progress: ProgressFn | None = None) -> list[Cue]:
-    texts = [re.sub(r"\s*\n\s*", " ", c.text) for c in cues]       # one line per cue for the translator
-    done = translate_texts(texts, src, dst, engine, key, fetch, progress)
-    return [Cue(c.start, c.end, wrap(t) if t else c.text) for c, t in zip(cues, done)]
+    turns = [_turns(c.text) for c in cues]          # each speaker by themselves, one line each for the translator
+    english = src == "eng" and dst == "dan"
+    asked = [t for said in turns for t in said]
+    got = translate_texts([_plainer(t) if english else t for t in asked], src, dst, engine, key, fetch, progress)
+    got = [(english and _SHORT.get(t.strip(" .!").lower())) or g.replace("\u200b", "").strip() for t, g in zip(asked, got)]
+    out, at = [], 0
+    for c, said in zip(cues, turns):
+        mine, at = got[at:at + len(said)], at + len(said)
+        if not all(mine):
+            text = c.text
+        elif len(mine) > 1:
+            text = "\n".join(f"- {t.lstrip('- ')}" for t in mine)
+        else:
+            text = wrap(mine[0])
+        out.append(Cue(c.start, c.end, text))
+    return out
+
+
+# What Google gets wrong with a short line by itself ("Right." became "Højre.", the direction).
+_SHORT = {"no": "Nej.", "right": "Ja.", "sure": "Ja da.", "there you go": "Sådan."}
+_PLAINER = ((r"\b([Aa])re you kidding\b", r"\1re you joking"), (r"\bI can tell\b(?= (?:this|that|it|you|he|she|they|we)\b)", "I can see"))
+
+
+def _plainer(text: str) -> str:
+    """English a translator takes word for word, said in another way."""
+    for said, instead in _PLAINER:
+        text = re.sub(said, instead, text)
+    return text
+
+
+def _turns(text: str) -> list[str]:
+    """What each speaker says ("-Ah.\\n-What?" -> "Ah.", "What?"); the whole subtitle when it isn't two speaking."""
+    lines = [x.strip() for x in text.splitlines() if x.strip()]
+    if len(lines) < 2 or not lines[0].startswith("-") or not any(x.startswith("-") for x in lines[1:]):
+        return [" ".join(lines)]
+    out: list[str] = []
+    for x in lines:
+        if x.startswith("-"):
+            out.append(x.lstrip("- "))
+        else:
+            out[-1] += " " + x
+    return [x for x in out if x] or [" ".join(lines)]
 
 
 # --------------------------------------------------------------------------- the file

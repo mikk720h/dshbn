@@ -253,8 +253,11 @@ def spoken(text: str) -> str:
         return ""
     text = re.sub(r"\[[^\]]*\]?|\([^)]*\)?|\*", " ", text)
     text = re.sub(r"(?m)^(\s*-?\s*)[A-Z][A-Z .'\d]+:", r"\1", text)
-    text = "\n".join(" ".join(x.split()) for x in text.splitlines())
-    return "\n".join(x for x in text.splitlines() if len(re.findall(r"[^\W\d_]", x)) >= 2)
+    lines = [" ".join(x.split()) for x in text.splitlines()]
+    kept = [x for x in lines if len(re.findall(r"[^\W\d_]", x)) >= 2]
+    if len(kept) == 1 and sum(x.startswith("-") for x in lines) > 1:
+        kept[0] = kept[0].lstrip("- ")                  # the other one only made a sound
+    return "\n".join(kept)
 
 
 _LOST = {c: bytes([c]).decode("cp1252", "ignore") or None for c in range(0x80, 0xA0)}
@@ -500,7 +503,10 @@ def translate_english(cfg, tools, path: Path, say, fetch=None) -> Path:
         if has_danish(tools.mkvmerge, path):
             raise AlreadyThere("it has Danish subtitles already")
         with tempfile.TemporaryDirectory(prefix="discrip-danish-") as work:
-            cues = english_lines(tools, path, Path(work), say)
+            cues = [tr.Cue(c.start, c.end, spoken(c.text)) for c in english_lines(tools, path, Path(work), say)]
+            cues = [c for c in cues if c.text]
+            if not cues:
+                raise SubsError("no talk could be read in its English subtitles")
             done = tr.translate_cues(cues, "eng", "dan", cfg.translate.engine, cfg.translate.deepl_key, fetch,
                                      lambda _f, text: say(text))
     except tr.TranslateError as exc:

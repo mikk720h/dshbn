@@ -301,10 +301,18 @@ AT_ONCE = 4                    # Tesseracts reading at the same time (each on on
 PER_RUN = 25                   # subtitles each of them reads before the next starts
 
 
+_B_AS_H = re.compile(r"\b([Hh])(?=(?:efore|etween|ecause|ehind|etter|een|eing|elieve|eautiful|ecome|egin|oth|ig|rother|usiness)\b)")
+
+
 def _tidy(text: str, lang: str = "eng") -> str:
-    """One subtitle's words as Tesseract gave them, with the I it takes for | or l put right."""
+    """One subtitle's words as Tesseract gave them, with the letters it often takes for others put right."""
     text = re.sub(r"\bl(?=\b(?!'[a-zæøå]{3}))", "I", text.replace("|", "I"))
     if lang == "eng":
+        text = re.sub(r"(?m)^(\W*?\.{2,3} ?)50\b(?! (?:percent|dollars|cents|years|miles|bucks|of)\b)", r"\1so", text)
+        text = _B_AS_H.sub(lambda m: "B" if m[1] == "H" else "b", text)
+        text = re.sub(r"\b(It|it|That|that)(isn't|wasn't|was|is)\b", r"\1 \2", text)
+        text = re.sub(r"(?m)^=(?=\s*\w)", "-", re.sub(r"’'|'’", "'", text))
+        text = re.sub(r"\bWW(?=[a-z])", "W", re.sub(r"\blll(?=[a-z])", "Ill", text)).replace("Wiil", "Will")
         text = re.sub(r"\blam\b", "I am", re.sub(r"\bl(?=[fnts]\b)", "I", text))
     return "\n".join(" ".join(x.split()) for x in text.splitlines() if x.strip())
 
