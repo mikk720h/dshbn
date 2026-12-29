@@ -581,6 +581,8 @@ Blu-ray and an MP4 as DVD, so a Blu-ray of a film you only have from DVD is ripp
    everything under **Allow media deletion from** unticked. **Hide this user from login screens** keeps it out of sight.
 3. In DiscRip, open **File → Settings → Behaviour** and fill in Jellyfin's address (what you open in the browser,
    for example `http://192.168.1.10:8096`), `DiscRip`, and the password. Press **Try it**, then **Save**.
+   An `https` address of your own works too. If something in front of Jellyfin (Cloudflare, a login page) stops
+   DiscRip, **Try it** says so.
 
 Don't use one of Jellyfin's API keys: they give full control. The password is saved encrypted for your Windows user.
 The list is fetched again once an hour, and the last one is used while the server is off. Films that are neither MKV

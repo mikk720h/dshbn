@@ -29,7 +29,7 @@ FILMS = [film("Alien", 1979, 348, "/data/Movies/Alien (1979)/Alien (1979).mp4"),
 
 class Server:
     def __init__(self):
-        self.asked, self.admin, self.moved, self.plain = [], False, "", False
+        self.asked, self.admin, self.moved, self.plain, self.no = [], False, "", False, None
         me = self
 
         class H(BaseHTTPRequestHandler):
@@ -46,6 +46,15 @@ class Server:
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 me.asked.append(("POST", self.path))
+                me.agent = self.headers["User-Agent"]
+                if me.no:
+                    code, text, headers = me.no
+                    self.send_response_only(code)
+                    for k, v in headers.items():
+                        self.send_header(k, v)
+                    self.end_headers()
+                    self.wfile.write(text.encode())
+                    return None
                 if me.moved:
                     return self.say(302, Location=me.moved + self.path)
                 if (body["Username"], body["Pw"]) != ("DiscRip", "right"):
@@ -131,6 +140,28 @@ class JellyfinTests(unittest.TestCase):
         self.server.moved = other.url
         self.assertIn(other.url + " in Settings", serverfilms.refresh(self.cfg)["problem"])
         self.assertEqual(other.asked, [])
+
+    def test_it_says_who_it_is(self):
+        serverfilms.refresh(self.cfg)
+        self.assertTrue(self.server.agent.startswith("DiscRip/"))       # Cloudflare turns "Python-urllib" away
+
+    def test_who_said_no(self):
+        def said(code, text, **headers):
+            self.server.no = (code, text, headers)
+            jellyfin._refused.clear()
+            return serverfilms.refresh(self.cfg)["problem"]
+        self.assertIn("Allow remote connections", said(403, "Error processing request."))       # Jellyfin's own words
+        self.assertIn("Cloudflare in front of Jellyfin stops DiscRip", said(403, "error code: 1010", Server="cloudflare"))
+        self.assertIn("(error 1010)", said(403, "error code: 1010", Server="cloudflare"))
+        self.assertIn("Something in front", said(403, "<html>403 Forbidden</html>", Server="nginx"))
+        self.assertIn("username or password", said(401, "Error processing request."))
+        self.assertIn("username or password", said(401, "Error processing request.", Server="cloudflare"))
+        self.server.no = None                                           # a no from in front isn't held against the login
+        self.assertEqual(len(serverfilms.refresh(self.cfg, asked=True)["films"]), 4)
+
+    def test_a_login_page_in_front(self):
+        self.server.no = (302, "", {"Location": "https://me.cloudflareaccess.com/login"})
+        self.assertIn("sends DiscRip on to me.cloudflareaccess.com", serverfilms.refresh(self.cfg)["problem"])
 
     def test_not_jellyfin(self):
         self.server.plain = True

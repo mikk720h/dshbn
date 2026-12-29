@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import socket
 import ssl
 import urllib.error
@@ -60,9 +61,33 @@ class _Stay(urllib.request.HTTPRedirectHandler):
 _open = urllib.request.build_opener(urllib.request.ProxyHandler({}), _Stay()).open
 
 
+HOME = "Let DiscRip through there, or use Jellyfin's address at home, like http://192.168.1.10:8096."
+
+
+def _from_jellyfin(exc: urllib.error.HTTPError) -> bool:
+    """A no from Jellyfin itself, not from something in front of it (Cloudflare, a reverse proxy), which answers with
+    a page or a code of its own."""
+    try:
+        text = exc.read(2000).decode("utf-8", "replace")
+    except (OSError, ValueError):
+        text = ""
+    exc.said = text
+    if exc.headers.get("cf-mitigated") or "error code:" in text.lower():
+        return False
+    return "<html" not in text.lower()
+
+
+def _in_front(base: str, exc: urllib.error.HTTPError) -> str:
+    who = "Cloudflare" if "cloudflare" in (exc.headers.get("Server") or "").lower() else "Something"
+    m = re.search(r"error code:\s*(\d+)", exc.said, re.I)
+    return (f"{who} in front of Jellyfin stops DiscRip at {base} (error {m[1] if m else exc.code}). The username and "
+            f"password weren't looked at. {HOME}")
+
+
 def _ask(base: str, path: str, token: str = "", login: dict | None = None):
     who = f'MediaBrowser Client="DiscRip", Device="DiscRip", DeviceId="discrip", Version="{__version__}"'
-    headers = {"Authorization": who + (f', Token="{token}"' if token else ""), "Accept": "application/json"}
+    headers = {"Authorization": who + (f', Token="{token}"' if token else ""), "Accept": "application/json",
+               "User-Agent": f"DiscRip/{__version__}"}         # Python's own name is turned away by Cloudflare
     if login is not None:
         headers["Content-Type"] = "application/json"
     try:
@@ -73,9 +98,16 @@ def _ask(base: str, path: str, token: str = "", login: dict | None = None):
     except urllib.error.HTTPError as exc:
         if exc.code == 401 and login is not None:
             raise LoginRefused("Jellyfin doesn't accept the username or password.") from exc
+        if exc.code in (401, 403, 429, 503) and not _from_jellyfin(exc):
+            raise JellyfinError(_in_front(base, exc)) from exc
         if exc.code == 403 and login is not None:
-            raise LoginRefused("Jellyfin doesn't let this user in. Is the user disabled?") from exc
+            raise LoginRefused("Jellyfin itself doesn't let this user in. On the user's page in Jellyfin, \"Disable this "
+                               "user\" must be off and \"Allow remote connections to this server\" on.") from exc
         if exc.code in (301, 302, 303, 307, 308):
+            there = urllib.parse.urlsplit(exc.headers.get("Location", "")).hostname
+            if there and there != urllib.parse.urlsplit(base).hostname:
+                raise JellyfinError(f"{base} sends DiscRip on to {there}. If that is a login page in front of Jellyfin, "
+                                    f"DiscRip can't get past it. {HOME}") from exc
             to = address(urllib.parse.urljoin(base + "/", exc.headers.get("Location", "")).split("/Users/")[0])
             raise JellyfinError(f"Jellyfin has moved to another address. Try {to} in Settings.") from exc
         raise JellyfinError(f"Jellyfin answered with error {exc.code}. Is the address right?") from exc
