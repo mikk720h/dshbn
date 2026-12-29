@@ -9,17 +9,25 @@ change only takes effect after DiscRip is restarted.
 
 ### Git, pushing and releases
 - Commit or push only when the owner asks.
-- **Every push is a release.** Bump the version in `pyproject.toml` and `discrip/__init__.py`, add the
-  version's section to `CHANGELOG.md`, commit, `git tag -a vX.Y.Z`, then push `master`, `main` (kept
-  equal to `master`) and the tag: `git push origin master:main master vX.Y.Z`.
+- **Every change to DiscRip raises the version**, in the same commit, on test branches too (not only at a
+  release). Write it in both `pyproject.toml` and `discrip/__init__.py`. How much:
+  - a small change or a fix: the 4th number (0.12.3 → 0.12.3.1 → 0.12.3.2);
+  - something new, but not big: the 3rd number (0.12.3.2 → 0.12.4);
+  - a major change: the 2nd number (0.12.4 → 0.13.0). Only when the program is unrecognizable from before;
+    ask the owner first.
+
+  The numbers after the raised one start over, and 9 is followed by 10 (0.12.9 → 0.12.10). Work done side by
+  side: whoever is merged last takes the next free number. Changes only to notes, rules or tests don't count.
+- **Every push to `master`/`main` is a release.** Check the version (above), add the version's section to
+  `CHANGELOG.md`, commit, `git tag -a vX.Y.Z`, then push `master`, `main` (kept equal to `master`) and the
+  tag: `git push origin master:main master vX.Y.Z`.
 - Each release on GitHub carries the built Windows program as a zip: `python build.py` from a clean
   checkout of the tag (a `git worktree`, so no uncommitted work gets in), copy `dist/windows/DiscRip`
   **without HandBrakeCLI.exe** (GPL; the README tells users to download it), zip it as
   `DiscRip-X.Y.Z-windows.zip` and `gh release create vX.Y.Z <zip> --title "DiscRip vX.Y.Z"
   --notes-file <the CHANGELOG section> --verify-tag --latest`. Check the built program has what the new
   features need before releasing.
-- Minor version for new features, patch for fixes. A fix to a version just released is numbered with a
-  fourth part (0.9.0 → 0.9.0.1). Never move or reuse a published tag.
+- Never move or reuse a published tag.
 - **README and CHANGELOG are written at commit/push time**, not after every change: put everything new
   since the last release into README.md ("What it does for you", "The desktop app", "When something goes
   wrong") and CHANGELOG.md, and keep the GitHub repository's About text current.

@@ -36,12 +36,16 @@ git log origin/master..HEAD --oneline
 
 ## The version (phase 2)
 
-- New feature: next minor version (0.12.2.1 → 0.13.0).
-- Fixes only: next patch version (0.12.2.1 → 0.12.3).
-- A fix to a version released just before: a fourth part (0.12.2 → 0.12.2.1 → 0.12.2.2).
+Every change already raises the version when it is made (the rule is in `CLAUDE.md`), so the release normally
+uses the number that is in the files. Don't raise it once more just because it is a release.
 
-Commit subjects here don't use `feat:`/`fix:`, so read what the commits do. Suggest a version, say why, and
-let the owner confirm it. Then write it in **both** `pyproject.toml` and `discrip/__init__.py` and check:
+- Read the commits since the last release. If a change didn't raise the number, raise it now by the rule:
+  small change or fix, the 4th number; something new but not big, the 3rd; major, the 2nd.
+- Numbers used only on a test branch are simply skipped in the list of releases. That is fine.
+- The skill's own idea of major/minor/patch doesn't count here.
+
+Tell the owner the number and why, and let them confirm it. It must be the same in **both** `pyproject.toml`
+and `discrip/__init__.py`:
 
 ```bash
 python -c "import tomllib, discrip; v = tomllib.load(open('pyproject.toml', 'rb'))['project']['version']; print(v, discrip.__version__); assert v == discrip.__version__"
@@ -52,7 +56,7 @@ or used again.
 
 ## Simplify (phase 3)
 
-Only the version lines are uncommitted at this point, so there is nothing to simplify. Don't let
+At most the version lines are uncommitted at this point, so there is nothing to simplify. Don't let
 `/simplify` rewrite code that is already committed: that code would ship without having been tried.
 
 ## Tests (phase 4)
