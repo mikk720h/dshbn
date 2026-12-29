@@ -1,1 +1,2 @@
 *.bat -text
+.githooks/* text eol=lf

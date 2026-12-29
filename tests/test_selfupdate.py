@@ -57,6 +57,22 @@ class SelfUpdateTests(unittest.TestCase):
         self.assertIn("0.12.2", (self.mine / "discrip" / "__init__.py").read_text())
         self.assertTrue((self.mine / "my-preset.json").exists())
 
+    def test_a_lost_run_mark_is_not_a_change(self):
+        """Windows can't keep the mark of .githooks/pre-push; it stopped every update from 0.8.1.2 on."""
+        hook = self.work / "hook"
+        hook.write_text("#!/bin/sh\n")
+        git(self.work, "add", ".")
+        git(self.work, "update-index", "--chmod=+x", "hook")
+        git(self.work, "commit", "-q", "-m", "hook")
+        git(self.work, "push", "-q", str(self.github), "master")
+        git(self.mine, "pull", "-q", "--ff-only")
+        git(self.mine, "config", "core.fileMode", "true")
+        (self.mine / "hook").chmod(0o644)
+        self.release("0.12.2")
+        selfupdate.check(self.mine)
+        ok, msg = selfupdate.apply(self.mine)
+        self.assertTrue(ok, msg)
+
     def test_your_changes_to_discrips_files_are_never_overwritten(self):
         self.release("0.12.2")
         selfupdate.check(self.mine)

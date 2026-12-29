@@ -51,7 +51,8 @@ def _git(root: Path, *args: str, timeout: float = 60) -> subprocess.CompletedPro
     git = shutil.which("git")
     if git is None:
         raise OSError("git isn't installed (or not on the PATH)")
-    return proc.capture([git, "-C", str(root), *args], timeout=timeout)
+    # Windows can't keep a file's "may be run" mark, so with core.fileMode on, git calls such a file changed
+    return proc.capture([git, "-C", str(root), "-c", "core.fileMode=false", *args], timeout=timeout)
 
 
 def _current_version() -> str:
