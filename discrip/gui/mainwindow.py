@@ -4362,8 +4362,9 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
             QMessageBox.information(self, "Translate subtitles",
                                     f"{path.name} has no English or Danish subtitle track to translate.")
             return
-        dlg = TranslateDialog(path, found, self.cfg.translate.engine,
-                              getattr(self.tools, "subtitleedit", None) is not None, self)
+        from discrip.vobsub import find_tesseract
+        can_read = find_tesseract() is not None or getattr(self.tools, "subtitleedit", None) is not None
+        dlg = TranslateDialog(path, found, self.cfg.translate.engine, can_read, self)
         if dlg.exec() != QDialog.Accepted:
             return
         number = dlg.track_number()

@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from discrip import pcsetup, tools
+from discrip.config import TranslateConfig
 
 # HandBrakeCLI 1.12.0 --help on a laptop with an NVIDIA and an AMD graphics chip (shortened)
 HELP = """
@@ -37,6 +38,10 @@ def result(code=0, out=""):
 def preset(name="blu pgs", enc="vce_h265_10bit", **kw):
     return {"PresetName": name, "VideoEncoder": enc, "VideoPreset": "balanced", "VideoQualitySlider": 18,
             "VideoProfile": "main10", "AudioEncoderFallback": "av_aac", **kw}
+
+
+def config(source=None):
+    return types.SimpleNamespace(source=source, translate=TranslateConfig(), paths=types.SimpleNamespace(rip_dir=""))
 
 
 class Encoders(unittest.TestCase):
@@ -199,7 +204,7 @@ class Dialog(unittest.TestCase):
             toml.write_text('[handbrake]\npreset_file = "x.json"\npreset_name = "Old"\n', encoding="utf-8")
             store = Path(tmp, "presets.json")
             bundle = {"PresetList": [preset()], "DiscRip": {"roles": {"preset_name": "blu pgs"}}}
-            cfg = types.SimpleNamespace(source=toml)
+            cfg = config(toml)
             with mock.patch.object(d.pcsetup, "read_bundle", return_value=bundle), \
                     mock.patch.object(d, "handbrake_gui_presets", return_value=store), \
                     mock.patch.object(d.pcsetup, "available_encoders", return_value={"nvenc_h265_10bit"}):
@@ -234,7 +239,7 @@ class Dialog(unittest.TestCase):
                 with mock.patch.object(d.pcsetup, "read_bundle", return_value={"PresetList": [preset()]}), \
                         mock.patch.object(d, "handbrake_gui_presets", return_value=store), \
                         mock.patch.object(d.pcsetup, "available_encoders", **answer):
-                    dlg = d.SetupPcDialog(types.SimpleNamespace(source=None), ["HandBrakeCLI"])
+                    dlg = d.SetupPcDialog(config(), ["HandBrakeCLI"])
                     with mock.patch.object(dlg, "_say", said.append):
                         self.assertFalse(dlg._load_presets())
                     self.assertFalse(dlg.changed)
@@ -243,6 +248,34 @@ class Dialog(unittest.TestCase):
             self.assertEqual(len(list(Path(tmp).iterdir())), 1)           # and no backup either
             self.assertIn("Windows blocked HandBrakeCLI.exe", said[0])
             self.assertTrue(all("were not changed" in s for s in said))
+
+    def test_the_translator_is_a_choice(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from PySide6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("no PySide6")
+        self.app = QApplication.instance() or QApplication([])
+        from discrip.gui import pcsetupdialog as d
+        with tempfile.TemporaryDirectory() as tmp:
+            toml = Path(tmp, "config.toml")
+            toml.write_text('[translate]\nengine = "google"\n', encoding="utf-8")
+            cfg = config(toml)
+            cfg.translate.folder = str(Path(tmp, "t"))
+            dlg = d.SetupPcDialog(cfg, None)
+            self.assertFalse(dlg.translator_box.isChecked())             # 11 GB: only when you tick it
+            for ok, engine in ((False, "google"), (True, "local")):
+                with mock.patch.object(d.translator, "install", return_value=(ok, "Translator: x")) as install:
+                    dlg._work([], False, False, True)
+                install.assert_called_once()
+                self.assertIn(f'engine = "{engine}"', toml.read_text(encoding="utf-8"))
+                self.assertEqual(dlg.changed, ok)
+            dlg.deleteLater()
+            from discrip.config import load_config
+            toml.write_text(toml.read_text(encoding="utf-8") + '[paths]\nrip_dir = "r"\noutput_dir = "o"\n[handbrake]\n'
+                            'preset_file = "p.json"\npreset_name = "x"\n', encoding="utf-8")
+            read, _ = load_config(toml)
+            self.assertEqual((read.translate.engine, Path(read.translate.folder)), ("local", Path(tmp, "t")))
 
     def test_restart_only_when_something_changed(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -253,7 +286,7 @@ class Dialog(unittest.TestCase):
         self.app = QApplication.instance() or QApplication([])
         from discrip.gui import pcsetupdialog as d
         prog = pcsetup.PROGRAMS[1]
-        dlg = d.SetupPcDialog(types.SimpleNamespace(source=None), None)
+        dlg = d.SetupPcDialog(config(), None)
 
         def run(line, vlc, ok=True):
             with mock.patch.object(d.pcsetup, "install", return_value=(ok, line)), \

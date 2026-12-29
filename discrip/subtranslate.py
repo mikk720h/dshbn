@@ -4,8 +4,8 @@ File > Translate subtitles… (or right-click a finished file in the queue): pic
 translation is added to the same file as a new subtitle track, "Danish (machine translated)",
 never switched on by itself. The original tracks stay as they are; nothing is re-encoded.
 
-DVD and Blu-ray subtitles are pictures: Subtitle Edit reads them as text first (OCR, the same way
-DiscRip checks a subtitle's language), so picture subtitles need Subtitle Edit. Text subtitles
+DVD and Blu-ray subtitles are pictures: Tesseract reads them as text first (Subtitle Edit brings it,
+and does the reading only when there is no Tesseract). Text subtitles
 (SRT) are translated as they are. Only the subtitle text goes to the translator ([translate]
 engine): Google Translate (no key) or DeepL (a free key).
 """
@@ -168,11 +168,75 @@ def translate_texts(texts: list[str], src: str, dst: str, engine: str = "google"
     return out
 
 
+def translate_by_settings(cfg, cues: list[Cue], src: str, dst: str, fetch=None, progress: ProgressFn | None = None) -> list[Cue]:
+    """The cues translated by the translator chosen in Settings; by Google when the one on this PC can't."""
+    engine = cfg.translate.engine
+    if engine == "local":
+        from discrip import translator
+        folder = translator.find(cfg)
+        try:
+            if folder is None:
+                raise translator.Unable("the translator isn't on this PC (Set up this PC downloads it)")
+            return translate_cues(cues, src, dst, progress=progress,
+                                  local=lambda texts: translator.translate(folder, texts, src, dst, progress))
+        except translator.Unable as exc:
+            log.warning("Google translates these subtitles instead: %s", exc)
+            engine = "google"
+    return translate_cues(cues, src, dst, engine, cfg.translate.deepl_key, fetch, progress)
+
+
 def translate_cues(cues: list[Cue], src: str, dst: str, engine: str = "google", key: str = "",
-                   fetch=None, progress: ProgressFn | None = None) -> list[Cue]:
-    texts = [re.sub(r"\s*\n\s*", " ", c.text) for c in cues]       # one line per cue for the translator
-    done = translate_texts(texts, src, dst, engine, key, fetch, progress)
-    return [Cue(c.start, c.end, wrap(t) if t else c.text) for c, t in zip(cues, done)]
+                   fetch=None, progress: ProgressFn | None = None, local=None) -> list[Cue]:
+    """local(texts) -> translations: use that instead of Google or DeepL."""
+    turns = [_turns(c.text) for c in cues]          # each speaker by themselves, one line each for the translator
+    english = src == "eng" and dst == "dan" and local is None
+    asked = [t for said in turns for t in said]
+    got = local(asked) if local else translate_texts([_plainer(t) if english else t for t in asked], src, dst, engine, key,
+                                                     fetch, progress)
+    got = [(english and _short(t)) or g.replace("\u200b", "").strip() for t, g in zip(asked, got)]
+    out, at = [], 0
+    for c, said in zip(cues, turns):
+        mine, at = got[at:at + len(said)], at + len(said)
+        if not all(mine):
+            text = c.text
+        elif len(mine) > 1:
+            text = "\n".join(f"- {t.lstrip('- ')}" for t in mine)
+        else:
+            text = wrap(mine[0])
+        out.append(Cue(c.start, c.end, text))
+    return out
+
+
+# What Google gets wrong with a short line by itself ("Right." became "Højre.", the direction).
+_SHORT = {"no": "Nej.", "right": "Ja.", "sure": "Ja da.", "there you go": "Sådan."}
+_PLAINER = ((r"\b([Aa])re you kidding\b", r"\1re you joking"), (r"\bI can tell\b(?= (?:this|that|it|you|he|she|they|we)\b)", "I can see"))
+
+
+def _short(text: str) -> str:
+    if re.fullmatch(r"(?i)\W*no\b(\W+no\b)+\W*", text):               # "No! No! No!" became "Ingen! Ingen! Ingen!"
+        return re.sub(r"(?i)\bno\b", lambda m: "Nej" if m[0][0] == "N" else "nej", text)
+    return _SHORT.get(text.strip(" .!").lower(), "")
+
+
+def _plainer(text: str) -> str:
+    """English a translator takes word for word, said in another way."""
+    for said, instead in _PLAINER:
+        text = re.sub(said, instead, text)
+    return text
+
+
+def _turns(text: str) -> list[str]:
+    """What each speaker says ("-Ah.\\n-What?" -> "Ah.", "What?"); the whole subtitle when it isn't two speaking."""
+    lines = [x.strip() for x in text.splitlines() if x.strip()]
+    if len(lines) < 2 or not lines[0].startswith("-") or not any(x.startswith("-") for x in lines[1:]):
+        return [" ".join(lines)]
+    out: list[str] = []
+    for x in lines:
+        if x.startswith("-"):
+            out.append(x.lstrip("- "))
+        else:
+            out[-1] += " " + x
+    return [x for x in out if x] or [" ".join(lines)]
 
 
 # --------------------------------------------------------------------------- the file
@@ -191,8 +255,15 @@ def translatable(mkvmerge, path: Path) -> list[Track]:
     return [t for t in tracks(mkvmerge, path) if t.target]
 
 
-def to_srt(mkvmerge, subtitleedit, path: Path, track: Track, work: Path) -> Path:
-    """The track as an SRT file in `work`: extracted, and read by Subtitle Edit when it is pictures."""
+def _clock(t: float) -> str:
+    ms = round(t * 1000)
+    return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+
+def to_srt(mkvmerge, subtitleedit, path: Path, track: Track, work: Path, progress=None) -> Path:
+    """The track as an SRT file in `work`: extracted, and read with Tesseract when it is pictures. Subtitle Edit only
+    does it when there is no Tesseract: it can stop and wait for an answer in a window of its own."""
+    from discrip import vobsub
     from discrip.sublang import _EXT
     from discrip.tracknames import mkvtoolnix_tool
     ext = ".srt" if track.is_text else _EXT.get(track.codec.upper().replace(" ", ""), ".sup")
@@ -206,9 +277,18 @@ def to_srt(mkvmerge, subtitleedit, path: Path, track: Track, work: Path) -> Path
         raise TranslateError(f"couldn't take subtitle {track.number} out of {path.name}")
     if ext == ".srt":
         return raw
+    tess = vobsub.find_tesseract()
+    if tess is not None:
+        log.info("Reading subtitle %d of %s as text", track.number, path.name)
+        got = vobsub.track_lines(raw, track.lang, tess, progress)
+        if got:
+            srt = work / f"read{track.track_id}.srt"
+            srt.write_text(write_srt([Cue(_clock(a), _clock(b), words) for a, b, words in got]), encoding="utf-8")
+            return srt
+        raise TranslateError(f"no words could be read in subtitle {track.number}")
     if subtitleedit is None:
         raise TranslateError("this subtitle is pictures (as on every DVD and Blu-ray): reading it as text needs "
-                             "Subtitle Edit (Settings > Subtitle Edit)")
+                             "Tesseract, which Subtitle Edit brings (Settings > Subtitle Edit)")
     out = work / "text"
     out.mkdir(exist_ok=True)
     log.info("Reading subtitle %d of %s as text with Subtitle Edit (a few minutes)", track.number, path.name)
@@ -262,14 +342,14 @@ def translate_file(cfg, tools, path: Path, track_number: int, fetch=None,
     with tempfile.TemporaryDirectory(prefix="discrip-translate-") as work:
         work = Path(work)
         say(0.0, f"Reading subtitle {track.number} ({NAMES[src]})…")
-        srt = to_srt(mkvmerge, getattr(tools, "subtitleedit", None), path, track, work)
+        srt = to_srt(mkvmerge, getattr(tools, "subtitleedit", None), path, track, work,
+                     lambda n, of: say(0.1 * n / of, f"Reading subtitle {track.number}: {n} of {of}"))
         cues = parse_srt(srt.read_text(encoding="utf-8-sig", errors="replace"))
         if not cues:
             raise TranslateError(f"subtitle {track.number} has no text to translate")
         log.info("Translating %d lines of %s from %s to %s (%s)", len(cues), path.name, NAMES[src], NAMES[dst],
                  cfg.translate.engine)
-        done = translate_cues(cues, src, dst, cfg.translate.engine, cfg.translate.deepl_key, fetch,
-                              lambda f, s: say(0.1 + 0.8 * f, s))
+        done = translate_by_settings(cfg, cues, src, dst, fetch, lambda f, s: say(0.1 + 0.8 * f, s))
         out = work / f"translated.{ISO1[dst]}.srt"
         out.write_text(write_srt(done), encoding="utf-8")
         say(0.92, "Adding the new subtitle track…")

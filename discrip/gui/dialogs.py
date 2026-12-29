@@ -231,11 +231,13 @@ class TranslateDialog(QDialog):
         self.setWindowTitle("Translate subtitles")
         lay = QVBoxLayout(self)
         engine_name = "DeepL" if engine == "deepl" else "Google Translate"
+        sent = ("It is translated on this PC, and nothing is sent anywhere." if engine == "local" else
+                f"Only the subtitle text is sent to {engine_name} (Settings: [translate] engine).")
         intro = QLabel(f"<b>{Path(path).name}</b><br>Pick the subtitle to translate. The translation is added "
                        f"to the file as a new track (not switched on by itself); the others stay as they are.<br>"
-                       f"Only the subtitle text is sent to {engine_name} (Settings: [translate] engine). "
-                       "Picture subtitles (DVD/Blu-ray) are first read as text by Subtitle Edit, which takes a "
-                       "few minutes. A machine translation is a help, not a perfect one.")
+                       f"{sent} "
+                       "Picture subtitles (DVD/Blu-ray) are first read as text, which can take "
+                       "a few minutes. A machine translation is a help, not a perfect one.")
         intro.setWordWrap(True)
         intro.setTextFormat(Qt.RichText)
         lay.addWidget(intro)
@@ -247,7 +249,7 @@ class TranslateDialog(QDialog):
             radio = QRadioButton(text)
             if pictures and not have_ocr:
                 radio.setEnabled(False)
-                radio.setToolTip("Picture subtitles need Subtitle Edit (Settings > Subtitle Edit)")
+                radio.setToolTip("Picture subtitles need Tesseract, which Subtitle Edit brings (Settings > Subtitle Edit)")
             lay.addWidget(radio)
             self.choices.append((radio, t.number))
         first = next((r for r, _ in self.choices if r.isEnabled()), None)
@@ -1287,7 +1289,9 @@ class SettingsDialog(QDialog):
             ("Use IMDb when TheDiscDB and TMDB don't know a film (250 MB download)",
              check("imdb", "enabled", True)),
             ("Translate subtitles with (only when you ask for a translation or Danish subtitles)",
-             combo("translate", "engine", "google", ["google", "deepl"])),
+             combo("translate", "engine", "google", ["google", "local", "deepl"])),
+            ("Folder of the translator on this PC (for engine local; Set up this PC downloads it)",
+             line("translate", "folder", browse="dir")),
             ("DeepL key (free at deepl.com/pro-api; for engine deepl)", line("translate", "deepl_key")),
             ("OpenSubtitles.com key (for Find Danish subtitles)", line("opensubtitles", "api_key")),
             ("OpenSubtitles.com username (more subtitles a day)", line("opensubtitles", "username")),

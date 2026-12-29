@@ -984,7 +984,8 @@ class EncodeWorker(threading.Thread):
             clean_work_folder(self.queue, self.cfg)
         except Exception as exc:  # noqa: BLE001 - tidying up only
             log.debug("work folder not tidied: %s", exc)
-        told, blocked = False, 0
+        from discrip.translator import GPU
+        told, blocked, waits = False, 0, False
         while not self._stop_event.is_set():
             if self.queue.is_ripping and not self.cfg.behavior.encode_while_ripping:
                 if not told and self.queue.next_pending():
@@ -1008,6 +1009,13 @@ class EncodeWorker(threading.Thread):
                 self.queue.update(job, status=RUNNING, error="", stage="encoded")
                 self._check_later(job)
                 continue
+            if not GPU.start_encode():                   # subtitles are being translated on the graphics card
+                if not waits:
+                    log.info("The next encode starts when the subtitles are translated.")
+                    waits = True
+                self.queue.wait_for_work(timeout=2.0)
+                continue
+            waits = False
             follow_show_folder(self.cfg, self.queue, job)
             self.current = job
             self.queue.update(job, status=RUNNING, attempts=job.attempts + 1, error="", stage="",
@@ -1018,6 +1026,7 @@ class EncodeWorker(threading.Thread):
                     work = encode_job(job, self.cfg, self.tools, self.on_progress)
             except BaseException as exc:  # noqa: BLE001 - one job must never kill the worker
                 self.current = None
+                GPU.end_encode()
                 if self._stop_event.is_set():
                     self.queue.update(job, status=PENDING, work="")
                     log.info("Encode of %s interrupted; it will resume next time.", job.label)
@@ -1038,6 +1047,7 @@ class EncodeWorker(threading.Thread):
                 log.error("Encode failed: %s: %s%s", job.label or Path(job.dst).name, exc, kept)
                 self._done(job)
                 continue
+            GPU.end_encode()
             blocked = 0
             self.queue.update(job, work=str(work), stage="encoded", progress=1.0)
             self.current = None

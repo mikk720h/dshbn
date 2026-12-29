@@ -76,6 +76,24 @@ def _popen(cmd: list[str], merge_stderr: bool) -> subprocess.Popen:
     return p
 
 
+def background(cmd: list[str], env: dict | None = None) -> subprocess.Popen:
+    """A program that runs beside DiscRip until end_background(), or until DiscRip closes. What it writes is dropped."""
+    log.debug("run: %s", subprocess.list2cmdline(cmd))
+    try:
+        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+                             **child_flags())
+    except OSError as exc:
+        raise _why(exc, cmd) from exc
+    with _lock:
+        _active.add(p)
+    return p
+
+
+def end_background(p: subprocess.Popen) -> None:
+    terminate(p)
+    _forget(p)
+
+
 def _forget(p: subprocess.Popen) -> None:
     with _lock:
         _active.discard(p)
@@ -169,12 +187,12 @@ def stream(cmd: list[str], on_line: Callable[[str], None], *, split_cr: bool = F
     return rc
 
 
-def capture(cmd: list[str], timeout: float | None = None) -> subprocess.CompletedProcess:
+def capture(cmd: list[str], timeout: float | None = None, env: dict | None = None) -> subprocess.CompletedProcess:
     """Run to completion and capture output (used for short info/probe commands)."""
     log.debug("run: %s", subprocess.list2cmdline(cmd))
     try:
         return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              timeout=timeout, stdin=subprocess.DEVNULL, **child_flags())
+                              timeout=timeout, stdin=subprocess.DEVNULL, env=env, **child_flags())
     except OSError as exc:
         raise _why(exc, cmd) from exc
 
@@ -437,5 +455,6 @@ def kill_all() -> None:
     with _lock:
         procs = list(_active)
     for p in procs:
+        p.closed_with_discrip = True                 # what waits for it can tell this from a program that failed
         terminate(p)
         _forget(p)
