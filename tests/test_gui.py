@@ -208,6 +208,38 @@ poll_interval_seconds = 2
         self.assertIn("2 of 8 tracks read", self.win.rip_bar.format())
         self.assertEqual(self.win.rip_bar.value(), 250)
 
+    def test_the_encode_bar_says_as_much_as_the_rip_bar(self):
+        from discrip import proc
+        from discrip.jobqueue import RUNNING, Job
+        self.addCleanup(proc.resume_by_user)
+        self.win.worker.stop()
+        self.win.worker.join(5)
+        bar, stats = self.win.enc_bar, self.win.enc_stats.values
+        job = self.win.queue.add(Job("a.mkv", "A.mkv", "p.json", "P", label="E08"))
+        self.win.queue.update(job, status=RUNNING, started="2026-12-29 13:28:49")
+        self.win.worker.current = job
+        self.win.refresh_queue()
+        self.assertEqual(bar.format(), "Starting the encode")
+        self.win.on_encode_progress(job.id, "E08", 0.213, "pass 1/2, 569 fps", 524)
+        self.assertRegex(bar.format(), r"^21\.3%  —  about 0?8:44 left \(done around \d\d:\d\d\)  Encoding, pass 1 of 2$")
+        self.assertEqual(stats["Started"].text(), "13:28:49")
+        self.assertEqual(stats["Speed"].text(), "569 fps")
+        self.win.refresh_queue()
+        self.assertIn("done around", bar.format())                       # a refresh leaves it alone
+        self.win.pause_btn.setChecked(True)
+        self.assertEqual(bar.format(), "21.3%  —  paused")               # no "done around" that isn't true
+        self.win.pause_btn.setChecked(False)
+        self.win.on_encode_progress(job.id, "E08", 1.0, "569 fps", 0)
+        self.assertEqual(bar.format(), "100.0%  —  Finishing the file")
+        self.win.worker.current = None
+        for stage, said in (("encoded", "Waiting to be checked"), ("checking", "Checking the finished file"),
+                            ("moving", "Moving it into your library")):
+            self.win.queue.update(job, stage=stage)
+            self.win.refresh_queue()
+            self.assertEqual(bar.format(), f"Encoded  —  now: {said}")
+        self.assertEqual(stats["Speed"].text(), "–")
+        self.assertNotIn("#2e9d42", bar.styleSheet())                    # not green before it is in the library
+
     def test_queue_buttons(self):
         from discrip.jobqueue import FAILED, Job
         q = self.win.queue

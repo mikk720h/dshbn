@@ -441,6 +441,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         self._stuck = ""                   # "looks stuck" note, worked out on each queue refresh
         self._rip_moved = None             # (fraction, monotonic time it last changed) of the running rip
         self._enc_moved = None             # (job id, fraction, time) of the running encode
+        self._enc_fraction = ("", None)    # (job id, how far) of the running encode
         for lab in (self.rip_label, self.enc_label):
             f = lab.font()
             f.setPointSizeF(f.pointSizeF() * 1.15)
@@ -839,8 +840,9 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
                 self.rip_disc_left.setVisible(False)
                 texts.addWidget(self.rip_stats)
                 texts.addWidget(self.rip_disc_left)
-            else:                                       # Speed · Time left · Size
-                self.enc_stats = StatRow(["Speed", "Time left", "Size"])
+            else:                                       # Speed · Time left · Size · Started
+                self.enc_stats = StatRow(["Speed", "Time left", "Size", "Started"])
+                self.enc_stats.values["Started"].setToolTip("When this encode began")
                 texts.addWidget(self.enc_stats)
             if head == "Ripping":                       # shown while the rip bar is red (a bad disc)
                 self.trouble_row = QWidget()
@@ -2898,6 +2900,57 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         self.worker = EncodeWorker(self.queue, self.cfg, self.tools, on_progress=progress, on_finished=finished)
         self.worker.start()
 
+    @staticmethod
+    def _encode_bar_text(fraction: float, status: str, eta: float | None) -> str:
+        """The same as on the rip bar: how far, the time left, when it is done and what it is doing."""
+        if fraction >= 0.9995:              # HandBrake still puts the file together after its last picture
+            return "100.0%  —  Finishing the file"
+        left = ""
+        if eta:
+            from datetime import datetime, timedelta
+            end = datetime.now() + timedelta(seconds=eta)
+            left = f"  —  about {fmt_duration(eta)} left (done around {end:%H:%M})"
+        m = re.search(r"pass (\d+)/(\d+)", status or "")
+        step = f"Encoding, pass {m.group(1)} of {m.group(2)}" if m else "Encoding"
+        return f"{fraction * 100:.1f}%{left}  {step}"
+
+    def _show_encode_step(self, jobs):
+        """The encode bar while HandBrake reports nothing: a new encode starts, it is paused, or the finished
+        file is checked and moved. Without this the last encode's 100% stayed there."""
+        current = self.worker.current if self.worker else None
+        waits = self.queue.is_ripping and not self.cfg.behavior.encode_while_ripping
+        if current is not None:
+            at = self._enc_fraction
+            if at[0] != current.id or at[1] is None:
+                fraction, text = 0.0, "Starting the encode"
+            elif at[1] >= 0.9995:
+                return
+            elif proc.user_paused() or waits:                    # its "done around" is no longer true
+                fraction, text = at[1], f"{at[1] * 100:.1f}%  —  " + ("paused" if proc.user_paused()
+                                                                      else "paused while the disc rips")
+            else:
+                return
+            job = current
+        else:
+            self._enc_fraction = ("", None)                      # the next encode starts from nothing
+            job = next((j for j in jobs if j.status == RUNNING and j.stage), None)
+            if job is None:
+                return
+            fraction = 1.0
+            text = "Encoded  —  now: " + {"checking": "Checking the finished file",
+                                          "moving": "Moving it into your library"}.get(job.stage, "Waiting to be checked")
+        self._mark_done(self.enc_bar, False)
+        self.enc_bar.setRange(0, 1000)
+        self.enc_bar.setValue(int(fraction * 1000))
+        self.enc_bar.setFormat(text)
+        self.enc_label.setText(f"Encoding {job.label}")
+        self._show_encode_poster(job)
+        if hasattr(self, "enc_stats"):
+            values = {"Speed": "", "Time left": "", "Started": job.started[11:]}
+            if text == "Starting the encode":
+                values["Size"] = ""
+            self.enc_stats.show_values(values)
+
     def on_encode_progress(self, job_id, label, fraction, status, eta):
         now = time.monotonic()
         start = self._enc_seen.setdefault(job_id, (now, fraction))
@@ -2906,7 +2959,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         if job is not None and job.expected_duration and done > 0.02:
             self._enc_rate = (now - start[0]) / (done * job.expected_duration)
         self._enc_eta = eta
-        if hasattr(self, "enc_stats"):                 # Speed · Time left · Size under the encode bar
+        if hasattr(self, "enc_stats"):                 # Speed · Time left · Size · Started under the encode bar
             import re as _re
             m = _re.search(r"([\d.]+) fps", status or "")
             size = ""
@@ -2919,14 +2972,15 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
                 except OSError:
                     pass
             self.enc_stats.show_values({"Speed": f"{float(m.group(1)):.0f} fps" if m else "",
-                                        "Time left": fmt_duration(eta) if eta else "", "Size": size})
+                                        "Time left": fmt_duration(eta) if eta else "", "Size": size,
+                                        "Started": (job.started if job is not None else "")[11:]})
         moved = self._enc_moved
         if moved is None or moved[0] != job_id or moved[1] != fraction:
             self._enc_moved = (job_id, fraction, now)
         self._mark_done(self.enc_bar, False)
         self.enc_bar.setRange(0, 1000)
         self.enc_bar.setValue(int(fraction * 1000))
-        self.enc_bar.setFormat(f"{fraction * 100:.1f}%")
+        self.enc_bar.setFormat(self._encode_bar_text(fraction, status, eta))
         if job is not None:
             self._show_encode_poster(job)
         self._enc_fraction = (job_id, fraction)
@@ -4591,6 +4645,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         self._show_total(jobs)
         self._show_timeline(jobs)
         self._refresh_studio(jobs)
+        self._show_encode_step(jobs)
         # last: while a disc rips, say why encoding stands still
         if self.queue.is_ripping and not self.cfg.behavior.encode_while_ripping:
             current = self.worker.current if self.worker else None

@@ -313,8 +313,10 @@ Three panes, with the buttons along the top (**Rip disc**, **Pause**, **Cancel**
   the files get. Under the card: the step strip, then *Ripping* and *Encoding* side by side with their
   posters (as below), each with a row of figures under its bar: for the rip **Speed** (*8.2 MB/s · 6.1×*,
   1× being the disc's normal playing speed), **Time left**, **Re-reads** (episodes where the drive had to
-  re-read a bad spot) and **Started**; for the encode **Speed** (frames per second), **Time left** and
-  **Size** (*312 → ~820 MB*: written so far and the size it is heading for). The status chip at the top
+  re-read a bad spot) and **Started**; for the encode **Speed** (frames per second), **Time left**,
+  **Size** (*312 → ~820 MB*: written so far and the size it is heading for) and **Started**. Both bars also say
+  how long is left, when it is done and what is happening now; when an encode is finished its bar says that
+  the file is being checked and moved into your library. The status chip at the top
   also shows the rip speed. Then the tabs. **Skip for now** and **Stop ripping** only show when the rip bar
   turns red.
 * **This disc** tab: a table of the disc's titles: **Rip** (ticked = ripped), **Title** (*t01*), **Becomes**
