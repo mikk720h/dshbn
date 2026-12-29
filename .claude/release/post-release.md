@@ -10,8 +10,8 @@
 
 ## Checking it (phase 13)
 
-- `master`, `main` and `vX.Y.Z^{}` on GitHub are the same commit:
-  `git ls-remote origin refs/heads/master refs/heads/main "refs/tags/vX.Y.Z^{}"`
+- `master`, `main` and `new-vX.Y.Z^{}` on GitHub are the same commit:
+  `git ls-remote origin refs/heads/master refs/heads/main "refs/tags/new-vX.Y.Z^{}"`
 - The release is the latest, isn't a draft, and has exactly one file, `DiscRip-X.Y.Z-windows.zip`.
 - `pyproject.toml` and `discrip/__init__.py` at the tag both say X.Y.Z.
 - DiscRip isn't in any package registry, so there is nothing to check or install there.

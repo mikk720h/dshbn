@@ -1,6 +1,6 @@
 # Changelog
 
-Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
+Every version is a GitHub release (under **Releases**) with the Windows program as a zip.
 
 > **Version numbers are counted in a new way, starting after 0.12.2.1.** A big change raises the 2nd number,
 > something new the 3rd, and a fix the 4th. Counted that way DiscRip is at 0.7, so the next version has a

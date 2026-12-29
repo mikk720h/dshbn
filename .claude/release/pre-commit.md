@@ -5,6 +5,7 @@ Windows program is built and checked **before** anything is pushed. Follow the s
 and 11 done; don't run their commands as well.
 
 Shell variables don't last between commands, so write the values out. `X.Y.Z` is the new version.
+The git tag is `new-vX.Y.Z`; everything people read says `vX.Y.Z` (why: `preflight.md`, "The version").
 
 ## 1. Changelog and notes
 
@@ -21,7 +22,7 @@ this release (called `REL` below, for example `../DiscRip-release-X.Y.Z`). It mu
 git add pyproject.toml discrip/__init__.py CHANGELOG.md README.md docs/GUIDE.md
 git status --short
 git commit -F REL/commit.txt
-git tag -a vX.Y.Z -m "DiscRip vX.Y.Z"
+git tag -a new-vX.Y.Z -m "DiscRip vX.Y.Z"
 ```
 
 Check the status before committing: nothing else may be staged. Never use `git add -A` or `git add .`.
@@ -31,7 +32,7 @@ Check the status before committing: nothing else may be staged. Never use `git a
 The build takes a few minutes; say so first. The separate checkout keeps the owner's own files out.
 
 ```bash
-git worktree add --detach REL/src vX.Y.Z
+git worktree add --detach REL/src new-vX.Y.Z
 cd REL/src && python build.py
 ```
 
@@ -82,8 +83,8 @@ From the project folder. The first command moves `master` and `main` to the same
 does none of it:
 
 ```bash
-git push --atomic origin HEAD:refs/heads/master HEAD:refs/heads/main refs/tags/vX.Y.Z
-gh release create vX.Y.Z REL/DiscRip-X.Y.Z-windows.zip --title "DiscRip vX.Y.Z" --notes-file REL/notes.md --verify-tag --latest
+git push --atomic origin HEAD:refs/heads/master HEAD:refs/heads/main refs/tags/new-vX.Y.Z
+gh release create new-vX.Y.Z REL/DiscRip-X.Y.Z-windows.zip --title "DiscRip vX.Y.Z" --notes-file REL/notes.md --verify-tag --latest
 ```
 
 If the push is refused, stop and say why; never force it. If only the second command fails, the version is out

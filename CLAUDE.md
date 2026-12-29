@@ -25,12 +25,13 @@ change only takes effect after DiscRip is restarted.
   The numbers after the raised one start over, and 9 is followed by 10 (0.7.9 → 0.7.10). Work done side by
   side: whoever is merged last takes the next free number. Changes only to notes, rules or tests don't count.
 - **Every push to `master`/`main` is a release.** Check the version (above), add the version's section to
-  `CHANGELOG.md`, commit, `git tag -a vX.Y.Z`, then push `master`, `main` (kept equal to `master`) and the
-  tag: `git push origin master:main master vX.Y.Z`.
+  `CHANGELOG.md`, commit, `git tag -a new-vX.Y.Z`, then push `master`, `main` (kept equal to `master`) and
+  the tag: `git push origin master:main master new-vX.Y.Z`. The tag starts with `new-` because versions were
+  counted differently up to 0.12.2.1, and tags like `v0.7.2` belong to those old releases.
 - Each release on GitHub carries the built Windows program as a zip: `python build.py` from a clean
   checkout of the tag (a `git worktree`, so no uncommitted work gets in), copy `dist/windows/DiscRip`
   **without HandBrakeCLI.exe** (GPL; the README tells users to download it), zip it as
-  `DiscRip-X.Y.Z-windows.zip` and `gh release create vX.Y.Z <zip> --title "DiscRip vX.Y.Z"
+  `DiscRip-X.Y.Z-windows.zip` and `gh release create new-vX.Y.Z <zip> --title "DiscRip vX.Y.Z"
   --notes-file <the CHANGELOG section> --verify-tag --latest`. Check the built program has what the new
   features need before releasing.
 - Never move or reuse a published tag.

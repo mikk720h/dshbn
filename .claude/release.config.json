@@ -6,6 +6,6 @@
   },
   "test": "python -m unittest discover -s tests",
   "repo": { "owner": "mikk720h", "name": "dshbn" },
-  "tag": { "prefix": "v" },
+  "tag": { "prefix": "new-v" },
   "changelog": { "file": "CHANGELOG.md", "skip": true }
 }

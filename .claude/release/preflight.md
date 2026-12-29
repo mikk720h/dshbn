@@ -43,6 +43,10 @@ uses the number that is in the files. Don't raise it once more just because it i
   small (nothing new, only better), the 4th number; medium (new, but DiscRip could do without it), the 3rd;
   big (it changes how someone uses DiscRip from now on, or is a really big redesign), the 2nd.
 - Numbers used only on a test branch are simply skipped in the list of releases. That is fine.
+- **The tag is `new-vX.Y.Z`**, for every release from 0.7.1.2 on. Versions were counted differently up to
+  0.12.2.1, so tags like `v0.7.2` and `v0.8.0` already belong to old releases. Those tags stay where they are:
+  never move, delete or reuse one. The number itself has no `new-`: not in the program, the changelog, the zip
+  or the release's title.
 - The skill's own idea of major/minor/patch doesn't count here.
 
 Tell the owner the number and why, and let them confirm it. It must be the same in **both** `pyproject.toml`
@@ -52,7 +56,7 @@ and `discrip/__init__.py`:
 python -c "import tomllib, discrip; v = tomllib.load(open('pyproject.toml', 'rb'))['project']['version']; print(v, discrip.__version__); assert v == discrip.__version__"
 ```
 
-**Stop** if `git ls-remote --tags origin "refs/tags/vX.Y.Z"` prints anything: a published tag is never moved
+**Stop** if `git ls-remote --tags origin "refs/tags/new-vX.Y.Z"` prints anything: a published tag is never moved
 or used again.
 
 ## Simplify (phase 3)
