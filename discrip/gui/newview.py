@@ -60,7 +60,7 @@ def disc_steps(disc: dict | None, jobs) -> list[tuple[str, str]]:
     finished = sum(j.status in (DONE, FAILED) for j in mine)
     failed = any(j.status == FAILED for j in mine)
     past_scan = stage != "scan"
-    steps = [("Scan", "done" if past_scan or ident else "now"),
+    steps = [("Scan", "done" if past_scan or ident or disc.get("ready") else "now"),
              ("Identify", "done" if ident or past_scan else "todo")]
     if disc.get("reviewing"):
         steps.append(("Review", "now"))
@@ -212,13 +212,19 @@ _NO_TITLE = {"tid": "", "length": "", "size": "", "encoded": "", "chapters": "",
 
 
 def disc_rows(plans, jobs, ripping: bool, rip_fraction: float = 0.0, enc_job_id: str = "",
-              enc_fraction: float | None = None, key=None, show_all: bool = False, titles=()) -> list[dict]:
+              enc_fraction: float | None = None, key=None, show_all: bool = False, titles=(),
+              scanned: bool = False) -> list[dict]:
     """One row per title of the current disc: {"ep", "title", "minutes", "status", "state", "note",
     "pick", "becomes", "tid", "length", "size", "chapters", "audio_streams"}.
     plans: the episode review's plans (empty for a film disc: then the disc's encode jobs are the
     rows); jobs: the encode jobs of this disc; key(title) -> the job's title_key. show_all: every
-    title left out too (and, from `titles`, the clips too short to be in the plans)."""
+    title left out too (and, from `titles`, the clips too short to be in the plans). scanned: the disc is only scanned,
+    so its `titles` are the rows."""
     rows = []
+    if scanned:
+        return [{"ep": "", "title": "", "minutes": t.duration // 60, "status": "Not ripped", "state": "todo",
+                 "note": "", "pick": False, "becomes": "Gets its name when you rip", **_title_cells(t)}
+                for t in sorted(titles, key=lambda t: t.id)]
     by_key = {j.title_key: j for j in jobs if j.title_key}
     first_waiting, said_next = True, False
     for p in plans:

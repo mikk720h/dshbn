@@ -222,6 +222,10 @@ class MainWindow(WindowHelpers, QMainWindow):
         self.stop = threading.Event()             # cancels the current rip
         self.rip_thread: threading.Thread | None = None
         self._polling = False
+        self.scan_thread: threading.Thread | None = None      # the scan of a disc that was just put in
+        self._arrived: dict[str, int] = {}        # drive letter Windows says got a disc -> looks at it so far
+        self._left: set[str] = set()              # ... and the ones a disc came out of during a rip
+        self._scanned_name: str | None = None     # that scan's disc, for arrivals Windows told of meanwhile
         self._drives_failed = False               # ... or it couldn't say (an error)
         self._drives_known = False                # MakeMKV has said which drives there are (maybe none)
         self._was_busy = False
@@ -1228,7 +1232,7 @@ class MainWindow(WindowHelpers, QMainWindow):
         fmt = getattr(self, "_disc_details", {}).get("format", "")
         for card, d in zip(self._drive_cards, drives):
             title = f"{d.device.rstrip(chr(92)) + ' ' if d.device else ''}{drive_kind(d.drive_name)}"
-            here = d.source == self.source and self.rip_thread is not None
+            here = d.source == self.source and (self.rip_thread is not None or self.scanning())
             if not d.has_disc:
                 card.show_drive(title, "", "No disc", "empty")
                 card.setToolTip(d.drive_name)
@@ -1259,6 +1263,8 @@ class MainWindow(WindowHelpers, QMainWindow):
             text, colour = "Paused", WAIT_C
         elif self.rip_thread is not None:
             text, colour = f"Ripping from {drive}", WORK_C
+        elif self.scanning():
+            text, colour = f"Scanning the disc in {drive}", WORK_C
         elif any(j.status == RUNNING for j in jobs):
             text, colour = "Encoding", WORK_C
         else:
@@ -1467,6 +1473,8 @@ class MainWindow(WindowHelpers, QMainWindow):
                                         info.get("opened", ""))
         elif info.get("film"):
             html = infocard.film_html(info["film"])
+        elif info.get("scanned"):
+            html = infocard.scanned_html(*info["scanned"])
         else:
             html = f"<span style='color:#888888'>{infocard.SCANNING if info.get('scanning') else infocard.IDLE}</span>"
         self.info_text.show_html(html)
@@ -1839,15 +1847,18 @@ class MainWindow(WindowHelpers, QMainWindow):
         show_all = self.disc_show_all.isChecked()
         rows = newview.disc_rows(self._disc_plans, self._disc_jobs(jobs), ripping, self._rip_fraction,
                                  enc_id, enc_f, key=pl.title_key, show_all=show_all,
-                                 titles=titles) if self._disc else []
+                                 titles=titles, scanned=bool((self._disc or {}).get("ready"))) if self._disc else []
         all_rows = newview.disc_rows(self._disc_plans, [], False, show_all=True, titles=titles) \
             if self._disc and self._disc_plans else rows
         picked = sum(r["pick"] for r in all_rows)
         total = max(len(titles), len(all_rows))
         left = total - picked
         why = " · short clips and duplicates left out" if left else ""
+        count = f"{picked} of {total} picked{why}"
+        if (self._disc or {}).get("ready"):
+            count, left = f"{total} found, nothing ripped yet", 0
         self.disc_head.setText(f"<b>Titles on this disc</b>&nbsp;&nbsp;<span style='color:{newview.WAIT_C}'>"
-                               f"{picked} of {total} picked{why}</span>" if rows else "<b>Titles on this disc</b>")
+                               f"{count}</span>" if rows else "<b>Titles on this disc</b>")
         self.disc_show_all.setText("Picked only" if show_all else f"Show all {total}" if total else "Show all")
         self.disc_show_all.setVisible(bool(rows) and (left > 0 or show_all))
         self.disc_empty.setVisible(not rows)
@@ -1876,7 +1887,8 @@ class MainWindow(WindowHelpers, QMainWindow):
         for c in range(len(self.DISC_COLUMNS)):
             self.disc_tree.resizeColumnToContents(c)
         self._show_track_cards(rows, titles)
-        done = newview.disc_progress(rows, self._rip_fraction, enc_f) if self._disc else None
+        done = newview.disc_progress(rows, self._rip_fraction, enc_f) \
+            if self._disc and not self._disc.get("ready") else None
         self.disc_spin.set_progress(done)
         self.disc_pct.setText(f"{done * 100:.0f}% of the disc done" if done is not None else "")
         active = self._store().active()
@@ -1937,10 +1949,13 @@ class MainWindow(WindowHelpers, QMainWindow):
             self.rip_title.setText(d["name"])
             pending = getattr(self, "_pending_show_text", "")
             self.rip_sub.setText(" · ".join(x for x in (d.get("note", ""), pending) if x))
-        elif d is not None and self.rip_thread is not None:    # no name yet: the disc's or the file's own
-            self.rip_title.setText(d["label"])
+        elif d is not None and (self.rip_thread is not None or self.scanning()):
+            self.rip_title.setText(d["label"])                 # no name yet: the disc's or the file's own
         elif self.rip_thread is None:
-            self.rip_title.setText(self.no_drive_text if self.no_drive else "Put a disc in")
+            here = next((x for x in self.drives if x.source == self.source and x.has_disc), None)
+            self.rip_title.setText(self.no_drive_text if self.no_drive else
+                                   (here.disc_name or "A disc without a name") if here and d is None
+                                   else "Put a disc in")
             s = self._store().active()
             self.rip_sub.setText(f"{s.show} season {s.season}: next episode {s.next_episode}" if s else "")
         current = (self.worker.current if self.worker else None) or next((j for j in jobs if j.status == RUNNING), None)
@@ -1980,6 +1995,7 @@ class MainWindow(WindowHelpers, QMainWindow):
         b.queue_changed.connect(self.refresh_queue)
         b.request.connect(self.on_request)
         b.drives.connect(self.on_drives)
+        b.scanned.connect(self.on_scanned)
         b.rip_finished.connect(self.on_rip_finished)
         b.disc_ripped.connect(self._on_disc_ripped)
         b.identified.connect(self._on_identified)
@@ -2030,7 +2046,7 @@ class MainWindow(WindowHelpers, QMainWindow):
         why = "Finish setting up first: " + ", ".join(i.name for i in missing) if missing else ""
         self.rip_btn.setEnabled(not busy and not missing)
         self.rip_btn.setToolTip(why or "Rip the disc in the drive, then encode and file it")
-        self.cancel_btn.setEnabled(busy)
+        self.cancel_btn.setEnabled(busy or self.scanning())
         self._update_pause_button()
         self._show_need_drive()
         if self._was_busy and not busy:
@@ -2054,10 +2070,26 @@ class MainWindow(WindowHelpers, QMainWindow):
                     self.poll_timer.start(3000)        # something was plugged in; maybe the missing drive
                 if msg.message == 0x0219 and msg.wParam in (0x8000, 0x8004) and msg.lParam:
                     if ctypes.c_uint32.from_address(msg.lParam + 4).value == 2:
+                        # DEV_BROADCAST_VOLUME.dbcv_unitmask: bit 0 is A:, bit 1 is B: ...
+                        mask = ctypes.c_uint32.from_address(msg.lParam + 12).value
+                        self._disc_event(msg.wParam == 0x8000, [chr(65 + i) for i in range(26) if mask >> i & 1])
                         self.poll_timer.start(2000)    # a moment for the drive to settle; repeats coalesce
             except Exception:  # noqa: BLE001 - never let a stray message break the window
                 pass
         return False, 0                                # Qt handles the message as usual
+
+    def _disc_event(self, arrived: bool, letters: list[str]):
+        """Windows: a disc (or a USB stick) went in or came out of these drive letters. A disc that went in
+        is scanned once the drive is looked at (on_drives). While a disc rips, only one that came out first
+        counts: reading a disc can make Windows announce the same one again."""
+        log.debug("Windows: a disc %s %s", "went in" if arrived else "came out of", ", ".join(letters))
+        for x in letters:
+            if not arrived:
+                self._arrived.pop(x, None)
+                self._left.add(x)
+            elif not self.busy() or x in self._left:
+                self._arrived[x] = 0
+                self._left.discard(x)
 
     def _report_tools(self):
         """Refresh the setup checklist; Rip disc only works once everything required is there."""
@@ -2142,7 +2174,7 @@ class MainWindow(WindowHelpers, QMainWindow):
 
     # ------------------------------------------------------------------ drives
     def poll_drives(self):
-        if self._polling or self.busy() or self.tools.makemkvcon is None:
+        if self._polling or self.busy() or self.scanning() or self.tools.makemkvcon is None:
             if self.tools.makemkvcon is None:
                 self.drive_status.setText("makemkvcon not found (File → Settings)")
             return
@@ -2181,7 +2213,8 @@ class MainWindow(WindowHelpers, QMainWindow):
         self.drive_combo.clear()
         for d in drives:
             self.drive_combo.addItem(f"{d.drive_name or 'Drive'} ({d.device or d.source})", d.source)
-        idx = self.drive_combo.findData(current)
+        new = self._new_disc(drives, current)
+        idx = self.drive_combo.findData(new.source if new else current)
         self.drive_combo.setCurrentIndex(max(0, idx))
         self.drive_combo.blockSignals(False)
         d = next((d for d in drives if d.source == self.source), None)
@@ -2195,11 +2228,156 @@ class MainWindow(WindowHelpers, QMainWindow):
         else:
             self.drive_status.setText("No disc")
         self._show_next_disc(bool(d and (d.has_disc or getattr(d, "state", None) == DRIVE_LOADING)))
+        if (self._disc or {}).get("ready") and not (d and d.has_disc):      # the scanned disc was taken out
+            self._forget_scanned()
+        if new is not None:
+            self.scan_new_disc(new)
         self._update_disc_spin()
         self._show_studio_drives()
         self._show_need_drive()
         self._refresh_new()
         self._studio_names()
+
+    # ------------------------------------------------------------------ the scan of a new disc
+    LOOKS = 3            # a drive that says "no disc" right after Windows saw one is asked again this often
+
+    def _new_disc(self, drives, current):
+        """The drive with a disc Windows just told of, to scan now: the chosen drive, or another one when the
+        chosen drive is empty. None when there is none (or something else uses the drive)."""
+        same, self._scanned_name = self._scanned_name, None
+        if not self._arrived or self.busy() or self.scanning():
+            return None
+        found, again = [], False
+        for d in drives:
+            letter = (d.device or "")[:1].upper()
+            if letter not in self._arrived:
+                continue
+            if d.has_disc:
+                del self._arrived[letter]
+                if same is None or d.disc_name != same:      # not the disc that was scanned just now
+                    found.append(d)
+            elif getattr(d, "state", None) == DRIVE_LOADING:   # still loading: it takes the time it takes
+                again = True
+            elif self._arrived[letter] + 1 < self.LOOKS:
+                self._arrived[letter] += 1
+                again = True
+            else:
+                del self._arrived[letter]
+        letters = {(d.device or "")[:1].upper() for d in drives}
+        self._arrived = {k: v for k, v in self._arrived.items() if k in letters}      # a USB stick, not a disc
+        if again:
+            self.poll_timer.start(3000)
+        chosen = next((d for d in drives if d.source == current), None)
+        if chosen is not None and chosen.has_disc:
+            return chosen if chosen in found else None
+        return found[0] if found else None
+
+    def scanning(self) -> bool:
+        return self.scan_thread is not None
+
+    def scan_new_disc(self, drive):
+        """A disc went in: read what is on it and show that. Nothing is ripped or asked; Rip disc does that,
+        and uses this scan again instead of making its own."""
+        if self.busy() or self.scanning() or self.tools.makemkvcon is None:
+            return
+        from discrip import identify, ripmark
+        self.stop.clear()
+        log.info("New disc in %s: '%s'. Scanning it; press Rip disc to rip it.", drive.device or drive.source,
+                 drive.disc_name or "no label")
+        self._disc = {"label": drive.disc_name or "New disc", "stage": "scan", "jobs": []}
+        self._disc_plans, self._disc_details = [], {}
+        self._info = {"scanning": True}
+        cfg, tool, bridge, source = self.cfg, self.tools.makemkvcon, self.bridge, drive.source
+        if self.extra_languages:                         # the same track rule as the rip, so it can use this scan
+            from dataclasses import replace
+            cfg = replace(cfg, languages=cfg.languages.with_extra(list(self.extra_languages)))
+
+        def progress(fraction, step):
+            if step.startswith("Scanning"):              # "Scanned before" isn't a step to show
+                bridge.rip_progress.emit(fraction, step)
+
+        def run():
+            try:
+                with ripmark.ripping(cfg.state_dir, source), makemkv.language_rule(cfg, tool) as extra:
+                    result = identify.scan(cfg, tool, source, extra, on_progress=progress)
+            except Exception as exc:  # noqa: BLE001 - shown in the window
+                result = exc
+            try:
+                bridge.scanned.emit(drive.disc_name, result)
+            except RuntimeError:                         # the window closed meanwhile
+                pass
+        self.scan_thread = threading.Thread(target=run, name="scan", daemon=True)
+        self._mark_done(self.rip_bar, False)
+        self._rip_suspect = ""
+        self.rip_poster.clear()
+        if hasattr(self, "wrong_btn"):                   # it was for the disc before
+            self.wrong_btn.setVisible(False)
+        self.rip_label.setText("Scanning the new disc…")
+        self.rip_bar.setRange(0, 0)
+        self.scan_thread.start()
+        self._set_busy(self.busy())
+        self._show_disc_boxes()
+        self._show_info()
+        self._show_timeline()
+
+    def _wait_for_scan(self):
+        """For a thread that needs the drive: until the new disc's scan is over."""
+        t = self.scan_thread
+        if t is not None:
+            t.join()
+
+    def on_scanned(self, disc_name: str, result):
+        """The new disc's scan is over: show what is on it, unless a rip was started meanwhile."""
+        self.scan_thread = None
+        if self._quitting:
+            return
+        if self._arrived:                                # Windows told of a disc while this one was read
+            self._scanned_name = disc_name
+            self.poll_timer.start(1500)
+        self._set_busy(self.busy())
+        if self.rip_thread is not None or self.busy():
+            return                                       # Rip disc was pressed: the window shows the rip
+        self.rip_bar.setRange(0, 1000)
+        self.rip_bar.setValue(0)
+        self.rip_bar.setFormat("")
+        if isinstance(result, Exception):
+            cancelled = self.stop.is_set()
+            self.rip_label.setText("Scan cancelled" if cancelled else f"The scan failed: {result}")
+            if not cancelled:
+                log.warning("Couldn't scan the new disc: %s", result)
+            self._forget_scanned()
+            self.poll_timer.start(1500)                  # is the disc still there?
+            return
+        sc, db = result, result.db
+        name = (db.media_title if db else "") or sc.label or disc_name or "Disc"
+        titles = list(sc.info.titles)
+        self._disc = {"label": name, "name": name, "stage": "scan", "jobs": [], "identified": bool(db), "ready": True,
+                      "note": sc.label if db and sc.label != name else ""}
+        self._disc_details = {"format": pipeline.disc_format(sc), "disc_kind": sc.kind, "titles": titles,
+                              "langs": self.cfg.languages}
+        self._info = {"scanned": (name, self._disc_details["format"], [t.duration for t in titles])}
+        self.rip_label.setText(f"{len(titles)} title{'s' if len(titles) != 1 else ''} on the disc. "
+                               "Press Rip disc to rip it."
+                               + (" The drive couldn't read part of it: clean the disc and put it in again."
+                                  if sc.lost else ""))
+        if db and db.media_type.lower() in ("movie", "series"):
+            self._load_poster(name, db.year, "movie" if db.media_type.lower() == "movie" else "tv", self.rip_poster)
+        self._show_disc_boxes()
+        self._show_info()
+        self._show_preset()
+        self._show_timeline()
+        self._show_studio_drives()
+
+    def _forget_scanned(self):
+        """Back to an empty window: the scanned disc was taken out, or couldn't be scanned."""
+        if (self._disc or {}).get("ready"):
+            self.rip_label.setText("")
+        self._disc, self._disc_plans, self._disc_details, self._info = None, [], {}, {}
+        self.rip_poster.clear()
+        self.timeline_label.setText("Put a disc in and press <b>Rip disc</b>.")
+        self._show_disc_boxes()
+        self._show_info()
+        self._refresh_new()
 
     @property
     def no_drive(self) -> bool:
@@ -2287,6 +2465,7 @@ class MainWindow(WindowHelpers, QMainWindow):
         def work():
             from dataclasses import replace
             c = replace(cfg, languages=cfg.languages.with_extra(extra)) if extra else cfg
+            self._wait_for_scan()
             sample = samplerip.rip_sample(c, tools, source, on_status=lambda t: status.update(text=t))
             status["text"] = "Reading the subtitles of the sample…"
             reports = samplerip.renumber(subcheck.check_file(tools.mkvmerge, sample.path), sample.numbers)
@@ -2337,6 +2516,9 @@ class MainWindow(WindowHelpers, QMainWindow):
         if self.busy() or (not source and self.no_drive) or not self._ensure_tools("makemkvcon", "handbrake"):
             return
         self.stop.clear()
+        self._rip_disc_name = next((d.disc_name for d in self.drives if d.source == (source or self.source)), None)
+        self._arrived.clear()                           # the rip reads whatever disc is in now
+        self._left.clear()
         ui = GuiUI(self.bridge, self.stop, interactive=True)
         ui.find_films = lambda query, minutes=None: pipeline.film_candidates(self.cfg, query, minutes=minutes)
         opts = pipeline.RipOptions(source=source or self.source, mode=self.mode,
@@ -2360,6 +2542,9 @@ class MainWindow(WindowHelpers, QMainWindow):
         def run():
             result, error = None, None
             try:
+                self._wait_for_scan()                    # a disc just put in: its scan is used, not made twice
+                if self.stop.is_set():
+                    raise makemkv.MakeMKVError("Cancelled")
                 result = pipeline.rip_disc(cfg, tools, queue, opts, ui)
                 if result.ripped and cfg.behavior.eject_when_done and opts.source.startswith(("disc:", "dev:")):
                     discplatform.eject(discplatform._drive_for(tools.makemkvcon, opts.source), opts.source)
@@ -2490,6 +2675,8 @@ class MainWindow(WindowHelpers, QMainWindow):
                                     "Started": since[11:] if len(since) > 11 else since})
 
     def on_rip_finished(self, result, error):
+        if self._arrived:              # the ripped disc came out and went back in during the rip: not a new one
+            self._scanned_name = getattr(self, "_rip_disc_name", None)
         self._finish_rip(result, error)
         left = self._show_choice.take() if self._show_choice else None
         self._show_choice = None
@@ -2564,9 +2751,9 @@ class MainWindow(WindowHelpers, QMainWindow):
         if not hasattr(self, "disc_spin"):
             return
         d = next((d for d in getattr(self, "drives", []) if d.source == self.source), None)
-        if self.rip_thread is not None and not proc.user_paused():
+        if (self.rip_thread is not None or self.scanning()) and not proc.user_paused():
             self.disc_spin.set_state("spinning")
-        elif self.rip_thread is not None or (d is not None and d.has_disc):
+        elif self.rip_thread is not None or self.scanning() or (d is not None and d.has_disc):
             self.disc_spin.set_state("still")
         else:
             self.disc_spin.set_state("empty")
@@ -3442,6 +3629,10 @@ class MainWindow(WindowHelpers, QMainWindow):
         self._update_disc_spin()
         d = self._disc
         if d is None:
+            return
+        if d.get("ready"):
+            self.timeline_label.setText(f"<b>{d['label']}</b>: scanned. Press <b>Rip disc</b> to rip it.")
+            self._refresh_new(jobs)
             return
         order = ["scan", "rip", "encode", "done"]
         stage = d["stage"]
@@ -4725,7 +4916,7 @@ class MainWindow(WindowHelpers, QMainWindow):
             self.worker.stop()
         proc.kill_all()
         deadline = time.monotonic() + 20
-        for t in (self.rip_thread, self.worker):
+        for t in (self.scan_thread, self.rip_thread, self.worker):
             if t is not None and t.is_alive():
                 t.join(max(0.1, deadline - time.monotonic()))
         if self._update_on_quit:                    # "Update and restart": everything has stopped now

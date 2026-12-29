@@ -26,6 +26,7 @@ class Bridge(QObject):
     queue_changed = Signal()
     request = Signal(object)                          # Request
     drives = Signal(object)                           # list[Drive] or Exception
+    scanned = Signal(str, object)                     # a new disc's name, DiscScan or Exception
     rip_finished = Signal(object, object)             # RipResult | None, Exception | None
     disc_ripped = Signal(object)                      # RipResult
     identified = Signal(str, object, str, str)        # name, year, "movie"/"tv", note ("disc 2 of 6")

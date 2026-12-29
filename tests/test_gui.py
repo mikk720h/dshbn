@@ -107,7 +107,7 @@ poll_interval_seconds = 2
                 time.sleep(0.05)
             self.assertEqual(calls, [], "the idle window checked the drive on a timer")
             if os.name == "nt":                                                # WM_DEVICECHANGE, a volume arrived
-                hdr = (ctypes.c_uint32 * 3)(12, 2, 0)
+                hdr = (ctypes.c_uint32 * 5)(20, 2, 0, 1 << 5, 1)              # F:, the media changed
                 msg = wintypes.MSG(None, 0x0219, 0x8000, ctypes.addressof(hdr), 0, wintypes.POINT(0, 0))
                 self.win.nativeEvent(b"windows_generic_MSG", ctypes.addressof(msg))
                 self.wait(lambda: calls == [1], timeout=5)

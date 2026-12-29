@@ -28,6 +28,20 @@ def film_html(f: FilmFacts) -> str:
     return "".join(out)
 
 
+def scanned_html(name: str, fmt: str, lengths: list[int]) -> str:
+    """A disc that is only scanned: what it is and how long its titles are (seconds), longest first."""
+    long = sorted((round(n / 60) for n in lengths if n >= 600), reverse=True)
+    short = len(lengths) - len(long)
+    parts = [", ".join(f"{n} min" for n in long[:12]) + (", …" if len(long) > 12 else "")] if long else []
+    if short:
+        parts.append(f"{short} short clip{'s' if short != 1 else ''}")
+    return (f"<p style='margin:0'><b>{escape(name)}</b></p>"
+            f"<p style='margin:0; color:{WAIT_C}'>{escape(fmt)}</p>"
+            f"<p style='margin:6px 0 0 0'>On the disc: {' and '.join(parts) or 'nothing to rip'}</p>"
+            f"<p style='margin:6px 0 0 0; color:{WAIT_C}'>Press Rip disc to rip it. The film's facts or the "
+            "episode list show here then.</p>")
+
+
 def _episode_rows(rows: list[Row], have: set[int], here: bool, opened: str) -> str:
     out = []
     for r in rows:
