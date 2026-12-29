@@ -112,6 +112,51 @@ def describe_preset(preset: dict) -> list[tuple[str, str]]:
             ("Container", _CONTAINERS.get(str(preset.get("FileFormat") or ""), str(preset.get("FileFormat") or "?")))]
 
 
+# the quality number each encoder needs for a very good / good picture (a lower number is better; the graphics
+# cards' numbers aren't the processor's)
+_GOOD = {"x264": (19, 23), "x265": (20, 25), "svt": (25, 34), "nvenc": (23, 29), "qsv": (23, 29), "vce": (23, 29)}
+
+
+def plain_words(preset: dict, rate: float | None = None, gb_an_hour: float | None = None) -> str:
+    """What a preset does, for someone who doesn't know HandBrake: "Very good picture, about 4 GB for a film of
+    2 hours, which takes about 35 min on your graphics card". `rate`: seconds of encoding per second of video
+    and `gb_an_hour`: both from your own encodes with it (left out when there are none)."""
+    enc = str(preset.get("VideoEncoder") or "")
+    card = enc.split("_")[0] in _HW
+    out = []
+    limits = _GOOD.get(enc.split("_")[0])
+    if preset.get("VideoQualityType") != 1 and preset.get("VideoQualitySlider") is not None and limits:
+        q = float(preset["VideoQualitySlider"])
+        out.append("very good picture" if q <= limits[0] else "good picture" if q <= limits[1]
+                   else "small files, a simpler picture")
+    height = preset.get("PictureHeight")
+    if height and height < 1080:
+        out.append(f"made for DVD size (up to {height} lines)")
+    if gb_an_hour:
+        out.append(f"about {gb_an_hour * 2:.1f} GB for a film of 2 hours")
+    where = "on your graphics card" if card else "on the processor"
+    if rate:
+        minutes = round(rate * 120)
+        took = f"{minutes // 60} h {minutes % 60} min" if minutes >= 60 else f"{max(1, minutes)} min"
+        out.append(f"which takes about {took} {where}" if gb_an_hour else f"a film of 2 hours takes about {took} {where}")
+    else:
+        out.append(f"runs {where}" + (", so it's quick" if card else ", so it takes longer"))
+    text = ", ".join(out)
+    return text[:1].upper() + text[1:] + "."
+
+
+def gb_an_hour(jobs, preset_name: str) -> float | None:
+    """The usual size of an hour of video with this preset, from your finished encodes still on disk."""
+    from statistics import median
+    sizes = []
+    for j in [j for j in jobs if j.preset_name == preset_name and j.status == "done" and j.expected_duration][-12:]:
+        try:
+            sizes.append(Path(j.dst).stat().st_size / 1024 ** 3 / (j.expected_duration / 3600))
+        except OSError:
+            pass
+    return median(sizes) if sizes else None
+
+
 @dataclass
 class PresetCheck:
     problems: list[str] = field(default_factory=list)   # would lose/garble wanted tracks -> override

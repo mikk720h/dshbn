@@ -1012,19 +1012,31 @@ class AboutDialog(QDialog):
 class SettingsDialog(QDialog):
     """Edits config.toml in place (comments are kept); validates before saving."""
 
-    def __init__(self, config_path: Path, parent=None):
+    def __init__(self, config_path: Path, parent=None, state_dir: Path | None = None, about_preset=None):
         super().__init__(parent)
         self.path = Path(config_path)
+        self.state_dir, self.about_preset = state_dir, about_preset
+        self.normal: dict = {}           # (section, key) -> the normal value, for the little arrows
+        self.names: dict = {}            # (section, key) -> the setting's name in the window
+        self.arrows: dict = {}
         self.setWindowTitle(f"Settings — {self.path}")
-        self.resize(720, 520)
+        self.resize(860, 640)
         raw = tomllib.loads(self.path.read_text(encoding="utf-8"))
         g = lambda sec, key, default="": raw.get(sec, {}).get(key, default)  # noqa: E731
         self.fields: dict[tuple[str, str], object] = {}
         tabs = QTabWidget()
 
+        self._row_of: dict = {}          # a row's widget -> its setting
+
+        def made(sec, key, default, widget):
+            self._row_of[widget] = (sec, key)
+            if default not in ("", None):
+                self.normal[(sec, key)] = default
+
         def line(sec, key, default="", browse=None, filt=""):
             e = QLineEdit(str(g(sec, key, default)))
             self.fields[(sec, key)] = e
+            made(sec, key, default, e)
             if browse is None:
                 return e
             w = QWidget()
@@ -1035,12 +1047,14 @@ class SettingsDialog(QDialog):
             b.setFixedWidth(32)
             b.clicked.connect(_browse(e, self, browse == "dir", key, filt))
             h.addWidget(b)
+            self._row_of[w] = (sec, key)
             return w
 
         def check(sec, key, default):
             c = QCheckBox()
             c.setChecked(bool(g(sec, key, default)))
             self.fields[(sec, key)] = c
+            made(sec, key, default, c)
             return c
 
         def combo(sec, key, default, choices):
@@ -1048,6 +1062,7 @@ class SettingsDialog(QDialog):
             c.addItems(choices)
             c.setCurrentText(str(g(sec, key, default)))
             self.fields[(sec, key)] = c
+            made(sec, key, default, c)
             return c
 
         def spin(sec, key, default, lo, hi):
@@ -1055,6 +1070,7 @@ class SettingsDialog(QDialog):
             s.setRange(lo, hi)
             s.setValue(int(g(sec, key, default)))
             self.fields[(sec, key)] = s
+            made(sec, key, default, s)
             return s
 
         def slider(sec, key, default, lo, hi, unit=""):
@@ -1076,12 +1092,15 @@ class SettingsDialog(QDialog):
             h.addWidget(sl, 1)
             h.addWidget(shown)
             self.fields[(sec, key)] = sl
+            made(sec, key, default, sl)
+            self._row_of[w] = (sec, key)
             return w
 
         def langs(sec, key, default):
             e = QLineEdit(", ".join(g(sec, key, default)))
             e.setPlaceholderText("dan, eng")
             self.fields[(sec, key)] = ("langs", e)
+            made(sec, key, default, e)
             return e
 
         def page(*rows):
@@ -1091,8 +1110,16 @@ class SettingsDialog(QDialog):
                 if widget is None:
                     f.addRow(QLabel(f"<b>{label}</b>"))
                 else:
-                    f.addRow(label, widget)
-            return w
+                    setting = self._row_of.get(widget)
+                    if setting:
+                        self.names[setting] = label
+                    f.addRow(label, self._with_arrow(setting, widget) if setting in self.normal else widget)
+            from PySide6.QtWidgets import QFrame, QScrollArea
+            area = QScrollArea()                      # a low screen scrolls the page; Save is always in view
+            area.setWidget(w)
+            area.setWidgetResizable(True)
+            area.setFrameShape(QFrame.NoFrame)
+            return area
 
         tabs.addTab(page(
             ("Raw rips (temporary)", line("paths", "rip_dir", browse="dir")),
@@ -1213,13 +1240,115 @@ class SettingsDialog(QDialog):
         bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         bb.accepted.connect(self._save)
         bb.rejected.connect(self.reject)
+        note = QLabel("Settings are used as soon as you press Save. A disc or encode that is running now finishes with "
+                      "the old ones. Only Portable needs DiscRip to be started again.")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        if self.state_dir is not None:
+            log_btn = bb.addButton("What I changed…", QDialogButtonBox.ActionRole)
+            log_btn.clicked.connect(self._show_changes)
         lay.addWidget(bb)
+        self._before = self.changes()
+
+    # -- back to normal, one setting at a time
+    def _with_arrow(self, setting, widget):
+        """The setting with a small arrow beside it, shown while it isn't at its normal value."""
+        from PySide6.QtWidgets import QToolButton
+        from discrip.settingslog import words
+        w = QWidget()
+        h = QHBoxLayout(w)
+        h.setContentsMargins(0, 0, 0, 0)
+        b = QToolButton()
+        b.setText("↺")
+        b.setAutoRaise(True)
+        b.setToolTip(f"Back to normal: {words(self.normal[setting])}")
+        b.clicked.connect(lambda: self.set_value(setting, self.normal[setting]))
+        keep = b.sizePolicy()
+        keep.setRetainSizeWhenHidden(True)             # the row doesn't jump
+        b.setSizePolicy(keep)
+        h.addWidget(widget, 1)
+        h.addWidget(b)
+        self.arrows[setting] = b
+        field = self.fields[setting]
+        field = field[1] if isinstance(field, tuple) else field
+        signal = next(getattr(field, s) for s in ("toggled", "valueChanged", "currentTextChanged", "textChanged")
+                      if hasattr(field, s))
+        signal.connect(lambda *_: self._show_arrow(setting))
+        self._show_arrow(setting)
+        return w
+
+    def value(self, setting):
+        """What the window holds for a setting now."""
+        w = self.fields[setting]
+        if isinstance(w, tuple):
+            return [x.strip().lower() for x in w[1].text().replace(";", ",").split(",") if x.strip()]
+        if isinstance(w, QCheckBox):
+            return w.isChecked()
+        if isinstance(w, QSpinBox) or type(w).__name__ == "QSlider":
+            return w.value()
+        if isinstance(w, QComboBox):
+            text = w.currentText()
+            return "" if w.property("blank_label") and text.strip() == w.property("blank_label") else text
+        return w.text().strip()
+
+    def set_value(self, setting, value) -> None:
+        w = self.fields[setting]
+        if isinstance(w, tuple):
+            w[1].setText(", ".join(value))
+        elif isinstance(w, QCheckBox):
+            w.setChecked(bool(value))
+        elif isinstance(w, QSpinBox) or type(w).__name__ == "QSlider":
+            w.setValue(int(value))
+        elif isinstance(w, QComboBox):
+            w.setCurrentText(value or w.property("blank_label") or "")
+        else:
+            w.setText(str(value))
+
+    def _show_arrow(self, setting) -> None:
+        self.arrows[setting].setVisible(self.value(setting) != self.normal[setting])
+
+    # -- what you changed
+    def _show_changes(self) -> None:
+        """Every change with its date, newest first; Put back sets one to what it was (Save keeps it)."""
+        from PySide6.QtWidgets import QListWidget, QListWidgetItem
+        from discrip import settingslog
+        d = QDialog(self)
+        d.setWindowTitle("What I changed in the settings")
+        d.resize(620, 380)
+        lay = QVBoxLayout(d)
+        rows = QListWidget()
+        for e in reversed(settingslog.read(self.state_dir)):
+            it = QListWidgetItem(f"{e['when']}   {settingslog.line(e)}")
+            it.setData(Qt.UserRole, e)
+            rows.addItem(it)
+        if not rows.count():
+            rows.addItem("Nothing yet. Changes you make from now on are listed here.")
+        lay.addWidget(rows)
+        box = QDialogButtonBox(QDialogButtonBox.Close)
+        back = box.addButton("Put back", QDialogButtonBox.ActionRole)
+        back.setEnabled(False)
+
+        def can():
+            e = rows.currentItem().data(Qt.UserRole) if rows.currentItem() else None
+            back.setEnabled(bool(e) and not e.get("secret") and (e["section"], e["key"]) in self.fields)
+
+        def put():
+            e = rows.currentItem().data(Qt.UserRole)
+            self.set_value((e["section"], e["key"]), e["old"])
+            rows.currentItem().setText(f"{rows.currentItem().text()}   (put back: press Save to keep it)")
+            back.setEnabled(False)
+        rows.currentItemChanged.connect(lambda *_: can())
+        back.clicked.connect(put)
+        box.rejected.connect(d.reject)
+        lay.addWidget(box)
+        d.exec()
 
     def _preset_combo(self, sec, file_key, name_key, g, blank_label: str = ""):
         """Editable dropdown listing the presets inside the chosen preset file. With blank_label, the
         first entry shows that text (e.g. "Auto (by disc type)") and is saved as blank."""
         box = QComboBox()
         box.setEditable(True)
+        self.__dict__.setdefault("_presets", {})[box] = {}       # name -> the preset, for the plain words
         if blank_label:
             box.setProperty("blank_label", blank_label)
         current = str(g(sec, name_key, ""))
@@ -1248,6 +1377,9 @@ class SettingsDialog(QDialog):
                 names = [p.get("PresetName", "") for p in _walk(data.get("PresetList", []))]
             except (OSError, ValueError, AttributeError, TypeError):
                 names = []
+            self._presets.setdefault(box, {}).clear()
+            if names:
+                self._presets[box].update({p.get("PresetName"): p for p in _walk(data.get("PresetList", []))})
             names = [n for n in names if n]
             if blank_label:
                 names = [blank_label] + names             # saved as blank
@@ -1263,24 +1395,33 @@ class SettingsDialog(QDialog):
             main_edit.textChanged.connect(refill)
         refill()
         self.fields[(sec, name_key)] = box
-        return box
+        if self.about_preset is None:
+            return box
+        w = QWidget()                                 # under it: what the preset does, in plain words
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(2)
+        about = QLabel("")
+        about.setWordWrap(True)
+        about.setStyleSheet("color: palette(placeholder-text);")
+        v.addWidget(box)
+        v.addWidget(about)
+
+        def tell(*_):
+            preset = self._presets[box].get(box.currentText())
+            about.setText(self.about_preset(preset, box.currentText()) if preset else "")
+            about.setVisible(bool(preset))
+        box.currentTextChanged.connect(tell)
+        file_edit.textChanged.connect(tell)
+        tell()
+        box.setProperty("about", about)
+        self._row_of[w] = (sec, name_key)
+        return w
 
     def changes(self) -> dict[str, dict]:
         out: dict[str, dict] = {}
-        for (sec, key), w in self.fields.items():
-            if isinstance(w, tuple):
-                val = [x.strip().lower() for x in w[1].text().replace(";", ",").split(",") if x.strip()]
-            elif isinstance(w, QCheckBox):
-                val = w.isChecked()
-            elif isinstance(w, QSpinBox) or type(w).__name__ == "QSlider":
-                val = w.value()
-            elif isinstance(w, QComboBox):
-                val = w.currentText()
-                if w.property("blank_label") and val.strip() == w.property("blank_label"):
-                    val = ""
-            else:
-                val = w.text().strip()
-            out.setdefault(sec, {})[key] = val
+        for sec, key in self.fields:
+            out.setdefault(sec, {})[key] = self.value((sec, key))
         return out
 
     def _portable_box(self):
@@ -1353,4 +1494,10 @@ class SettingsDialog(QDialog):
             QMessageBox.warning(self, "Settings not saved", str(exc))
             return
         self.path.write_text(text, encoding="utf-8")
+        if self.state_dir is not None:
+            from discrip import settingslog
+            now = self.changes()
+            settingslog.note(self.state_dir, [(sec, key, self._before[sec][key], value, self.names.get((sec, key), key))
+                                              for sec, part in now.items() for key, value in part.items()
+                                              if self._before[sec][key] != value])
         self.accept()

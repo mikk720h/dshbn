@@ -2086,6 +2086,8 @@ class MainWindow(WindowHelpers, QMainWindow):
             log.warning("Setup: %s — %s", i.name, i.hint)
         self._set_busy(self.busy())
 
+    QUICK = {"shortest_first": "Encode the shortest first", "season_on_one_line": "A season on one line in the queue",
+             "stay_on_top": "Stay on top"}
     TOOLS_HIDDEN = "tools-hidden.json"
 
     def _new_missing_tools(self) -> list:
@@ -2919,6 +2921,18 @@ class MainWindow(WindowHelpers, QMainWindow):
         log.info("The queue encodes %s", "the shortest first" if on else "in the order it is listed")
         self.refresh_queue()
 
+    def _preset_words(self):
+        """(a preset, its name) -> what it does in plain words, with the size and time from your own encodes."""
+        from discrip import handbrake
+        from discrip.jobqueue import learned_rate
+        jobs, sizes = list(self.queue.jobs), {}
+
+        def tell(preset: dict, name: str) -> str:
+            if name not in sizes:
+                sizes[name] = handbrake.gb_an_hour(jobs, name)
+            return handbrake.plain_words(preset, learned_rate(self.cfg.state_dir, name), sizes[name])
+        return tell
+
     def set_season_on_one_line(self, on: bool):
         self._keep_setting("season_on_one_line", on)
         self._open_seasons.clear()
@@ -2926,6 +2940,10 @@ class MainWindow(WindowHelpers, QMainWindow):
 
     def _keep_setting(self, name: str, on: bool):
         """A [behavior] switch outside the Settings window: used now, and kept."""
+        from discrip import settingslog
+        was = getattr(self.cfg.behavior, name)
+        if was != on:
+            settingslog.note(self.cfg.state_dir, [("behavior", name, was, on, self.QUICK.get(name, name))])
         setattr(self.cfg.behavior, name, on)
         if self.cfg.source is not None:
             from discrip.tomledit import update_toml
@@ -4544,7 +4562,8 @@ class MainWindow(WindowHelpers, QMainWindow):
     def open_settings(self):
         if self.cfg.source is None:
             return
-        if SettingsDialog(self.cfg.source, self).exec() != QDialog.Accepted:
+        d = SettingsDialog(self.cfg.source, self, state_dir=self.cfg.state_dir, about_preset=self._preset_words())
+        if d.exec() != QDialog.Accepted:
             return
         try:
             cfg, warnings = load_config(self.cfg.source)
@@ -4560,6 +4579,14 @@ class MainWindow(WindowHelpers, QMainWindow):
         self.shortest_act.blockSignals(True)
         self.shortest_act.setChecked(cfg.behavior.shortest_first)
         self.shortest_act.blockSignals(False)
+        for button, on in ((self.queue_seasons_btn, cfg.behavior.season_on_one_line),
+                           (self.on_top_btn, cfg.behavior.stay_on_top)):
+            button.blockSignals(True)
+            button.setChecked(on)
+            button.blockSignals(False)
+        self.library_tab.cfg = cfg
+        self._preset_seen = None                    # read the preset again
+        self.refresh_queue()
         self.tools = detect_tools(cfg)
         from PySide6.QtWidgets import QApplication
         from discrip.gui import theme
