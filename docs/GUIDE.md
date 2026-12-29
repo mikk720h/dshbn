@@ -113,7 +113,10 @@ happens:
 * `all` (default): keep them all.
 * `first`: keep only the first track of each language. That is normally the main track.
 * `best`: audio: the main track in the best format with the most channels, never a commentary;
-  subtitles: the first that isn't a commentary.
+  subtitles: the first that isn't a commentary. Anime (made in Japanese) gets an extra check: it often has two
+  English subtitles: one with only the signs or the few lines spoken in English in the Japanese audio, and
+  one with every line. DiscRip counts the lines after the rip and passes over a track with less than half
+  the lines of the fullest one.
 * `most` (subtitles): the track with the most lines, counted after the rip. On anime that is usually the
   English-dub captions rather than the translation of the Japanese audio.
 * `dub` (subtitles): the track whose timing follows that language's audio, i.e. the subtitle written for the

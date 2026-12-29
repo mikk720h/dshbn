@@ -487,13 +487,7 @@ def differs(original: str, title: str) -> bool:
     letters (VLC shows the file's title when it starts playing, and Japanese, Chinese or Korean
     letters there are no help: '新世紀エヴァンゲリオン' is left out)."""
     norm = lambda s: re.sub(r"[^0-9a-z]+", "", (s or "").lower())   # noqa: E731
-    return bool(original) and latin(original) and norm(original) != norm(title)
-
-
-def latin(text: str) -> bool:
-    """True when every letter of `text` is a Latin one (å, é and ø count)."""
-    import unicodedata
-    return all("LATIN" in unicodedata.name(c, "") for c in text if c.isalpha())
+    return bool(original) and series.latin(original) and norm(original) != norm(title)
 
 
 def _episode_title_tag(session, plan) -> str:
@@ -792,16 +786,22 @@ def _rip_and_verify(cfg: Config, tools: Toolset, sc, title, raw_dir: Path, extra
 
 
 def subtitle_evidence(cfg: Config, tools: Toolset, path: Path) -> tuple[dict | None, dict | None]:
-    """(line counts, dub timing scores) of a rip's subtitles, for "most" and "dub"."""
+    """(line counts, dub timing scores) of a rip's subtitles, for "best", "most" and "dub"."""
     if cfg.languages.duplicate_subtitles != "dub":
-        return subcheck.line_counts(tools.mkvmerge, path), None
+        counts = subcheck.line_counts(tools.mkvmerge, path)
+        if counts == {}:                # a DVD: its (VobSub) subtitles are counted another way
+            counts = subcheck.vobsub_counts(tools.mkvmerge, path)
+        return counts, None
     from discrip import dubmatch
     try:
         reports = subcheck.check_file(tools.mkvmerge, path)
     except (subcheck.SubCheckError, OSError) as exc:
         log.warning("Could not read the subtitles of %s: %s", path.name, exc)
         return None, None
-    return {r.number: r.lines for r in reports if r.read}, dubmatch.timing_scores(tools.mkvmerge, path, reports)
+    counts = {r.number: r.lines for r in reports if r.read}
+    if reports and not counts:
+        counts = subcheck.vobsub_counts(tools.mkvmerge, path)
+    return counts, dubmatch.timing_scores(tools.mkvmerge, path, reports)
 
 
 def _step(ui: UI, status: str) -> None:
@@ -1258,6 +1258,9 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
         found = backup_name(cfg, sc, pick, ui)
         if found:
             name, name_year = found.name, found.year
+    if name and not opts.name:           # TheDiscDB's name, or one saved for the disc, in Japanese letters
+        from discrip.lookup import _langs
+        name = series.readable_name(cfg.tmdb.api_key, "movie", name, name_year, _langs(cfg))
     display, title_name, year = movie_name(cfg.behavior.naming, override=opts.name, year_override=opts.year,
                                            db_name=name, db_year=name_year, label=sc.label)
     from discrip import filmlength
@@ -1331,7 +1334,7 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
     flags = [pick.flagged] + [f.flag for f in films]
     result = RipResult(sc.label, "movie", flagged="; ".join(x for x in flags if x))
     chooser = tracks.TrackChooser(cfg.languages, ui.ask_tracks, subtitles=opts.subtitle_pick)
-    choices = {o["title"].id: chooser.choose(o["title"]) for o in outputs}   # ask before ripping starts
+    choices = {o["title"].id: chooser.choose(o["title"], o["original"]) for o in outputs}   # ask before ripping starts
     raw_dir = _raw_dir(cfg, sc.label)
     log.info("Name: %s", "; ".join(dict.fromkeys(o["display"] for o in outputs)) or display)
     log.info("HandBrake preset for this %s: %r (.%s)", {"dvd": "DVD", "bluray": "Blu-ray"}.get(sc.kind, "disc"),
@@ -1616,8 +1619,12 @@ def _known_episode_plans(cfg, sc, parts: dict | None = None) -> list | None:
         t = find_by_source(sc.info, e["source_file"], e.get("duration")) or _find_piece(parts or {}, e["source_file"])
         if t is None:
             return None
-        plans.append(series.EpisodePlan(t, True, e["season"], e.get("episode"), e.get("episode_title", ""),
-                                        e.get("kind", "episode"), "known disc", "user" if e.get("episode_title") else "",
+        title = e.get("episode_title", "")
+        # a bonus clip's name an older DiscRip gave an episode isn't kept: the season's list names it
+        wrong = e.get("kind", "episode") == "episode" and series.looks_extra(title)
+        plans.append(series.EpisodePlan(t, True, e["season"], e.get("episode"), title,
+                                        e.get("kind", "episode"), "known disc",
+                                        "known" if wrong else "user" if title else "",
                                         episode_last=e.get("episode_last")))
     return plans
 
@@ -1805,6 +1812,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
                 if count else None
             if split is not None:
                 plans, parts = split
+    lengths, sure = {}, False               # sure: its episodes were found by their exact lengths
     if source == "heuristic" and not sc.db and not opts.titles and cfg.thediscdb.enabled:
         # the disc isn't on TheDiscDB, but the show may be (another region, another box): number the
         # episodes by their lengths in its episode list
@@ -1821,7 +1829,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
                          "numbered from there", sc.label, session.show, session.season, start,
                          series.first_number(plans, first))
             series.renumber(plans, start)
-            first = start
+            first, sure = start, True
             for p in plans:
                 if p.include and p.kind == "episode":
                     p.note = "; ".join(x for x in (p.note, "numbers: episode lengths on TheDiscDB") if x)
@@ -1833,7 +1841,17 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
     if source == "heuristic" and not opts.titles:
         # a title of no episode's length (nor two together) is an extra, not an episode
         runtimes = series.season_runtimes(session, cfg.tmdb.api_key)
-        changed = series.drop_non_episodes(plans, runtimes, cfg.series.rip_extras)   # numbers the episodes too
+        if series.fit_to_discs(session, plans, lengths):       # the discs say how many episodes there are
+            runtimes = session.episode_runtimes
+        if lengths and not sure and not opts.episodes:
+            found = series.match_among_extras(plans, lengths, session.season, series.first_number(plans, first),
+                                              series.season_length(session), cfg.series.rip_extras)
+            if found:
+                sure = True
+                log.info("'%s': %s found among the disc's other titles by their exact lengths on TheDiscDB", sc.label,
+                         ", ".join(p.code for p in found))
+        # numbers the episodes too
+        changed = [] if sure else series.drop_non_episodes(plans, runtimes, cfg.series.rip_extras)
         if opts.episodes and series.keep_count(plans, opts.episodes, changed):      # your count wins
             series.renumber(plans, series.first_number(plans, first))
         if _known_films(cfg, session.show, plans, runtimes, session.tmdb_id):    # a film of the show that fits: that film
@@ -1890,7 +1908,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
                                                  if o.show == session.show and o.season != session.season]) \
         if cfg.series.remember_tracks else None
     chooser = tracks.TrackChooser(cfg.languages, ui.ask_tracks, memory, subtitles=opts.subtitle_pick)
-    choices = {p.title.id: chooser.choose(p.title) for p in todo}   # same layout on every episode: asks once
+    choices = {p.title.id: chooser.choose(p.title, session.original_language) for p in todo}   # same layout on every episode: asks once
     pending_entry = {"disc_key": key, "label": sc.label, "plans": []}
     def staging_for(s):
         return series.staging_dir(cfg, s.show, s.season, s.year, s.tmdb_id, s.imdb_id) / safe_name(sc.label or key)

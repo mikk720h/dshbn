@@ -191,6 +191,26 @@ def summaries(api_key: str, tmdb_id: int, season: int, fetch: Callable | None = 
     return out
 
 
+def for_the_discs(summ: dict[int, str], titles: dict[str, str]) -> dict[int, str]:
+    """TMDB's summaries numbered as on the discs, when those have more episodes than TMDB's list (a
+    two-part finale it counts as one): both halves get the summary they share, so neither is taken for the other."""
+    from discrip import imdb, series
+    listed = {int(k): v for k, v in titles.items() if str(k).isdigit() and int(k) >= 1}
+    if len(listed) <= len(summ):
+        return summ
+    by_name = {imdb.key(line): text for text in summ.values() for line in text.split("\n") if line}
+    out: dict[int, str] = {}
+    for n in sorted(listed):
+        text = by_name.get(imdb.key(listed[n]))
+        if text is None and n + 1 in listed and series.part_names(listed[n].removesuffix(" (1)"))[0] == listed[n]:
+            text = by_name.get(imdb.key(listed[n].removesuffix(" (1)")))       # 'The End (1)' is TMDB's 'The End'
+        if text is None and n - 1 in out and series.part_names(listed[n - 1])[1] == listed[n]:
+            text = out[n - 1]
+        if text is not None:
+            out[n] = text
+    return out or summ
+
+
 _EP_RE = re.compile(r"S(\d{1,2})\s*\.?\s*E(\d{1,3})", re.IGNORECASE)
 
 
@@ -409,6 +429,7 @@ def check(cfg, tools, files: list[Path], fetch: Callable | None = None,
     summ = summaries(cfg.tmdb.api_key, found.tmdb_id, season, fetch)
     if not summ:
         raise ValueError(f"TMDB has no episode summaries for season {season}")
+    summ = for_the_discs(summ, found.titles)
     titles = found.titles or {str(k): v.split("\n")[0] for k, v in summ.items()}
     rest = [p for p in season_files(folder, season) if p not in files]
     base = cached_reader(cfg, tools.mkvmerge)

@@ -224,7 +224,7 @@ def _tmdb_show_match(api_key: str, show: str, fetch: Callable | None = None, lan
             return r["name"]
     from discrip.lookup import tmdb_by_local_title     # sold under a Danish title
     for d in tmdb_by_local_title(api_key, show, "tv", fetch, langs):
-        name = local_name(d["name"], d.get("original_name") or "", d.get("original_language") or "", langs)
+        name = result_name(api_key, "tv", d, langs, fetch)
         log.info("%r is what the show %s is called in one of your languages", show, name)
         return name
     return ""
@@ -248,7 +248,7 @@ def _tmdb_initials_match(api_key: str, show: str, fetch: Callable | None = None)
     for r in results[:5]:
         for name in (r.get("name") or "", r.get("original_name") or ""):
             if name and letters in initials(name):
-                return name
+                return r.get("name") or name
     return ""
 
 
@@ -497,7 +497,7 @@ class EpisodePlan:
     episode_title: str = ""
     kind: str = "episode"     # episode | extra | film (a film in a series box: named and filed as a movie)
     note: str = ""            # why skipped / where the numbers came from
-    title_from: str = ""      # thediscdb | imdb | tmdb | user ("" = none yet)
+    title_from: str = ""      # thediscdb | imdb | tmdb | user | known (remembered, to be looked up again) ("" = none yet)
     episode_last: int | None = None   # a file holding two (or more) episodes: S01E01-E02
     # a film's name looked up before the review (pipeline.note_film_names): you confirm it after it
     suggested: str = ""
@@ -628,6 +628,121 @@ def first_by_lengths(plans: list[EpisodePlan], lengths: dict, season: int) -> in
     return fits[0] if len(fits) == 1 else None
 
 
+SAME_CUT = 2                # seconds: an episode this close to a listed length is that very episode
+
+
+def match_among_extras(plans: list[EpisodePlan], lengths: dict, season: int, first: int, count: int,
+                       rip_extras: bool = False) -> list[EpisodePlan]:
+    """The disc's episodes picked out from among its bonus material by TheDiscDB's lengths: titles, in
+    disc order, that are to the second as long as episodes `first`, `first` + 1, ... Lost's last disc of
+    season 1 holds 24 and 25 between documentaries of 73, 50 and 63 minutes. Everything else becomes an
+    extra. [] (and nothing changed) unless it is sure: two episodes or more, or the season's last one;
+    and what is left over is no episode either, because the list is complete (it holds the `count`
+    episodes TMDB knows, or more) and ends here, or because nothing left is of an episode's length."""
+    eps = [p for p in plans if p.include and p.kind == "episode"]
+    numbers = sorted(e for s, e in lengths if s == season)
+    if any(p.episode_last for p in eps) or first not in numbers:
+        return []
+    n, found = first, []
+    for p in eps:
+        if any(abs(full_length(p.title) - x) <= SAME_CUT for x in lengths.get((season, n), [])):
+            found.append(p)
+            n += 1
+    ends = bool(count) and numbers == list(range(1, len(numbers) + 1)) and len(numbers) >= count \
+        and n == len(numbers) + 1
+    if not found or (len(found) < 2 and not ends):
+        return []
+    rest = [p for p in eps if not any(p is q for q in found)]
+    usual = sorted(full_length(p.title) for p in found)[len(found) // 2]
+    if not ends and any(abs(full_length(p.title) - usual) <= LENGTH_CHECK * usual for p in rest):
+        return []
+    for p in rest:
+        _not_an_episode(p, f"{full_length(p.title) / 60:.0f} min; the disc's episodes were found by their exact "
+                           "lengths on TheDiscDB, and this isn't one of them", rip_extras)
+    for i, p in enumerate(found):
+        p.episode, p.episode_last = first + i, None
+        p.note = "exactly as long as this episode on TheDiscDB"
+    return found
+
+
+def _not_an_episode(p: EpisodePlan, why: str, rip_extras: bool) -> None:
+    p.kind, p.include = "extra", rip_extras
+    p.episode = p.episode_last = None
+    p.episode_title, p.title_from = "", ""
+    p.note = f"possible episode: {why}; tick it as an episode if it is one"
+    log.info("Title %d: not counted as an episode (%s)", p.title.id, p.note)
+
+
+_HALF_RE = re.compile(r"^(?P<base>.*?)(?P<open>\s*\(|[\s,:-]+part\s+)(?P<n>\d+)(?P<close>\)?)$", re.IGNORECASE)
+
+
+def part_names(title: str) -> tuple[str, str]:
+    """The names of the two halves of an episode listed as one: 'Exodus (2)' -> 'Exodus (2)', 'Exodus (3)';
+    'The End' -> 'The End (1)', 'The End (2)' (as TheTVDB writes them)."""
+    if not title:
+        return "", ""
+    m = _HALF_RE.match(title)
+    if m:
+        return title, f"{m['base']}{m['open']}{int(m['n']) + 1}{m['close']}"
+    return f"{title} (1)", f"{title} (2)"
+
+
+def _typical(minutes: list) -> float:
+    known = sorted(m for m in minutes if m)
+    return known[len(known) // 2] if len(known) >= 3 else 0
+
+
+DOUBLE_LISTED = 1.6         # a listed episode this many times the usual length is two shown as one
+
+
+def _halve_listed(session: Session, n: int) -> None:
+    """Episode n of the season's list is two episodes: the list gets one more, and those after it move up."""
+    minutes, titles = list(session.episode_runtimes), session.episode_titles
+    if titled_episodes(session) <= len(minutes):       # IMDb may well list the two apart already
+        moved = {str(int(k) + 1) if str(k).isdigit() and int(k) > n else str(k): v for k, v in titles.items()}
+        if str(n) in titles:
+            moved[str(n)], moved[str(n + 1)] = part_names(titles[str(n)])
+        session.episode_titles = moved
+    whole = int(minutes[n - 1])
+    session.episode_runtimes = [*minutes[:n - 1], whole - whole // 2, whole // 2, *minutes[n:]]
+    log.info("%s season %d: episode %d is listed as one of %d min, but the discs have it as two: the season has "
+             "%d episodes", session.show, session.season, n, whole, len(session.episode_runtimes))
+
+
+def fit_to_discs(session: Session, plans: list[EpisodePlan], lengths: dict | None = None) -> bool:
+    """The discs say how many episodes a season has, not the online list. TMDB lists Lost's season 1 as 24
+    episodes, the last of 87 minutes; the discs hold that one as two of 43, so there are 25. Shown by
+    another release's lengths (TheDiscDB), or by this disc: two titles in a row that are half of it each,
+    and none that is all of it. True when the season's list was changed."""
+    changed, n = False, 1
+    typical = _typical(session.episode_runtimes)
+    eps = [p for p in plans if p.include and p.kind == "episode"]
+    whole_titles = [full_length(p.title) for p in plans if "play all" not in (p.note or "")]
+
+    def halves(a: float, b: float, whole: float) -> bool:
+        return abs(a - whole / 2) <= RUNTIME_MATCH and abs(b - whole / 2) <= RUNTIME_MATCH \
+            and abs(a + b - whole) <= PAIR_MATCH
+
+    while typical and n <= len(session.episode_runtimes):
+        whole = int(session.episode_runtimes[n - 1] or 0) * 60
+        if whole >= DOUBLE_LISTED * typical * 60:
+            here, after = ((lengths or {}).get((session.season, k), []) for k in (n, n + 1))
+            if here:
+                two = any(halves(a, b, whole) for a in here for b in after) \
+                    and not any(abs(a - whole) <= PAIR_MATCH for a in here)
+            else:
+                last = n == len(session.episode_runtimes)     # bonus material may have taken its number
+                two = not any(abs(d - whole) <= PAIR_MATCH for d in whole_titles) and any(
+                    halves(full_length(a.title), full_length(b.title), whole)
+                    and a.episode is not None and (a.episode == n or last and a.episode > n >= first_number(plans, 1))
+                    for a, b in zip(eps, eps[1:]))
+            if two:
+                _halve_listed(session, n)
+                changed, n = True, n + 1
+        n += 1
+    return changed
+
+
 def left_out_episodes(plans: list[EpisodePlan], runtimes: list[int]) -> list[EpisodePlan]:
     """The safety check against the show's real episode lengths (TMDB, `runtimes` in minutes): titles
     left out as a duplicate or an extra that are as long as one of the season's episodes (within 4
@@ -736,11 +851,15 @@ def drop_non_episodes(plans: list[EpisodePlan], runtimes: list[int], rip_extras:
         return known[k - 1] if 1 <= k <= len(known) else 0
 
     def to_extra(p, why):
-        p.kind, p.include = "extra", rip_extras
-        p.episode = p.episode_last = None
-        p.episode_title, p.title_from = "", ""
-        p.note = f"possible episode: {why}; tick it as an episode if it is one"
-        log.info("Title %d: not counted as an episode (%s)", p.title.id, p.note)
+        _not_an_episode(p, why, rip_extras)
+
+    def rest_fits(later, k) -> bool:
+        """The titles after this one hold every episode still to come (k to the season's last), each of
+        its own length: this one, of another length, is bonus material before them."""
+        for q in later:
+            if k <= len(known) and rt(k) and abs(full_length(q.title) - rt(k)) <= RUNTIME_MATCH:
+                k += 1
+        return k > len(known)
 
     def clean(note):          # the length check's guesses, now settled by the episode list
         return "; ".join(x for x in (note or "").split("; ") if not x.startswith(("check:", "two episodes")))
@@ -754,7 +873,7 @@ def drop_non_episodes(plans: list[EpisodePlan], runtimes: list[int], rip_extras:
                 changed.append(p)
         return changed
     n = first_number(plans, 1)
-    for p in eps:
+    for i, p in enumerate(eps):
         if p.title_from == "user" and p.episode is not None:       # typed by you: kept, the walk goes on
             n = (p.episode_last or p.episode) + 1
             continue
@@ -784,7 +903,7 @@ def drop_non_episodes(plans: list[EpisodePlan], runtimes: list[int], rip_extras:
             continue
         usual = bool(each) and abs(d - each * max(1, len(p.numbers))) <= LENGTH_CHECK * each * max(1, len(p.numbers))
         chapters = odd_chapters(p, eps) if one else ""
-        if not one or (usual and not chapters):   # no length to go by, or an ordinary episode's length: it stays
+        if not one or (usual and not chapters and not rest_fits(eps[i + 1:], n)):   # no length to go by, or an ordinary episode's length: it stays
             span = (p.episode_last - p.episode) if p.episode is not None and p.episode_last else 0
             p.episode, p.episode_last = n, (n + span if span else None)
             n += span + 1
@@ -1539,12 +1658,61 @@ def tmdb_search(api_key: str, kind: str, query: str, year: int | None = None, fe
     return None
 
 
+OWN_TITLE_LANGS = ("dan",)      # films and shows in these go by their own title; every other one by its English title
+
+
 def local_name(title: str, original: str, original_language: str, langs=()) -> str:
-    """The name a film goes by here: its original title when that is in one of your languages
-    (`langs`, ISO 639-2: 'I Jomfruens tegn', not TMDB's English 'Danish Pastries'), else the
-    English one (Akira stays 'Akira', not 'アキラ')."""
+    """The name a film goes by here: the English one, except that a Danish film keeps its Danish title
+    when Danish is one of your languages (`langs`, ISO 639-2: 'I Jomfruens tegn', not TMDB's English
+    'Danish Pastries'). Japanese among your languages never makes it 'アキラ': that stays 'Akira'."""
     lang = LANG_1_TO_2.get((original_language or "").lower(), (original_language or "").lower())
-    return original if original and lang and lang in set(langs or ()) else (title or original)
+    return original if original and lang in OWN_TITLE_LANGS and lang in set(langs or ()) else (title or original)
+
+
+def latin(text: str) -> bool:
+    """True when every letter of `text` is a Latin one (å, é and ø count)."""
+    import unicodedata
+    return all("LATIN" in unicodedata.name(c, "") for c in text if c.isalpha())
+
+
+def result_name(api_key: str, kind: str, r: dict, langs=(), fetch: Callable | None = None) -> str:
+    """The name (local_name) of a TMDB result. TMDB gives the original title when it has no English one:
+    when that isn't in Latin letters, one of its other titles that is (US and British ones first)."""
+    names = ("name", "original_name") if kind == "tv" else ("title", "original_title")
+    name = local_name(r.get(names[0]) or "", r.get(names[1]) or "", r.get("original_language") or "", langs)
+    if latin(name) or not r.get("id"):
+        return name
+    headers, key_param = _tmdb_auth(api_key)
+    try:
+        q = urllib.parse.urlencode(key_param)
+        data = json.loads((fetch or _urllib_fetch)(f"{TMDB_API}/{kind}/{r['id']}/alternative_titles"
+                                                   + (f"?{q}" if q else ""), None, headers, 10))
+    except Exception as exc:  # noqa: BLE001 - optional, never fatal
+        log.info("TMDB: other titles of %s couldn't be fetched: %s", name, exc)
+        return name
+    others = [t for t in data.get("results" if kind == "tv" else "titles") or []
+              if t.get("title") and latin(t["title"])]
+    rank = {"US": 0, "GB": 1}
+    others.sort(key=lambda t: rank.get(t.get("iso_3166_1"), 2))
+    return others[0]["title"] if others else name
+
+
+def readable_name(api_key: str, kind: str, name: str, year: int | None = None, langs=(),
+                  fetch: Callable | None = None) -> str:
+    """`name`, or its English name on TMDB when it is written in other than Latin letters (a name saved
+    for the disc earlier, or from TheDiscDB). `name` itself when TMDB has none. Never raises."""
+    if not api_key or not name or latin(name):
+        return name
+    try:
+        r = tmdb_search(api_key, kind, name, year, fetch)
+        found = result_name(api_key, kind, r, langs, fetch) if r else ""
+    except Exception as exc:  # noqa: BLE001 - optional, never fatal
+        log.info("TMDB: no English name for %s: %s", name, exc)
+        return name
+    if not found or not latin(found):
+        return name
+    log.info("%s is called %s in English", name, found)
+    return found
 
 
 def tmdb_candidates(api_key: str, kind: str, query: str, fetch: Callable | None = None,
@@ -1573,7 +1741,7 @@ def tmdb_candidates(api_key: str, kind: str, query: str, fetch: Callable | None 
     for r in found[:limit]:
         y = (r.get(names[2]) or "")[:4]
         title, original = r.get(names[0]) or r.get(names[1]) or "", r.get(names[1]) or ""
-        name = local_name(title, original, r.get("original_language") or "", langs)
+        name = result_name(api_key, kind, r, langs, fetch)
         out.append({"id": int(r["id"]), "name": name,
                     "year": int(y) if y.isdigit() else None, "original": title if name == original else original,
                     "poster_path": r.get("poster_path") or "", "overview": r.get("overview") or ""})
@@ -1602,7 +1770,7 @@ def tmdb_by_imdb(api_key: str, kind: str, imdb_id: str, fetch: Callable | None =
     for r in data.get("tv_results" if kind == "tv" else "movie_results") or []:
         y = (r.get(names[2]) or "")[:4]
         title, original = r.get(names[0]) or r.get(names[1]) or "", r.get(names[1]) or ""
-        name = local_name(title, original, r.get("original_language") or "", langs)
+        name = result_name(api_key, kind, r, langs, fetch)
         out.append({"id": int(r["id"]), "name": name,
                     "year": int(y) if y.isdigit() else None, "original": title if name == original else original,
                     "poster_path": r.get("poster_path") or "", "overview": r.get("overview") or "",
@@ -1777,7 +1945,40 @@ def tmdb_dvd_episodes(api_key: str, session: Session, fetch: Callable | None = N
     seasons = [g for g in data.get("groups") or [] if g.get("order") == session.season]
     if not seasons:
         return []
-    return sorted(seasons[0].get("episodes") or [], key=lambda e: e.get("order", 0))
+    return without_extras(sorted(seasons[0].get("episodes") or [], key=lambda e: e.get("order", 0)))
+
+
+_EXTRA_RE = re.compile(r"\b(?:on location|behind[ -]the[ -]scenes|(?:the )?making of|featurette|deleted scenes?|"
+                       r"gag reel|bloopers?|outtakes)\b", re.IGNORECASE)
+
+
+def looks_extra(name: str) -> bool:
+    """A bonus clip by its name: 'Lost: On Location - Exodus (S1)'."""
+    return bool(_EXTRA_RE.search(name or ""))
+
+
+def without_extras(episodes: list[dict]) -> list[dict]:
+    """A season of TMDB's DVD order without the specials that are no episodes: bonus clips, much shorter
+    than an episode or called one. TMDB can't list half an episode, so its users put such a clip in the
+    place of a two-part finale's second half (Lost seasons 1, 4 and 6): there the double episode before
+    it becomes the two episodes it is on the discs. A special of an episode's length stays."""
+    typical = _typical([e.get("runtime") for e in episodes if e.get("season_number") != 0])
+    out: list[dict] = []
+    for e in episodes:
+        minutes = e.get("runtime") or 0
+        if e.get("season_number") != 0 or not (
+                looks_extra(e.get("name", "")) or looks_extra(e.get("overview", ""))
+                or minutes and typical and minutes < typical / 2):
+            out.append(e)
+            continue
+        before = out[-1] if out else {}
+        whole = before.get("runtime") or 0
+        if typical and whole >= DOUBLE_LISTED * typical and before.get("season_number") != 0:
+            one, two = part_names(before.get("name", ""))
+            out[-1:] = [{**before, "name": one, "runtime": whole - whole // 2},
+                        {**before, "name": two, "runtime": whole // 2}]
+        log.info("TMDB's DVD order lists %r among the episodes: a bonus clip, not counted", e.get("name", ""))
+    return out
 
 
 def fill_titles(session: Session, cfg, fetch: Callable | None = None) -> bool:
@@ -1785,10 +1986,13 @@ def fill_titles(session: Session, cfg, fetch: Callable | None = None) -> bool:
     DVD order when TMDB has one (numbered as on the discs). Otherwise IMDb's ([series] episode_titles
     = "imdb", as IMDb writes them), else TMDB's (when TheDiscDB has none, or IMDb doesn't know the show)."""
     if getattr(cfg.series, "episode_order", "aired") == "dvd" and cfg.tmdb.api_key:
-        if session.titles_source == "tmdb-dvd" and session.episode_titles:
+        if session.titles_source == "tmdb-dvd" and session.episode_titles \
+                and not any(looks_extra(v) for v in session.episode_titles.values()):   # saved by an older DiscRip
             return True
         titles = tmdb_dvd_titles(cfg.tmdb.api_key, session, fetch)
         if titles:
+            if titles != session.episode_titles or session.titles_source != "tmdb-dvd":
+                session.episode_runtimes = []        # another list's lengths: season_runtimes gets this one's
             session.episode_titles, session.titles_source = titles, "tmdb-dvd"
             log.info("TMDB: %d episode titles for %s season %d in DVD order (episode 1: %r)", len(titles),
                      session.show, session.season, titles.get("1", ""))
@@ -1836,6 +2040,6 @@ def apply_known_titles(plans: list[EpisodePlan], session: Session | None) -> Non
         numbers = p.numbers or ([p.episode] if p.episode is not None else [])
         names = [session.episode_titles.get(str(n), "") for n in numbers]
         name = " / ".join(names) if all(names) else (names[0] if names else "")     # a double episode: both
-        if not name and p.title_from == "thediscdb":
+        if not name and p.title_from in ("thediscdb", "known"):
             continue                                 # IMDb lacks this one: TheDiscDB's title stays
         p.episode_title, p.title_from = name, source if name else ""

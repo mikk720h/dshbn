@@ -286,6 +286,42 @@ class LookupTests(unittest.TestCase):
         self.assertEqual(series.local_name("Akira", "アキラ", "ja", ["dan", "eng"]), "Akira")
         self.assertEqual(series.local_name("Danish Pastries", "I Jomfruens tegn", "da", []), "Danish Pastries")
 
+    def test_names_are_never_japanese(self):
+        """Japanese among the languages (for anime audio) named a film ドラゴンボールZ 復活の「F」: a film goes
+        by its English title, whatever your languages; only a Danish film keeps its own."""
+        from discrip import series
+        english, japanese = "Dragon Ball Z: Resurrection 'F'", "ドラゴンボールZ 復活の「F」"
+        film = {"id": 303857, "title": english, "original_title": japanese, "original_language": "ja",
+                "release_date": "2015-04-18", "popularity": 9}
+        untranslated = {**film, "title": japanese}
+
+        def tmdb(record):
+            def fetch(url, data=None, headers=None, timeout=None):
+                if "/alternative_titles" in url:
+                    return json.dumps({"titles": [{"iso_3166_1": "JP", "title": japanese},
+                                                  {"iso_3166_1": "FR", "title": "La Résurrection de F"},
+                                                  {"iso_3166_1": "US", "title": english}]}).encode()
+                if "/search/" in url:
+                    return json.dumps({"results": [record]}).encode()
+                if "/find/" in url:
+                    return json.dumps({"movie_results": [record]}).encode()
+                return json.dumps({**record, "runtime": 94}).encode()
+            return fetch
+        langs = ["dan", "eng", "jpn"]
+        cfg = replace(self.cfg, tmdb=replace(self.cfg.tmdb, api_key="k"),
+                      languages=replace(self.cfg.languages, audio=langs, subtitles=["dan", "eng"]))
+        self.assertEqual(lookup.find_movie(cfg, "Dragon Ball Z Resurrection F", 94 * 60, tmdb(film)).name, english)
+        for record in (film, untranslated):           # TMDB without an English title: one of its other titles
+            with self.subTest(title=record["title"]):
+                fetch = tmdb(record)
+                self.assertEqual(series.tmdb_candidates("k", "movie", "Dragon Ball", fetch, langs=langs)[0]["name"], english)
+                self.assertEqual(series.tmdb_by_imdb("k", "movie", "tt3819668", fetch, langs)[0]["name"], english)
+                self.assertEqual(series.readable_name("k", "movie", japanese, 2015, langs, fetch), english)
+        self.assertEqual(series.readable_name("k", "movie", "Blinkende lygter", 2000, langs, tmdb(film)), "Blinkende lygter")
+        self.assertEqual(series.local_name("Flickering Lights", "Blinkende lygter", "da", langs), "Blinkende lygter")
+        self.assertEqual(series.local_name("Let the Right One In", "Låt den rätte komma in", "sv", ["swe"]),
+                         "Let the Right One In")
+
     def test_imdb_when_tmdb_knows_nothing(self):
         imdb.build_index(imdb.index_path(self.cfg.cache_dir), fake_files)
 
