@@ -158,6 +158,20 @@ guessing.
   minutes). Only the subtitle text is sent to the translator: `[translate] engine = "google"` (no key) or
   `"deepl"` with a free `deepl_key` from [deepl.com/pro-api](https://www.deepl.com/pro-api) (better Danish).
   A machine translation is a help, not a perfect one.
+* **Danish subtitles for the films you pick.** Press **Find Danish subtitles** on the disc, or right-click an
+  encode (several at once, or a whole season), before, during or after the encode; or pick a file in the
+  Library tab. Once the file is in the library, DiscRip looks on OpenSubtitles.com for Danish subtitles made by
+  people and holds up to 3 of them against the subtitles that came with the disc: people speak at the same
+  moments in every language. One that is a few seconds off or runs at another speed is put right, and its
+  lines get the moments of the disc's lines; one made for another cut, film or episode isn't used. When none
+  fits, the file's English subtitles are translated instead, with the translator above: always in time, but a
+  machine's Danish. Picture subtitles need Subtitle Edit for that. The result is a small file beside the film,
+  `Alien (1979).da.srt` or `Alien (1979).machine translated.da.srt`, which Jellyfin shows as Danish, for MKV and
+  MP4 alike. The film isn't changed; delete the file to undo it. The Info column says how it went.
+  OpenSubtitles.com needs a key (without one everything is translated): make a free account on
+  [opensubtitles.com](https://www.opensubtitles.com), make an API consumer called DiscRip in your profile, and
+  paste its key in **Settings → Identify & series**. There is a limit per day; with your username and password it
+  is higher. When it is used up, DiscRip goes on by itself later.
 * **On the command line:** `discrip subs <file.mkv>` lists every subtitle track's lines and sample pictures;
   `discrip subs <file.mkv> --keep 4` keeps only track 4 in that file (nothing is re-encoded).
 * **A one-time extra language.** **Extra language…** in the desktop app keeps one more language, audio and

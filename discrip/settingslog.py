@@ -9,7 +9,7 @@ from pathlib import Path
 from discrip.logsetup import log
 
 FILE, MOST = "settings_log.json", 300
-_SECRET = ("key", "password", "address")
+_SECRET = ("key", "password", "address", "username")
 
 
 def read(state_dir: Path) -> list[dict]:

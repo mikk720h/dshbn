@@ -61,7 +61,7 @@ class Track:
 
     @property
     def is_text(self) -> bool:
-        return "SRT" in self.codec.upper() or "SUBRIP" in self.codec.upper()
+        return any(x in self.codec.upper() for x in ("SRT", "SUBRIP", "TIMED TEXT", "TX3G"))
 
 
 # --------------------------------------------------------------------------- SRT
@@ -195,9 +195,13 @@ def to_srt(mkvmerge, subtitleedit, path: Path, track: Track, work: Path) -> Path
     """The track as an SRT file in `work`: extracted, and read by Subtitle Edit when it is pictures."""
     from discrip.sublang import _EXT
     from discrip.tracknames import mkvtoolnix_tool
-    ext = _EXT.get(track.codec.upper().replace(" ", ""), ".sup")
+    ext = ".srt" if track.is_text else _EXT.get(track.codec.upper().replace(" ", ""), ".sup")
     raw = work / f"track{track.track_id}{ext}"
-    r = proc.capture(mkvtoolnix_tool(mkvmerge, "mkvextract").cmd(path, "tracks", f"{track.track_id}:{raw}"))
+    src, tid = path, track.track_id
+    if path.suffix.lower() != ".mkv":                  # mkvextract reads Matroska only
+        src, tid = work / f"subs{track.track_id}.mkv", 0
+        proc.capture(mkvmerge.cmd("-q", "-o", src, "-D", "-A", "--no-chapters", "-s", str(track.track_id), path))
+    r = proc.capture(mkvtoolnix_tool(mkvmerge, "mkvextract").cmd(src, "tracks", f"{tid}:{raw}"))
     if r.returncode >= 2 or not raw.exists():
         raise TranslateError(f"couldn't take subtitle {track.number} out of {path.name}")
     if ext == ".srt":

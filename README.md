@@ -125,6 +125,9 @@ it rips, ejects and encodes in the background while you put in the next one.
   you choose.
 - **Translate subtitles, only when you click**: English to Danish or Danish to English, added to the
   finished file as a new track (Google Translate, or DeepL with a free key).
+- **Find Danish subtitles, for the films you pick**: press it on the disc or right-click an encode, and once the
+  file is done DiscRip looks on OpenSubtitles.com for Danish subtitles, sets them to the disc's own timing and
+  puts them beside the film. When none fits, the English ones are translated instead.
 - **Forced subtitles** (signs and foreign lines only) are kept or dropped as you like.
 - **Black-and-white films are encoded in grayscale**, found by looking at a few frames with VLC.
 - **Correct audio track names** in the finished file ("English AAC 2.0", not the disc's "Surround 5.1").

@@ -213,6 +213,12 @@ class TranslateConfig:
 
 
 @dataclass
+class OpenSubtitlesConfig:
+    api_key: str = ""                    # DiscRip's key from OpenSubtitles.com
+    username: str = ""                   # a login there: more subtitles a day; the password is saved encrypted
+
+
+@dataclass
 class EmailConfig:
     enabled: bool = False                # an e-mail when every encode in the queue is done
     address: str = ""                    # sent from and to this address (e.g. your Gmail)
@@ -274,6 +280,7 @@ class Config:
     imdb: IMDbConfig = field(default_factory=IMDbConfig)
     email: EmailConfig = field(default_factory=EmailConfig)
     translate: TranslateConfig = field(default_factory=TranslateConfig)
+    opensubtitles: OpenSubtitlesConfig = field(default_factory=OpenSubtitlesConfig)
     source: Path | None = None  # the file this was loaded from
 
     @property
@@ -458,7 +465,8 @@ def load_config(path: str | os.PathLike | None = None) -> tuple[Config, list[str
 def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
-    known = {"paths", "makemkv", "languages", "handbrake", "behavior", "series", "thediscdb", "tmdb", "imdb", "email", "translate"}
+    known = {"paths", "makemkv", "languages", "handbrake", "behavior", "series", "thediscdb", "tmdb", "imdb", "email", "translate",
+             "opensubtitles"}
     for key in raw:
         if key not in known:
             warnings.append(f"unknown section [{key}] ignored")
@@ -648,9 +656,14 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         errors.append('[translate] engine = "deepl" needs deepl_key')
     s.warn_unknown(warnings)
 
+    s = _Section("opensubtitles", raw.get("opensubtitles", {}), errors)
+    osub = OpenSubtitlesConfig(api_key=s.str("api_key"), username=s.str("username"))
+    s.warn_unknown(warnings)
+
     if errors:
         raise ConfigError("Invalid configuration:\n  - " + "\n  - ".join(errors))
     if paths.series_dir is None:
         paths.series_dir = paths.output_dir
     return Config(paths=paths, makemkv=mk, languages=langs, handbrake=hb, behavior=bh,
-                  series=se, thediscdb=db, tmdb=tm, imdb=im, email=em, translate=tr), warnings
+                  series=se, thediscdb=db, tmdb=tm, imdb=im, email=em, translate=tr,
+                  opensubtitles=osub), warnings

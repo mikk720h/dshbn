@@ -132,6 +132,16 @@ enabled = true                     # when TheDiscDB and TMDB don't know a film: 
 engine = "google"                  # google (no key needed) | deepl (better; free key at deepl.com/pro-api)
 deepl_key = ""
 
+[opensubtitles]
+# Find Danish subtitles (on the disc, or right-click an encode): fetched from OpenSubtitles.com once the file is in
+# the library, and put beside it as "Name.da.srt" (Jellyfin shows it as Danish). Only when you press it, and only
+# one that follows the disc's own subtitles all the way through is used. None fits, or no key: the English ones are
+# translated with [translate].
+# Needs DiscRip's key from opensubtitles.com (Consumers); with your login more may be fetched each day. The
+# password is typed in Settings and saved encrypted (opensubtitles-password.bin), never in this file.
+api_key = ""
+username = ""
+
 [behavior]
 delete_raw_after_encode = true
 eject_when_done = true

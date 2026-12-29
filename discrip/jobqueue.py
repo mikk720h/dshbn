@@ -70,6 +70,8 @@ class Job:
     ask_with: list[str] = field(default_factory=list)  # the check wants to ask: are these jobs' names mixed up?
     swapped: list[str] = field(default_factory=list)   # the check gave these jobs each other's names (can be undone)
     swap_told: bool = False       # ... and the window has said so
+    danish: str = ""              # Danish subtitles you asked for (opensubs.py): "due", "added", "machine" (translated), "none"
+    danish_why: str = ""          # ... why there are none
     stage: str = ""               # "encoded" (the encode is done, its checks wait), "checking", "moving"
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     status: str = PENDING
@@ -814,7 +816,7 @@ class EncodeWorker(threading.Thread):
 
     def __init__(self, queue: EncodeQueue, cfg: Config, tools: Toolset, *,
                  on_progress: EncodeProgressFn | None = None, on_finished: Callable[[Job], None] | None = None,
-                 exit_when_idle: bool = False):
+                 exit_when_idle: bool = False, on_danish: Callable[[Job, str], None] | None = None):
         super().__init__(name="encoder", daemon=True)
         self.queue, self.cfg, self.tools = queue, cfg, tools
         self.on_progress, self.on_finished = on_progress, on_finished
@@ -827,6 +829,8 @@ class EncodeWorker(threading.Thread):
         self._look_at = 0.0                 # when the library drive is looked for again
         self._to_check: _queue_mod.Queue = _queue_mod.Queue()
         self._checker: threading.Thread | None = None
+        from discrip import opensubs
+        self.danish = opensubs.Finder(queue, cfg, tools, on_danish)
 
     def _raw_shared(self, job: Job) -> bool:
         """Does another encode that hasn't finished use the same raw file?"""
@@ -850,6 +854,7 @@ class EncodeWorker(threading.Thread):
 
     def stop(self) -> None:
         self._stop_event.set()
+        self.danish.stop()
         if self._checker is not None and self._checker.is_alive():
             self._to_check.put(None)             # the checks of the file in hand finish; then it ends
         with self.queue._changed:
@@ -935,6 +940,9 @@ class EncodeWorker(threading.Thread):
                     self.queue.update(job, reminder=said)
             except Exception as exc:  # noqa: BLE001 - only a reminder
                 log.warning("Couldn't check for a DVD version of %s: %s", job.label, exc)
+        from discrip import opensubs
+        if job.danish == opensubs.DUE:       # Find Danish subtitles was pressed for it
+            self.danish.kick()
         self._done(job)
 
     def _library_back(self) -> None:
@@ -986,12 +994,13 @@ class EncodeWorker(threading.Thread):
                 continue
             told = False
             self._library_back()
+            self.danish.kick()
             job = self.queue.next_pending(self.cfg.behavior.shortest_first)
             checking = self._to_check.unfinished_tasks > 0
             if job is None and self.batch and not self.queue.is_ripping and not checking:
                 self._all_done()
             if job is None:
-                if self.exit_when_idle and not checking:
+                if self.exit_when_idle and not checking and not self.danish.busy:
                     return
                 self.queue.wait_for_work(timeout=2.0)
                 continue

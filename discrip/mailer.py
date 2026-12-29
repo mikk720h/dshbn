@@ -39,19 +39,19 @@ def _dpapi(data: bytes, protect: bool) -> bytes:
     fn = crypt32.CryptProtectData if protect else crypt32.CryptUnprotectData
     ok = fn(ctypes.byref(src), None if not protect else "DiscRip", None, None, None, 0x1, ctypes.byref(out))
     if not ok:
-        raise MailError("Windows could not " + ("encrypt" if protect else "decrypt") + " the e-mail password")
+        raise MailError("Windows could not " + ("encrypt" if protect else "decrypt") + " the password")
     try:
         return ctypes.string_at(out.pbData, out.cbData)
     finally:
         kernel32.LocalFree(out.pbData)
 
 
-def password_path(state_dir: Path) -> Path:
-    return Path(state_dir) / PASSWORD_FILE
+def password_path(state_dir: Path, file: str = PASSWORD_FILE) -> Path:
+    return Path(state_dir) / file
 
 
-def save_password(state_dir: Path, password: str) -> None:
-    path = password_path(state_dir)
+def save_password(state_dir: Path, password: str, file: str = PASSWORD_FILE) -> None:
+    path = password_path(state_dir, file)
     path.parent.mkdir(parents=True, exist_ok=True)
     raw = password.strip().encode("utf-8")
     data = _dpapi(raw, True) if sys.platform == "win32" else raw
@@ -60,8 +60,8 @@ def save_password(state_dir: Path, password: str) -> None:
         os.chmod(path, 0o600)
 
 
-def load_password(state_dir: Path) -> str:
-    path = password_path(state_dir)
+def load_password(state_dir: Path, file: str = PASSWORD_FILE) -> str:
+    path = password_path(state_dir, file)
     if not path.is_file():
         return ""
     data = path.read_bytes()

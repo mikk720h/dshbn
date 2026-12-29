@@ -1286,9 +1286,12 @@ class SettingsDialog(QDialog):
             ("TMDB API key (episode titles)", line("tmdb", "api_key")),
             ("Use IMDb when TheDiscDB and TMDB don't know a film (250 MB download)",
              check("imdb", "enabled", True)),
-            ("Translate subtitles with (only when you click Translate subtitles…)",
+            ("Translate subtitles with (only when you ask for a translation or Danish subtitles)",
              combo("translate", "engine", "google", ["google", "deepl"])),
             ("DeepL key (free at deepl.com/pro-api; for engine deepl)", line("translate", "deepl_key")),
+            ("OpenSubtitles.com key (for Find Danish subtitles)", line("opensubtitles", "api_key")),
+            ("OpenSubtitles.com username (more subtitles a day)", line("opensubtitles", "username")),
+            ("OpenSubtitles.com password", self._opensubs_password()),
             ("Shortest episode (s)", spin("series", "min_episode_seconds", 900, 0, 36000)),
             ("Longest episode (s)", spin("series", "max_episode_seconds", 5400, 1, 36000)),
             ("Episode file name", line("series", "naming", "{show} - S{season:02}E{episode:02} - {episode_title}")),
@@ -1604,8 +1607,22 @@ class SettingsDialog(QDialog):
         h.addWidget(test)
         return w
 
+    def _opensubs_password(self):
+        from discrip import config, mailer, opensubs
+        self.opensubs_edit = QLineEdit()
+        self.opensubs_edit.setEchoMode(QLineEdit.Password)
+        if mailer.password_path(config.user_config_dir(), opensubs.PASSWORD_FILE).is_file():
+            self.opensubs_edit.setPlaceholderText("saved (type to replace)")
+        self.opensubs_edit.setToolTip(f"Saved encrypted for your Windows user ({opensubs.PASSWORD_FILE}), never in "
+                                      "config.toml")
+        return self.opensubs_edit
+
     def _store_password(self) -> None:
-        from discrip import config, mailer
+        from discrip import config, mailer, opensubs
+        if self.opensubs_edit.text().strip():
+            mailer.save_password(config.user_config_dir(), self.opensubs_edit.text(), opensubs.PASSWORD_FILE)
+            self.opensubs_edit.clear()
+            self.opensubs_edit.setPlaceholderText("saved (type to replace)")
         if self.password_edit.text().strip():
             mailer.save_password(config.user_config_dir(), self.password_edit.text())
             self.password_edit.clear()

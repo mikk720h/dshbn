@@ -1098,7 +1098,8 @@ class BoxSquares(QWidget):
 
 class LibraryTab(QWidget):
     """Every film and show in your Movies and TV folders, with what is missing; actions for the file
-    you pick. `actions`: {"translate": f(path), "subtitles": f(path), "play": f(path)}."""
+    you pick. `actions`: {"translate": f(path), "danish": f(path), "subtitles": f(path),
+    "play": f(path)}."""
 
     FILTERS = ("All", "Shows", "Films", "Something missing", "Films you have twice", "Odd ones out")
 
@@ -1149,7 +1150,8 @@ class LibraryTab(QWidget):
         bottom.addWidget(self.files, 1)
         btns = QVBoxLayout()
         self.buttons = {}
-        for key, text in (("translate", "Translate subtitles…"), ("subtitles", "Check subtitles…"),
+        for key, text in (("translate", "Translate subtitles…"), ("danish", "Find Danish subtitles"),
+                          ("subtitles", "Check subtitles…"),
                           ("play", "Play"), ("folder", "Open folder")):
             b = QPushButton(text)
             b.clicked.connect(lambda _=False, k=key: self._do(k))

@@ -1080,6 +1080,12 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         self.studio_xxx_btn.clicked.connect(self.xxx_this_disc)
         self.studio_xxx_btn.setVisible(False)
         head.addWidget(self.studio_xxx_btn, 0, Qt.AlignTop)
+        self.studio_danish_btn = QPushButton("Find Danish subtitles")
+        self.studio_danish_btn.setToolTip("When it is encoded: Danish subtitles from OpenSubtitles.com that fit, else the "
+                                          "English ones translated, put beside the file. Press again to call it off.")
+        self.studio_danish_btn.clicked.connect(self.danish_this_disc)
+        self.studio_danish_btn.setVisible(False)
+        head.addWidget(self.studio_danish_btn, 0, Qt.AlignTop)
         right.addLayout(head)
         self.next_disc_label = QLabel("")          # after an eject: which disc goes in now
         self.next_disc_label.setTextFormat(Qt.PlainText)
@@ -1920,7 +1926,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         self.box_squares = BoxSquares()
         self.box_next = QLabel("")
         self.tabs.insertTab(0, dw, "This disc")
-        self.library_tab = LibraryTab(self.cfg, {"translate": self.translate_subtitles,
+        self.library_tab = LibraryTab(self.cfg, {"translate": self.translate_subtitles, "danish": self.find_danish,
                                                  "subtitles": lambda p: self.check_subtitles(path=p),
                                                  "play": self.play_file, "disc": self.which_disc})
         self.tabs.insertTab(self.tabs.indexOf(self.log_view), self.library_tab, "Library")
@@ -3128,7 +3134,12 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
             elif job.status == FAILED:
                 bridge.notify.emit("Encode failed", f"{job.label}: {job.error[:120]}")
 
-        self.worker = EncodeWorker(self.queue, self.cfg, self.tools, on_progress=progress, on_finished=finished)
+        def danish(job, words):
+            bridge.queue_changed.emit()
+            bridge.notify.emit(job.label, words)
+
+        self.worker = EncodeWorker(self.queue, self.cfg, self.tools, on_progress=progress, on_finished=finished,
+                                   on_danish=danish)
         self.worker.start()
 
     @staticmethod
@@ -3607,6 +3618,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         subs.setEnabled(job.status != RUNNING and (Path(job.src).is_file() or Path(job.dst).is_file()))
         trans = menu.addAction("Translate subtitles…")
         trans.setEnabled(job.status == DONE and Path(job.dst).is_file())
+        danish = self._danish_action(menu, self.selected_jobs() or [job])
         xxx_act = menu.addAction("Add XXX warning")
         xxx_act.setEnabled(job.kind == "movie" and not job.xxx and job.status != FAILED)
         epi = menu.addAction("Check episodes…")
@@ -3633,6 +3645,8 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
             self.check_subtitles(job)
         elif chosen is trans:
             self.translate_subtitles(Path(job.dst))
+        elif chosen is danish:
+            self.ask_danish(self.selected_jobs() or [job], off=job.danish == "due")
         elif chosen is xxx_act:
             self.add_xxx([job])
         elif chosen is epi:
@@ -3656,11 +3670,14 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         show = menu.addAction("Show the episodes")
         top = menu.addAction("Move to top")
         top.setEnabled(bool(waiting))
+        danish = self._danish_action(menu, jobs)
         failed = [j for j in jobs if j.status == FAILED]
         retry = menu.addAction(f"Retry the {len(failed)} that failed") if failed else None
         chosen = menu.exec(self.queue_table.viewport().mapToGlobal(pos))
         if chosen is show:
             self._season_clicked(row, 1)
+        elif chosen is danish:
+            self.ask_danish(jobs, off=jobs[0].danish == "due")
         elif chosen is top:
             self.move_to_top(waiting)
         elif retry is not None and chosen is retry:
@@ -3687,10 +3704,12 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
     def _on_disc_ripped(self, result):
         name = (self._disc or {}).get("name") or result.label or "Disc"
         note = getattr(result, "note", "") or (self._disc or {}).get("note", "")
-        xxx_wanted = (self._disc or {}).get("xxx")
+        xxx_wanted, danish = (self._disc or {}).get("xxx"), (self._disc or {}).get("danish")
         self._disc = {"label": name + (f" ({note})" if note else ""), "name": name, "note": note,
-                      "stage": "encode", "jobs": [j.id for j in result.jobs], "xxx": xxx_wanted,
+                      "stage": "encode", "jobs": [j.id for j in result.jobs], "xxx": xxx_wanted, "danish": danish,
                       "film": any(j.kind == "movie" for j in result.jobs)}
+        if danish:                                     # Find Danish subtitles pressed while the disc ripped
+            self.ask_danish([j for j in result.jobs if not j.danish])
         if xxx_wanted:                                 # Add XXX warning pressed while the disc ripped
             for j in result.jobs:
                 if j.kind == "movie" and not j.xxx:
@@ -3748,6 +3767,8 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         self.studio_xxx_btn.setVisible((kind == "movie" or bool(d.get("film"))) and bool(name))
         self.studio_xxx_btn.setEnabled(not d.get("xxx"))
         self.studio_xxx_btn.setText("XXX warning: added" if d.get("xxx") else "Add XXX warning")
+        self.studio_danish_btn.setVisible(kind in ("tv", "movie") and bool(name) or bool(d.get("film")))
+        self.studio_danish_btn.setText("Danish subtitles: after the encode" if d.get("danish") else "Find Danish subtitles")
         becomes = ""
         if name and kind == "tv":
             s = self._store().active()
@@ -4363,6 +4384,59 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         self._background(f"Translating the subtitles of {path.name}…", work, done, status)
 
     @staticmethod
+    def _danish_action(menu, jobs):
+        """The menu's line for these encodes: ask for Danish subtitles, or call it off."""
+        off = bool(jobs) and jobs[0].danish == "due"
+        act = menu.addAction("Don't look for Danish subtitles" if off else "Find Danish subtitles")
+        act.setToolTip("Danish subtitles from OpenSubtitles.com that fit, else the English ones translated, put beside "
+                       "the file (after the encode, or now if it's done)")
+        act.setEnabled(any(j.kind != "extra" and j.status != FAILED for j in jobs))
+        return act
+
+    def danish_this_disc(self):
+        """Find Danish subtitles on the disc card: everything from this disc, also what is still to be queued."""
+        if self._disc is None:
+            return
+        off = bool(self._disc.get("danish"))
+        self.ask_danish(self._disc_jobs(list(self.queue.jobs)), off)
+        self._disc["danish"] = not off
+        self._show_disc_boxes()
+
+    def ask_danish(self, jobs, off: bool = False) -> None:
+        """Danish subtitles for these encodes, looked for once each is in the library; off: call it off."""
+        from discrip import opensubs
+        for j in jobs:
+            if off and j.danish == opensubs.DUE:
+                self.queue.update(j, danish="")
+            elif not off and j.kind != "extra" and j.status != FAILED:
+                self.queue.update(j, danish=opensubs.DUE, danish_why="")
+        self.start_encoder()                       # the encoder's thread sees to it
+        self.refresh_queue()
+
+    def find_danish(self, path):
+        """Danish subtitles for one finished file in the library, now."""
+        from discrip import epcheck, opensubs
+        path, title = Path(path), "Find Danish subtitles"
+        cfg, tools, status = self.cfg, self.tools, {"text": ""}
+        job = next((j for j in self.queue.jobs if Path(j.dst) == path), None)
+        kind = job.kind if job else "episode" if epcheck.episode_of(path) else "movie"
+
+        def work():
+            return opensubs.add_danish(cfg, tools, path, kind, job.disc_kind if job else "",
+                                       lambda text: status.update(text=text))
+
+        def done(result):
+            if isinstance(result, Exception):
+                QMessageBox.information(self, title, f"{path.name}: {result}.")
+                return
+            if job is not None:
+                self.queue.update(job, danish=result, danish_why="")
+            made = "from OpenSubtitles.com" if result == opensubs.ADDED else "translated by a machine from the English ones"
+            QMessageBox.information(self, title, f"{path.name} has Danish subtitles now, {made}, in a file "
+                                                 "beside it. Jellyfin shows them after its next library scan.")
+        self._background(f"Looking for Danish subtitles for {path.name}…", work, done, status)
+
+    @staticmethod
     def _read_subtitles(tools, path, read_text=True):
         from discrip import subcheck, sublang, vlcplay
         reports = subcheck.check_file(tools.mkvmerge, path)
@@ -4809,6 +4883,11 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         info = j.error if j.status == FAILED else (j.flag or odd or ("naming waits for review" if j.review else ""))
         if j.xxx == "wanted" and j.status != FAILED:
             info = "; ".join(x for x in (info, "XXX warning is added after the encode") if x)
+        if j.danish and j.status != FAILED:
+            words = {"due": "Danish subtitles are looked for " + ("now" if j.status == DONE else "after the encode"),
+                     "added": "Danish subtitles from OpenSubtitles.com",
+                     "machine": "Danish subtitles, machine translated"}.get(j.danish, f"no Danish subtitles: {j.danish_why}")
+            info = "; ".join(x for x in (info, words) if x)
         if j.status == PENDING and j.away:
             info = "waits for the library drive"
         elif j.by_processor and j.status in (PENDING, RUNNING):
@@ -4882,7 +4961,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         for r, j in enumerate(jobs):
             if j.status in (DONE, FAILED):       # a finished encode's row only changes when you change it
                 key = (j.status, j.label, j.dst, j.flag, j.error, j.review, j.xxx, j.raw_size, j.expected_duration,
-                       j.sure)
+                       j.sure, j.danish, j.danish_why)
                 hit = cache.get(j.id)
                 if hit is None or hit[0] != key:
                     hit = cache[j.id] = (key, self._queue_cells(j))
