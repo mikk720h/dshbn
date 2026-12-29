@@ -247,8 +247,11 @@ def gaps(cues: list[tuple[float, float, str]], ref: list[float]) -> list[tuple[f
 
 
 def spoken(text: str) -> str:
-    """A line without its sound descriptions, notes and names: "[growls]" -> "", "JOHN: Hi" -> "Hi"."""
-    text = re.sub(r"\[[^\]]*\]?|\([^)]*\)?|[♪♫#*]", " ", text)
+    """A line without its sound descriptions and names: "[growls]" -> "", "JOHN: Hi" -> "Hi". A line marked as sung
+    (♪ or #) is "" too: the owner is fine with songs that have no Danish."""
+    if re.search(r"[♪♫#]", text):
+        return ""
+    text = re.sub(r"\[[^\]]*\]?|\([^)]*\)?|\*", " ", text)
     text = re.sub(r"(?m)^(\s*-?\s*)[A-Z][A-Z .'\d]+:", r"\1", text)
     text = "\n".join(" ".join(x.split()) for x in text.splitlines())
     return "\n".join(x for x in text.splitlines() if len(re.findall(r"[^\W\d_]", x)) >= 2)
@@ -532,7 +535,7 @@ def english_lines(tools, path: Path, work: Path, say) -> list:
 
 def fill(cfg, tools, path: Path, cues: list, holes: list[tuple[float, float]], say, fetch=None) -> tuple[list, int]:
     """(the Danish lines with what is said in `holes` translated from the English, how many lines that is). Holes
-    with only sounds in the English ("[growls]") stay empty. Never stops the rest: the lines as they were."""
+    with only sounds or a song in the English stay empty. Never stops the rest: the lines as they were."""
     from discrip import subtranslate as tr
     try:
         with tempfile.TemporaryDirectory(prefix="discrip-danish-") as work:

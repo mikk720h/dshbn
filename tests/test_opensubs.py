@@ -103,7 +103,7 @@ class FitTests(unittest.TestCase):
         self.assertEqual(opensubs.gaps([(t, t + 2, "x") for t in ref], ref), [])
         self.assertEqual(opensubs.spoken("[growls]"), "")
         self.assertEqual(opensubs.spoken("(sighs)\nJOHN: Hi there"), "Hi there")
-        self.assertEqual(opensubs.spoken("♪ Hungry bear ♪"), "Hungry bear")
+        self.assertEqual(opensubs.spoken("♪ Hungry bear ♪"), "")
 
 
     def test_the_lines_get_the_disc_s_moments(self):
@@ -227,7 +227,7 @@ class FileTests(unittest.TestCase):
         with self.assertRaises(opensubs.AlreadyThere):
             self.add(wrong, film)
 
-    def test_a_song_without_danish_is_translated(self):
+    def test_talk_without_danish_is_translated(self):
         lines = [t for t in translated(self.ref, 2) if not 3000 < t < 3100]
         fake, film = FakeSite({2: srt(lines)}), self.film()
         self.assertEqual(self.add(fake, film), opensubs.FILLED)

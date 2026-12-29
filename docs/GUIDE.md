@@ -164,8 +164,8 @@ guessing.
   people and holds up to 3 of them against the subtitles that came with the disc: people speak at the same
   moments in every language. One that is a few seconds off or runs at another speed is put right, and its
   lines get the moments of the disc's lines; one made for another cut, film or episode isn't used. The best of them
-  is taken. Where people talk (or sing) for most of a minute or more and it has no Danish, those lines are translated from
-  the English; a line that would flash by stays long enough to read. When none
+  is taken. Where people talk for most of a minute or more and it has no Danish, those lines are translated from
+  the English (songs aren't); a line that would flash by stays long enough to read. When none
   fits, the file's English subtitles are translated instead, with the translator above: always in time, but a
   machine's Danish. Picture subtitles need Subtitle Edit for that. The result is a small file beside the film,
   `Alien (1979).da.srt` or `Alien (1979).machine translated.da.srt`, which Jellyfin shows as Danish, for MKV and
