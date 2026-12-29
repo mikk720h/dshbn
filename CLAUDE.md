@@ -23,6 +23,8 @@ change only takes effect after DiscRip is restarted.
 - **README and CHANGELOG are written at commit/push time**, not after every change: put everything new
   since the last release into README.md ("What it does for you", "The desktop app", "When something goes
   wrong") and CHANGELOG.md, and keep the GitHub repository's About text current.
+- **Releases with the claude-release skill** follow `.claude/release/`. Where the skill says something else,
+  those files and this one win: DiscRip is built and checked before anything is pushed.
 - Never commit `Downloads - Shortcut.lnk` or `my-preset.json` (the owner's own files in the folder).
 - Write commit messages and release notes to a file and use `-F` / `--notes-file` (Windows shells mangle
   "∙" and quotes in inline text).

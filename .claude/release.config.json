@@ -1,0 +1,11 @@
+{
+  "version": {
+    "file": "pyproject.toml",
+    "format": "custom",
+    "pattern": "^(?P<major>\\d+)\\.(?P<minor>\\d+)\\.(?P<patch>\\d+)(?:\\.(?P<build>\\d+))?$"
+  },
+  "test": "python -m unittest discover -s tests",
+  "repo": { "owner": "mikk720h", "name": "dshbn" },
+  "tag": { "prefix": "v" },
+  "changelog": { "file": "CHANGELOG.md", "skip": true }
+}
