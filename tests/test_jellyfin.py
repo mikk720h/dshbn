@@ -144,6 +144,12 @@ class JellyfinTests(unittest.TestCase):
         (self.cfg.state_dir / serverfilms.FILE).write_text(json.dumps(data))
         self.assertTrue(serverfilms.episodes(self.cfg, "Matador", 1978))
 
+    def test_an_empty_list_is_asked_for_again(self):
+        self.server.empty = True                             # the user didn't see the libraries yet
+        self.assertEqual(serverfilms.films(self.cfg), [])
+        self.server.empty = False
+        self.assertEqual(len(serverfilms.films(self.cfg)), 4)
+
     def test_words(self):
         self.assertEqual(serverfilms.codes({(1, 1), (1, 2), (1, 3), (1, 5), (2, 7)}), "S01 E01-E03, E05 and S02 E07")
         there = {(1, 1): {"DVD"}, (1, 2): {"DVD"}}

@@ -63,6 +63,17 @@ class FindTests(unittest.TestCase):
         self.assertEqual(s[0]["twice"]["same"], [["/old/Lost/S1.E1 ∙ Pilot.mp4", "/tv/Lost/S1.E1 ∙ Pilot.mp4"]])
 
 
+class NoNumberTests(unittest.TestCase):
+    def test_shorts_jellyfin_gives_the_same_number(self):
+        def rows(*paths):
+            return jellyfin._shows([{"Id": "1", "Name": "RWBY", "ProductionYear": 2012}],
+                                   [{"SeriesId": "1", "Path": p, "ParentIndexNumber": 5, "IndexNumber": 5} for p in paths])
+        self.assertNotIn("twice", rows("/tv/RWBY/Blake V5 Character Short.mp4", "/tv/RWBY/Weiss V5 Character Short.mp4",
+                                       "/tv/RWBY/Yang V5 Character Short.mkv")[0])
+        self.assertEqual(rows("/tv/RWBY/Yang V5.mp4", "/tv/RWBY/a/Yang V5.mkv")[0]["twice"]["drop"], ["/tv/RWBY/Yang V5.mp4"])
+        self.assertEqual(len(rows("/tv/RWBY/Yang V5.mp4", "/tv/RWBY/a/Yang V5.mp4")[0]["twice"]["same"]), 1)
+
+
 class NotesTests(unittest.TestCase):
     def test_come_and_go(self):
         with tempfile.TemporaryDirectory() as tmp:

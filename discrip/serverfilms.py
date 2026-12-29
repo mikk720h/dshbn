@@ -15,7 +15,7 @@ from pathlib import Path
 from discrip.logsetup import log
 
 FILE = "server_films.json"
-LIST = 2                         # raised when the list holds something new, so an old one is fetched again
+LIST = 3                         # raised when the list holds something new, so an old one is fetched again
 FROM = {".mp4": "DVD", ".m4v": "DVD", ".mkv": "Blu-ray"}
 FRESH = 3600.0                   # seconds the list is good for before the server is looked at again
 LOOK = 20.0                      # seconds the look may take when a disc waits for it
@@ -133,7 +133,7 @@ def _listed(cfg, wait: float = LOOK) -> dict:
     data = load(cfg.state_dir)
     if data.get("folder") != folder:
         data = {}
-    if data.get("list") == LIST and 0 <= time.time() - data.get("at", 0) < FRESH:
+    if data.get("list") == LIST and (data["films"] or data.get("shows")) and 0 <= time.time() - data.get("at", 0) < FRESH:
         return data
     out: dict = {}
     t = threading.Thread(target=lambda: out.update(refresh(cfg)), name="server-films", daemon=True)

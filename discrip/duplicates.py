@@ -57,19 +57,23 @@ def of_film(names: list[str], files: list[dict]) -> dict:
 
 
 def of_show(files: list[dict]) -> dict:
-    """The same for a show's files [{"path", "kind", "season", "numbers"}], with "episodes": [[season, number]] for
-    `drop`. A file from DVD can only go when every episode in it is there from Blu-ray."""
+    """The same for a show's files [{"path", "kind", "season", "numbers", "coded"}], with "episodes": [[season, number]]
+    for `drop`. A file from DVD can only go when every episode in it is there from Blu-ray. A file whose name has no
+    episode number ("Blake V5 Character Short") only has Jellyfin's guess at one: its name must be the same too."""
     files = list({f["path"]: f for f in files if f["path"]}.values())
-    good = {(f["season"], n) for f in files if f["kind"] == "Blu-ray" for n in f["numbers"]}
+
+    def named(f) -> str:
+        return "" if f.get("coded") else _split(f["path"])[1].casefold()
+    good = {(f["season"], n, named(f)) for f in files if f["kind"] == "Blu-ray" for n in f["numbers"]}
     drop, episodes, left = [], set(), {}
     for f in files:
         mine = {(f["season"], n) for n in f["numbers"]}
-        if f["kind"] != "Blu-ray" and mine <= good:
+        if f["kind"] != "Blu-ray" and {(*e, named(f)) for e in mine} <= good:
             drop.append(f["path"])
             episodes |= mine
             continue
         part = _PART.search(_split(f["path"])[1])
-        left.setdefault((f["kind"], f["season"], tuple(f["numbers"]), part[1] if part else ""), []).append(f["path"])
+        left.setdefault((f["kind"], f["season"], tuple(f["numbers"]), part[1] if part else "", named(f)), []).append(f["path"])
     same = [sorted(p) for _, p in sorted(left.items()) if len(p) > 1]
     return {"drop": sorted(drop), "same": same, "episodes": sorted(map(list, episodes))} if drop or same else {}
 

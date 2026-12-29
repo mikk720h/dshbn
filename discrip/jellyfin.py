@@ -215,13 +215,14 @@ def _shows(shows, episodes) -> list[dict]:
         if show is None or not ext:                  # one that hasn't been made or bought has no file
             continue
         code = file_episodes(_name(str(e["Path"])))
+        coded = bool(code)
         if not code:
             season, first = e.get("ParentIndexNumber"), e.get("IndexNumber")
             if season is None or first is None:
                 continue
             code = season, list(range(first, max(first, e.get("IndexNumberEnd") or first) + 1))
         every.setdefault(_key(show), []).append({"path": str(e["Path"]), "kind": FROM[ext], "season": code[0],
-                                                 "numbers": code[1]})
+                                                 "numbers": code[1], "coded": coded})
         for n in code[1]:
             kinds = show["seasons"].setdefault(str(code[0]), {}).setdefault(str(n), [])
             if FROM[ext] not in kinds:
