@@ -1,0 +1,204 @@
+"""Start a series: a disc that starts by itself gives the same questions and files as one you press Rip for."""
+
+import json
+import os
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from discrip import pipeline, series
+from tests import test_newdisc
+from tests.test_gui import HAVE_QT
+
+if HAVE_QT:
+    from PySide6.QtWidgets import QMessageBox
+from tests.test_pipeline import SERIES_DISC, Base, ScriptedUI, ep
+
+DISC_2 = {"name": "Matador", "volume": "MATADOR_D2", "titles": [
+    ep("Ep E", 50, "00001.mpls", "10,11"), ep("Ep F", 47, "00002.mpls", "20,21"), ep("Ep G", 53, "00003.mpls", "30,31")]}
+
+
+class SeriesOnlyTests(Base):
+    def rip(self, ui, **kw):
+        return pipeline.rip_disc(self.cfg, self.tools, self.queue, pipeline.RipOptions(source="disc:0", **kw), ui)
+
+    def start(self, answer, disc=None, **kw):
+        """Rip as Start a series does, answering the "not the same series" question; what it asked."""
+        ui, asked = ScriptedUI(confirm=True, **kw), []
+        ui.ask_other_disc = lambda *a: asked.append(a) or answer
+        if disc:
+            self.use_disc(disc)
+        return self.rip(ui, series_only=True, mode="series"), asked, ui
+
+    def active(self):
+        return series.SessionStore(self.cfg.state_dir).active()
+
+    def test_a_film_is_asked_about(self):
+        series.SessionStore(self.cfg.state_dir).start("Matador", 1, 5)
+        r, asked, _ = self.start("back")                  # the stand-in drive holds The Matrix
+        self.assertEqual(len(asked), 1)
+        self.assertIn("film", asked[0][0])
+        self.assertEqual(asked[0][1], "Matador")
+        self.assertTrue(r.send_back)
+        self.assertEqual(r.ripped, [])
+        self.assertFalse(self.start(None)[0].ripped)      # nobody answered: not ripped
+        r, _, _ = self.start("new")
+        self.assertEqual((r.mode, len(r.ripped)), ("movie", 1))
+        self.assertEqual((self.active().show, self.active().next_episode), ("Matador", 5))    # goes on after the film
+
+    def test_another_series_is_asked_about(self):
+        store = series.SessionStore(self.cfg.state_dir)
+        store.start("Matador", 1, 5)
+        other = {**DISC_2, "name": "Lost", "volume": "LOST_S1_D1"}
+        r, asked, _ = self.start("back", other)
+        self.assertEqual(asked, [("the series 'Lost'", "Matador", False)])
+        self.assertTrue(r.send_back)
+        self.assertEqual(self.active().show, "Matador")
+        r, _, ui = self.start("new", other)
+        self.assertEqual((self.active().show, len(r.ripped)), ("Lost", 3))
+        self.assertFalse([q for k, q in ui.asked if k == "confirm" and "Continue" in q])      # not asked twice
+        self.assertEqual(store.start("Matador", 1).next_episode, 5)                            # kept for later
+
+    LONG = {"name": "", "titles": [{**ep("Long", 0, "00001.mpls", "10,11"), "duration": "1:35:00"}]}
+
+    def test_only_a_disc_without_a_name_can_be_the_series_after_all(self):
+        series.SessionStore(self.cfg.state_dir).start("Matador", 1, 5)
+        r, asked, _ = self.start("same", {**self.LONG, "volume": "THE_MATRIX"})
+        self.assertEqual([a[2] for a in asked], [False])
+        self.assertTrue(r.send_back)                                     # its own text says The Matrix
+        r, asked, ui = self.start("same", {**self.LONG, "volume": "DVD_VIDEO"})
+        self.assertEqual([a[2] for a in asked], [True])
+        self.assertFalse([q for k, q in ui.asked if k == "confirm" and "Continue" in q])
+        self.assertEqual((r.mode, self.active().show), ("series", "Matador"))
+
+    def test_which_names_say_nothing(self):
+        for label in ("", "DISC_2", "DVD_VIDEO", "S1_D3", "G51_52495D2", "LOGICAL_VOLUME_ID", "BLU-RAY"):
+            self.assertTrue(pipeline._unnamed(SimpleNamespace(db=None, label=label)), label)
+        for label in ("THE_MATRIX", "LOST_S1_D1", "HEAT", "UP_DISC", "300", "1917", "Matador"):
+            self.assertFalse(pipeline._unnamed(SimpleNamespace(db=None, label=label)), label)
+
+    def test_a_disc_of_the_series_is_not_asked_about(self):
+        series.SessionStore(self.cfg.state_dir).start("Matador", 1, 5)
+        for volume in ("MATADOR_S1_D2", "MATADOR_D3", "DISC_4"):
+            _, asked, _ = self.start("back", {**DISC_2, "volume": volume})
+            self.assertEqual(asked, [], volume)
+
+    def test_same_questions_and_files_as_pressing_rip(self):
+        def both_discs(series_only):
+            ui = ScriptedUI(text={"Show name": "Matador", "Season number": "1"}, confirm=True)
+            names = []
+            for disc in (SERIES_DISC, DISC_2):
+                self.use_disc(disc)
+                r = self.rip(ui, series_only=series_only)
+                self.assertFalse(r.skipped)
+                names.append([p.name for p in r.ripped])
+            s = series.SessionStore(self.cfg.state_dir).active()
+            return ui.asked, names, s.next_episode, [d.get("episodes") for d in s.discs.values()]
+        pressed = both_discs(False)
+        self.tearDown()                                    # the same two discs, on a PC that never saw them
+        self.setUp()
+        by_itself = both_discs(True)
+        self.assertEqual(by_itself, pressed)
+        self.assertEqual(pressed[2], 8)
+        self.assertTrue(pressed[0])
+
+
+@unittest.skipUnless(HAVE_QT, "PySide6 not installed")
+class SeriesButtonTests(unittest.TestCase):
+    setUpClass = classmethod(lambda cls: test_newdisc.NewDiscTests.setUpClass.__func__(cls))
+    setUp = test_newdisc.NewDiscTests.setUp
+    tearDown = test_newdisc.NewDiscTests.tearDown
+    wait = test_newdisc.NewDiscTests.wait
+    scans = test_newdisc.NewDiscTests.scans
+    rips = test_newdisc.NewDiscTests.rips
+    put_in = test_newdisc.NewDiscTests.put_in
+    settle = test_newdisc.NewDiscTests.settle
+
+    def take_out(self):
+        self.win._disc_event(False, [self.letter])
+
+    def use(self, disc):
+        p = self.dir / "disc.json"
+        p.write_text(json.dumps(disc))
+        os.environ["FAKE_MAKEMKV_DISC"] = str(p)
+        self.addCleanup(os.environ.pop, "FAKE_MAKEMKV_DISC", None)
+
+    def test_swap_discs_and_each_one_asks_and_rips(self):
+        win, asked = self.win, []
+
+        def answer(req):
+            asked.append((req.kind, req.args[0] if req.kind != "review" else [p.code for p in req.args[0] if p.include]))
+            req.result = {"review": True, "confirm": True, "text": req.args[-1] if req.kind == "text" else None,
+                          "languages": []}.get(req.kind)
+            req.done.set()
+        win.bridge.request.disconnect()
+        win.bridge.request.connect(answer)
+        self.use({**SERIES_DISC, "volume": "MATADOR_S1_D1"})
+        win.series_btn.click()                                    # disc 1 is in: it starts at once
+        self.wait(lambda: win.rip_thread is None and "Ripped 4" in win.rip_label.text())
+        self.assertEqual(win.series_btn.text(), "Stop the series")
+        first = list(asked)
+        self.assertIn(("review", ["S01E01", "S01E02", "S01E03", "S01E04"]), first)
+
+        self.put_in()                                             # Windows announces the ripped disc again
+        self.settle()
+        self.assertIsNone(win.rip_thread)
+        self.assertEqual(asked, first)
+
+        self.take_out()
+        self.use({**DISC_2, "volume": "MATADOR_S1_D2"})
+        self.put_in()                                             # disc 2: nothing pressed
+        self.wait(lambda: win.rip_thread is None and "Ripped 3" in win.rip_label.text())
+        self.assertIn(("review", ["S01E05", "S01E06", "S01E07"]), asked[len(first):])
+
+        win.series_btn.click()                                    # stopped: a new disc is only scanned
+        self.take_out()
+        ripped = len(self.rips())
+        self.put_in()
+        self.wait(lambda: (win._disc or {}).get("ready"))
+        self.assertEqual(len(self.rips()), ripped)
+
+    def press(self, wanted):
+        """Answer the box with the button that starts with `wanted`."""
+        def ex(box):
+            self.texts = (box.text(), box.informativeText(), [b.text() for b in box.buttons()])
+            self.pick = next(b for b in box.buttons() if b.text().startswith(wanted))
+        for name, new in (("exec", ex), ("clickedButton", lambda box: self.pick)):
+            p = mock.patch.object(QMessageBox, name, new)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_a_film_asks_and_goes_back_to_the_series(self):
+        win = self.win
+        win._store().start("Matador", 1, 5)
+        self.press("Back to Matador")
+        win.series_btn.click()                                    # The Matrix is in the drive
+        self.wait(lambda: win.rip_thread is None and "Put the next disc of Matador in" in win.rip_label.text())
+        self.assertIn("film", self.texts[0])
+        self.assertIn("finish it", self.texts[1])
+        self.assertEqual(sorted(self.texts[2]), ["Back to Matador", "Start something new"])
+        self.assertEqual(self.rips(), [])
+        self.assertIn("episode 5", win._next_disc)
+        self.assertTrue(win.series_on)
+
+    def test_a_film_can_be_started(self):
+        win = self.win
+        win._store().start("Matador", 1, 5)
+        self.press("Start something new")
+        win.series_btn.click()
+        self.wait(lambda: win.rip_thread is None and "Ripped 1" in win.rip_label.text())
+        self.assertEqual(win._store().active().next_episode, 5)
+
+    def test_a_disc_sent_back_does_not_ask_again_until_it_goes_in_again(self):
+        win = self.win
+        self.press("Back to")
+        win.series_btn.setChecked(True)
+        self.wait(lambda: win.rip_thread is None and "Put the next disc" in win.rip_label.text())
+        with mock.patch.object(win, "start_rip") as start:
+            self.put_in()
+            self.settle()
+            start.assert_not_called()
+            self.take_out()
+            self.put_in()
+            self.wait(lambda: start.called)
+        start.assert_called_with(series_only=True)

@@ -1,0 +1,82 @@
+"""Start a series: press it once, then only swap the discs. Every disc you put in starts just as if you had
+pressed Rip disc yourself: the same scan, the same questions, the same names. Nothing is decided for you
+because the disc is one of several. A film, or a disc of another series, is asked about first."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QMessageBox, QPushButton
+
+from discrip.logsetup import log
+
+TIP_OFF = ("Rip a whole series: press once, then only swap the discs. Each new disc starts by itself and asks the "
+           "same as when you press Rip disc")
+TIP_ON = "Every disc of a series you put in starts by itself. Press to stop that; the disc being ripped goes on"
+
+
+class SeriesRun:
+    """Mixed into MainWindow."""
+
+    def _make_series_button(self):
+        self._disc_done = ""        # the disc still in the drive: "ripped", "tried" (stopped, sent back) or not yet
+        self.series_btn = QPushButton("Start a series")
+        self.series_btn.setCheckable(True)
+        self.series_btn.setToolTip(TIP_OFF)
+        self.series_btn.toggled.connect(self.series_toggled)
+
+    @property
+    def series_on(self) -> bool:
+        return self.series_btn.isChecked()
+
+    def series_toggled(self, on: bool):
+        self.series_btn.setText("Stop the series" if on else "Start a series")
+        self.series_btn.setToolTip(TIP_ON if on else TIP_OFF)
+        if not on:
+            log.info("Series: a new disc no longer starts by itself.")
+            return
+        log.info("Series: every disc of a series you put in now starts by itself, until you press Stop the series.")
+        if self.mode == "movie":
+            self.mode_group.button(0).setChecked(True)          # Detect
+        disc = next((d for d in self.drives if d.source == self.source), None)
+        if disc is not None and disc.has_disc and self._disc_done != "ripped":
+            self._disc_done = ""                                # a disc you stopped before: now you ask for it
+            self.series_disc_in()
+        elif not self.busy():
+            self.statusBar().showMessage("Put the next disc in: it starts by itself.", 8000)
+
+    def _drive_letter(self) -> str:
+        d = next((d for d in self.drives if d.source == self.source), None)
+        return ((d.device if d else "") or "")[:1].upper()
+
+    def _note_disc_done(self, result):
+        """A rip is over. Windows can announce the disc again while it stays in the drive: that must not start it
+        again. A disc that came out (or was swapped) already is another matter."""
+        letter = self._drive_letter()
+        out = letter in self._left or letter in self._arrived
+        self._disc_done = "" if out else "ripped" if result is not None and result.ripped else "tried"
+
+    def series_disc_in(self) -> bool:
+        """A disc went in. True: its rip was started, as a press on Rip disc would."""
+        if not self.series_on or self._disc_done or self.busy() or self.no_drive or self.rip_at is not None:
+            return False
+        self.start_rip(series_only=True)
+        return self.busy()
+
+    def ask_other_disc(self, what: str, show: str, unnamed: bool) -> str:
+        """The disc isn't one of the series: start it, or go back to the series? Closing the box goes back.
+        "It is <show>" is only there when the disc has no name of its own to read."""
+        box = QMessageBox(self)
+        box.setWindowTitle("Not the same series" if show else "Not a series")
+        box.setIcon(QMessageBox.Question)
+        box.setTextFormat(Qt.PlainText)
+        box.setText(f"This disc looks like {what}" + (f", not {show}." if show else ", not a series."))
+        box.setInformativeText(("The disc has no readable name. " if unnamed else "") + "Do you want to start something new, or go back to "
+                               + (f"{show} and finish it?" if show else "the series?"))
+        new = box.addButton("Start something new", QMessageBox.AcceptRole)
+        same = box.addButton(f"It is {show}", QMessageBox.ActionRole) if show and unnamed else None
+        back = box.addButton(f"Back to {show or 'the series'}", QMessageBox.RejectRole)
+        box.setDefaultButton(back)
+        box.setEscapeButton(back)
+        box.exec()
+        clicked = box.clickedButton()
+        return "new" if clicked is new else "same" if same is not None and clicked is same else "back"

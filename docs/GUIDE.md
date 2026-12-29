@@ -250,6 +250,13 @@ More in the window:
 * **Need disc drive** takes the place of the buttons along the top when DiscRip can't see a disc drive. Plug one
   in and it is found by itself, or press the bar to look again. An ISO file or disc folder dropped on the window
   still rips.
+* **Start a series** (beside **Rip disc**, also in the **Disc** menu): press it once, then only swap the discs.
+  Each disc you put in starts by itself, just as if you had pressed **Rip disc**: the same questions, names and
+  episode review. Put a film or another series in and DiscRip asks first: **Start something new** (after a film
+  the series goes on; another series takes over, and the first one keeps its place for **Continue a show…**),
+  or **Back to …**: nothing is ripped and the disc comes out. Only a disc without a readable name (*DISC_2*) also
+  gets **It is …**, for when it is a disc of your series after all. The
+  button reads **Stop the series** while it is on; without it, a new disc is only scanned.
 * **Rip later…** starts the rip at a clock time or after a wait (`--at` / `--in` on the command line).
 * **Add files…** (or drop files and folders on the window) encodes video files you already have. Drag
   entries in the queue to change the order; double-click a finished one to play it.

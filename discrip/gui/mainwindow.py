@@ -20,7 +20,8 @@ from PySide6.QtWidgets import (QSizePolicy, QFileDialog, QSpinBox, QAbstractItem
 from discrip import discplatform, makemkv, pipeline, power, proc, series, sounds
 from discrip.config import Config, load_config
 from discrip.gui.bridge import Bridge, GuiUI, QtLogHandler, Request
-from discrip.gui.helpers import WindowHelpers
+from discrip.gui.seriesrun import SeriesRun
+from discrip.gui.helpers import WindowHelpers, next_disc_text
 from discrip.gui.dialogs import (AddFilesDialog, EpisodeReviewDialog, ExtraLanguageDialog, SettingsDialog, SubtitleCheckDialog,
                                  RipLaterDialog, StartSessionDialog, TitlePickerDialog, EditionsDialog,
                                  SubtitleLanguageDialog, TrackPickerDialog, TranslateDialog)
@@ -214,7 +215,7 @@ class _LetTextShrink(QObject):
         return False
 
 
-class MainWindow(WindowHelpers, QMainWindow):
+class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
     def __init__(self, cfg: Config, start_encoder: bool = True):
         super().__init__()
         self.cfg = cfg
@@ -342,6 +343,7 @@ class MainWindow(WindowHelpers, QMainWindow):
         modes.addWidget(self.film_only_btn)
         g.addLayout(modes, 1, 1, 1, 4)
         self.rip_btn = QPushButton("Rip disc")
+        self._make_series_button()
         self.need_drive_btn = QPushButton("Need disc drive")     # in place of the rip buttons without a drive
         self.need_drive_btn.setVisible(False)
         self.cancel_btn = QPushButton("Cancel")
@@ -628,6 +630,7 @@ class MainWindow(WindowHelpers, QMainWindow):
                 m.addAction(a)
             return m
         add("&Disc", (("&Rip disc\tCtrl+R", self.rip_btn.click),
+                      ("&Start / stop a series", self.series_btn.click),
                       ("&Pause / Resume\tCtrl+P", self.pause_btn.click),
                       ("Rip &later…", self.rip_later_btn.click),
                       (None, None), ("&Continue a show…", self.continue_show),
@@ -663,7 +666,7 @@ class MainWindow(WindowHelpers, QMainWindow):
                       (None, None), ("&Keyboard shortcuts…", self.show_shortcuts)))
         # greyed out without a disc drive (_show_need_drive)
         self._drive_actions = [a for a in bar.actions()[1].menu().actions()
-                               if a.text().startswith(("&Rip disc", "Rip &later", "Check &subtitles"))]
+                               if a.text().startswith(("&Rip disc", "&Start / stop", "Rip &later", "Check &subtitles"))]
         self.studio_menu_buttons = []
         at = self._studio_header.indexOf(self.version_btn) + 1
         for i, a in enumerate(bar.actions()):
@@ -1087,7 +1090,7 @@ class MainWindow(WindowHelpers, QMainWindow):
             h.addWidget(chip)
         h.addSpacing(8)
         self.rip_btn.setObjectName("primary")
-        for b in (self.rip_btn, self.pause_btn, self.cancel_btn):
+        for b in (self.rip_btn, self.series_btn, self.pause_btn, self.cancel_btn):
             h.addWidget(b)
         line = QFrame()
         line.setFrameShape(QFrame.VLine)
@@ -2001,7 +2004,7 @@ class MainWindow(WindowHelpers, QMainWindow):
         b.identified.connect(self._on_identified)
         b.details.connect(self._on_details)
         b.notify.connect(self.notify)
-        self.rip_btn.clicked.connect(self.start_rip)
+        self.rip_btn.clicked.connect(lambda: self.start_rip())
         self.need_drive_btn.clicked.connect(self.look_for_drive)
         self.cancel_btn.clicked.connect(self.cancel)
         self.pause_btn.toggled.connect(self.toggle_pause)
@@ -2087,6 +2090,8 @@ class MainWindow(WindowHelpers, QMainWindow):
             if not arrived:
                 self._arrived.pop(x, None)
                 self._left.add(x)
+                if not self.busy() and x == self._drive_letter():
+                    self._disc_done = ""
             elif not self.busy() or x in self._left:
                 self._arrived[x] = 0
                 self._left.discard(x)
@@ -2230,7 +2235,9 @@ class MainWindow(WindowHelpers, QMainWindow):
         self._show_next_disc(bool(d and (d.has_disc or getattr(d, "state", None) == DRIVE_LOADING)))
         if (self._disc or {}).get("ready") and not (d and d.has_disc):      # the scanned disc was taken out
             self._forget_scanned()
-        if new is not None:
+        if not (d and (d.has_disc or getattr(d, "state", None) == DRIVE_LOADING)):
+            self._disc_done = ""
+        if new is not None and not self.series_disc_in():           # Start a series: it is ripped at once
             self.scan_new_disc(new)
         self._update_disc_spin()
         self._show_studio_drives()
@@ -2408,6 +2415,7 @@ class MainWindow(WindowHelpers, QMainWindow):
                                        "press here to look again.\nYou can also drop an ISO file or a disc folder "
                                        "on the window to rip that.")
         self.rip_btn.setVisible(not none)
+        self.series_btn.setVisible(not none and (wide or self.series_on))      # else in the Disc menu
         self.cancel_btn.setVisible(not need)
         self.pause_btn.setVisible(not need or self.pause_btn.isEnabled())
         planned = self.rip_at is not None                # a delayed start stays in view
@@ -2512,7 +2520,7 @@ class MainWindow(WindowHelpers, QMainWindow):
         if dlg.exec() == QDialog.Accepted:
             self.set_extra_languages(dlg.values() or [])
 
-    def start_rip(self, source: str | None = None):
+    def start_rip(self, source: str | None = None, series_only: bool = False):
         if self.busy() or (not source and self.no_drive) or not self._ensure_tools("makemkvcon", "handbrake"):
             return
         self.stop.clear()
@@ -2524,7 +2532,8 @@ class MainWindow(WindowHelpers, QMainWindow):
         opts = pipeline.RipOptions(source=source or self.source, mode=self.mode,
                                    extra_languages=list(self.extra_languages), subtitle_pick=list(self.subtitle_pick),
                                    episodes=self.episodes_spin.value(), film_only=self.film_only_btn.isChecked(),
-                                   show_choice=pipeline.ShowChoice(), skip_title=self._skip_title)
+                                   show_choice=pipeline.ShowChoice(), skip_title=self._skip_title,
+                                   series_only=series_only)
         self._show_choice = opts.show_choice
         self.episodes_spin.setValue(0)                  # next rip only
         self.film_only_btn.setChecked(False)
@@ -2546,7 +2555,7 @@ class MainWindow(WindowHelpers, QMainWindow):
                 if self.stop.is_set():
                     raise makemkv.MakeMKVError("Cancelled")
                 result = pipeline.rip_disc(cfg, tools, queue, opts, ui)
-                if result.ripped and cfg.behavior.eject_when_done and opts.source.startswith(("disc:", "dev:")):
+                if (result.ripped or result.send_back) and cfg.behavior.eject_when_done and opts.source.startswith(("disc:", "dev:")):
                     discplatform.eject(discplatform._drive_for(tools.makemkvcon, opts.source), opts.source)
             except BaseException as exc:  # noqa: BLE001 - reported in the GUI
                 error = exc
@@ -2677,6 +2686,7 @@ class MainWindow(WindowHelpers, QMainWindow):
     def on_rip_finished(self, result, error):
         if self._arrived:              # the ripped disc came out and went back in during the rip: not a new one
             self._scanned_name = getattr(self, "_rip_disc_name", None)
+        self._note_disc_done(result)
         self._finish_rip(result, error)
         left = self._show_choice.take() if self._show_choice else None
         self._show_choice = None
@@ -2719,6 +2729,11 @@ class MainWindow(WindowHelpers, QMainWindow):
             return
         if result.skipped:
             self.rip_label.setText(f"Skipped: {result.skipped}")
+            if result.send_back:                     # the big line says which disc to put in instead
+                self._next_disc = next_disc_text(self._store().active())
+                self.next_disc_label.setText(self._next_disc)
+            elif self.series_on:                     # you may be away from the window: the disc went in by itself
+                self.notify("DiscRip", f"Not ripped: {result.skipped}")
             return
         self.rip_bar.setValue(1000)
         self._rip_suspect = f"Check this disc: {result.flagged}" if result.flagged else ""
@@ -2735,7 +2750,7 @@ class MainWindow(WindowHelpers, QMainWindow):
             self.set_extra_languages([])           # one time: the next disc uses Settings again
         if self.subtitle_pick and result.ripped:
             self.set_subtitle_pick([])
-        msg = ("Rip done — insert the next disc." + (f" Flagged: {result.flagged}" if result.flagged else "")
+        msg = ("Rip done — insert the next disc." + (" It starts by itself." if self.series_on else "") + (f" Flagged: {result.flagged}" if result.flagged else "")
                + (f" Note: {result.warning}" if getattr(result, "warning", "") else ""))
         self.notify("DiscRip", msg)
 
@@ -2809,6 +2824,8 @@ class MainWindow(WindowHelpers, QMainWindow):
                 from discrip.gui.filmdialog import FilmGuessDialog
                 d = FilmGuessDialog(*req.args, parent=self)
                 req.result = d.choice() if d.exec() == QDialog.Accepted else None
+            elif req.kind == "otherdisc":
+                req.result = self.ask_other_disc(*req.args)
             elif req.kind == "editions":
                 d = EditionsDialog(*req.args, parent=self)
                 req.result = d.answer() if d.exec() == QDialog.Accepted else None

@@ -87,6 +87,9 @@ class GuiUI(UI):
     def review_episodes(self, plans, show, naming, first_episode, session):
         return self._ask("review", plans, show, naming, first_episode, session)
 
+    def ask_other_disc(self, what, show, unnamed):
+        return self._ask("otherdisc", what, show, unnamed)
+
     def ask_tracks(self, title, groups):
         return self._ask("tracks", title, groups)
 

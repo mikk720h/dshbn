@@ -69,6 +69,12 @@ class UI:
     def review_episodes(self, plans, show: str, naming: str, first_episode: int, session) -> bool | None:
         return None
 
+    def ask_other_disc(self, what: str, show: str, unnamed: bool) -> str | None:
+        """Start a series: the disc that went in is `what` ("the film Alien"), not a disc of `show` ("" = no
+        series begun yet). "new" = start it, "back" = back to the series, "same" = it is a disc of `show`
+        after all, only when the disc is `unnamed` (its own text says nothing); None = nobody to ask (back)."""
+        return None
+
     def ask_tracks(self, title, groups) -> dict[int, list[int]] | None:
         """groups: tracks.TrackGroup list. Return {group index: track numbers to keep}."""
         return None
@@ -127,6 +133,8 @@ class RipOptions:
     film_only: bool = False         # Film only: no bonus film, short or extra from this disc
     language_answer: list[str] | None = None  # your answer to "other languages?" (kept with a show's session)
     resume: dict | None = None      # filled by a rip that runs: what it needs to go on when the disc came out
+    series_only: bool = False       # started by itself (Start a series): a film or another show is asked about first
+    same_series: bool = False       # you said it is a disc of the current series: not asked again
 
 
 @dataclass
@@ -139,6 +147,7 @@ class RipResult:
     skipped: str = ""               # reason the disc was not ripped
     note: str = ""                  # e.g. "disc 2 of 6"
     season_done: str = ""           # "Heroes season 3": every episode is in, so the session was ended
+    send_back: bool = False         # not a disc of the series: it comes out, for you to put the right one in
     last_disc: bool = False         # the box set's last disc (TheDiscDB): what's missing is shown
     warning: str = ""               # a small heads-up, not a red flag (the last disc ends short of the season)
 
@@ -1128,6 +1137,65 @@ def lost_question(sc) -> str:
             f"usual.\n\nRip only what was found anyway?")
 
 
+def _name_kind(cfg: Config, label: str) -> tuple[str, str]:
+    """What the disc's name says: ("tv", "movie" or "", why)."""
+    kind, why = series.name_kind(label, cfg.tmdb.api_key)
+    if not kind:                         # TMDB doesn't know the name either: IMDb
+        from discrip import lookup
+        for name in series.show_variants(label):
+            kind, why = lookup.imdb_kind(cfg, name)
+            if kind:
+                break
+    return kind, why
+
+
+def _what_kind(cfg: Config, sc, session, requested: str):
+    """Film or series? Returns (guess, the config to rip a series with, the short episodes' limit or 0)."""
+    kind, why = ("", "")
+    if requested not in ("movie", "series") and not (sc.db and sc.db.media_type) and session is None:
+        kind, why = _name_kind(cfg, sc.label)
+    limit = 0 if sc.db else series.short_episode_limit(sc.info, cfg.series)      # a disc of 6-minute cartoons
+    short = replace(cfg, series=replace(cfg.series, min_episode_seconds=limit)) if limit else cfg
+    guess = series.detect_mode(sc.info, sc.db, short.series if kind == "tv" or session else cfg.series, requested, session_active=session is not None,
+                               name_kind=kind, name_reason=why,
+                               session_labels=[d.get("label", "") for d in session.discs.values()] if session else (),
+                               show=session.show if session else "")
+    return guess, short, limit
+
+
+_NO_NAME_RE = re.compile(r"(?i)^(?:dis[ck]|dvd|video|vol(?:ume)?|title|untitled|unnamed|no|name|label|new|logical|id|"
+                         r"blu|ray|bluray|bdmv|bdrom|rom|season|part|side|the|series|movie|film|pal|ntsc|[a-z]|bd|cd|us|uk|eu|"
+                         r"\d{0,2}|\d{5,}|(?=.*[a-z]).*\d.*)$")          # '300' and '1917' are films
+
+
+def _unnamed(sc) -> bool:
+    """The disc's text names nothing ('', 'DISC_2', 'DVD_VIDEO', 'S1_D3', 'G51_52495D2') and TheDiscDB doesn't know it."""
+    return not (sc.db and sc.db.media_title) and all(_NO_NAME_RE.match(w) for w in re.split(r"[\W_]+", sc.label or ""))
+
+
+def _something_else(cfg: Config, sc, session) -> str:
+    """Start a series: what the disc is ("the film 'Alien'") when it isn't one of the series; "" when it is, or
+    when only you can say: that is asked as after a press on Rip disc. A disc the drive read badly may miss its
+    episodes, so its titles say nothing about it being a film."""
+    name = (sc.db.media_title if sc.db else "") or sc.label
+    if not sc.lost:
+        guess, _, _ = _what_kind(cfg, sc, session, "auto")
+        if guess.mode == "movie" and (session or not guess.confirm):
+            return f"{'maybe a film' if guess.confirm else 'the film'} '{name}'"
+    if session is None:
+        return ""
+    if sc.db and sc.db.media_type and sc.db.media_title:
+        return "" if series.same_show(sc.db.media_title, session.show) else f"the series '{name}'"
+    labels = [d.get("label", "") for d in session.discs.values()]
+    if series.same_box(sc.label, labels, session.show) \
+            or any(series.same_show(v, session.show) for v in series.show_variants(sc.label)):
+        return ""
+    if _unnamed(sc) or _name_kind(cfg, sc.label)[0] != "tv":        # 'DISC_2' names no show
+        return ""
+    found = series.known_show(sc.label, cfg.tmdb.api_key, cfg)
+    return "" if series.same_show(found, session.show) else f"the series '{found}'"
+
+
 def rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipOptions, ui: UI,
              db_client: TheDiscDB | None = None) -> RipResult:
     from discrip import power, rawdir, ripmark
@@ -1201,6 +1269,24 @@ def _rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipO
     with _rip_slot(queue, cfg), makemkv.language_rule(cfg, tools.makemkvcon) as extra:
         sc = identify.scan(cfg, tools.makemkvcon, source, extra, db_client, on_progress=ui.rip_progress)
         ui.disc_details({"format": disc_format(sc), "disc_kind": sc.kind, "titles": list(sc.info.titles), "langs": cfg.languages})
+        if opts.series_only:                             # once: the rip may start over with another language
+            opts = replace(opts, series_only=False)
+            store = series.SessionStore(cfg.state_dir)
+            session = store.active()
+            other = _something_else(cfg, sc, session)
+            unnamed = session is not None and _unnamed(sc)
+            answer = ui.ask_other_disc(other, session.show if session else "", unnamed) if other else "same"
+            if answer == "new":
+                log.info("'%s' is %s: started as something new.", sc.label, other)
+                opts = replace(opts, mode="auto")
+                if session and other.startswith("the series"):       # another show; a film leaves the series be
+                    store.end()
+            elif answer != "same" or (other and not unnamed):
+                show = session.show if session else "the series"
+                log.info("'%s' is %s: not ripped. Put the next disc of %s in.", sc.label, other, show)
+                return RipResult(sc.label, send_back=True, skipped=f"{sc.label}. Put the next disc of {show} in")
+            elif other:
+                opts = replace(opts, mode="series", same_series=True)
         if sc.lost and ui.confirm(lost_question(sc), default=False) is not True:
             log.info("'%s' wasn't read fully: nothing ripped. Clean the disc and scan it again.", sc.label)
             return RipResult(sc.label, flagged="the disc couldn't be read fully",
@@ -1233,21 +1319,7 @@ def _rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipO
     with _rip_slot(queue, cfg), makemkv.language_rule(cfg, tools.makemkvcon) as extra:
         store = series.SessionStore(cfg.state_dir)
         session = store.active()
-        kind, why = ("", "")
-        if opts.mode not in ("movie", "series") and not (sc.db and sc.db.media_type) and session is None:
-            kind, why = series.name_kind(sc.label, cfg.tmdb.api_key)
-            if not kind:                     # TMDB doesn't know the name either: IMDb
-                from discrip import lookup
-                for name in series.show_variants(sc.label):
-                    kind, why = lookup.imdb_kind(cfg, name)
-                    if kind:
-                        break
-        limit = 0 if sc.db else series.short_episode_limit(sc.info, cfg.series)      # a disc of 6-minute cartoons
-        short = replace(cfg, series=replace(cfg.series, min_episode_seconds=limit)) if limit else cfg
-        guess = series.detect_mode(sc.info, sc.db, short.series if kind == "tv" or session else cfg.series, opts.mode, session_active=session is not None,
-                                   name_kind=kind, name_reason=why,
-                                   session_labels=[d.get("label", "") for d in session.discs.values()] if session else (),
-                                   show=session.show if session else "")
+        guess, short, limit = _what_kind(cfg, sc, session, opts.mode)
         mode = guess.mode
         if guess.confirm:
             other = "movie" if mode == "series" else "series"
@@ -1603,7 +1675,7 @@ def ripped_before(queue: EncodeQueue | None, key: str) -> set[str]:
             and (j.status == DONE or (j.status != FAILED and Path(j.src).exists()))}
 
 
-def _series_session(cfg, ui, sc, store, session):
+def _series_session(cfg, ui, sc, store, session, same=False):
     """Active session, or one started from TheDiscDB / by asking. Returns (session, provisional)."""
     db = sc.db
     db_states_season = bool(db) and any(t.season for t in db.titles if t.item_type.lower() == "episode")
@@ -1618,6 +1690,8 @@ def _series_session(cfg, ui, sc, store, session):
             and any(series.same_show(v, session.show) for v in series.show_variants(sc.label)):
         log.info("'%s' is %s season %d: continuing the session (next episode %d)", sc.label, session.show,
                  session.season, session.next_episode)
+        return session, False
+    if session and same:                               # you said so when the disc went in (Start a series)
         return session, False
     if session:
         keep = ui.confirm(f"Continue the series session '{session.show}' season {session.season} "
@@ -1998,7 +2072,7 @@ def _fill_gaps(ui, sc, session, plans, gaps, had_eps, result) -> bool:
 
 
 def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_client=None) -> RipResult:
-    session, provisional = _series_session(cfg, ui, sc, store, session)
+    session, provisional = _series_session(cfg, ui, sc, store, session, opts.same_series)
     if opts.language_answer is not None:            # the rest of the show's discs aren't asked again
         session.language_answer = list(opts.language_answer)
         store.save(session)
