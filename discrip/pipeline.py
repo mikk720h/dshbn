@@ -16,7 +16,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from discrip import discinfo, dvdifo, handbrake, identify, makemkv, playlist, proc, rawdir, seasonhelp, series, subcheck, \
+from discrip import discinfo, drivespeed, dvdifo, handbrake, identify, makemkv, playlist, proc, rawdir, seasonhelp, series, subcheck, \
     tracknames, tracks
 from discrip.config import Config, describe_extra
 from discrip.jobqueue import DONE, FAILED, HELD, PENDING, EncodeQueue, Job, move_output, move_output_later
@@ -29,7 +29,7 @@ from discrip.thediscdb import TheDiscDB
 from discrip.titlepick import (FEATURE_MIN, Film, KnownDiscs, Pick, TitlePickError, extra_reason, find_by_source,
                                is_other_film, match_db_titles, other_films, remember)
 from discrip.tools import Toolset
-from discrip.verify import VerifyError, verify_probe
+from discrip.verify import VerifyError, norm_lang, verify_probe
 
 
 class Cancelled(Exception):
@@ -334,7 +334,6 @@ def other_languages(cfg: Config, sc) -> list[tuple[str, bool, bool]]:
     """[(code, has audio, has subtitles)] for the languages the disc's main title has audio in that
     you don't keep (the ones worth offering). Subtitle-only languages aren't offered: a Blu-ray has
     a dozen of them."""
-    from discrip.verify import norm_lang
     if not sc.info.titles:
         return []
     main = max(sc.info.titles, key=lambda t: t.duration)
@@ -354,7 +353,6 @@ def original_language(cfg: Config, sc) -> tuple[str, str]:
     country it's from; never the disc's first audio track (discs often list a dub first), and never
     IMDb alone (its data files don't say where a film is from). ('', '') when it's one of yours, isn't on the disc, or
     isn't sure."""
-    from discrip.verify import norm_lang
     if not sc.info.titles:
         return "", ""
     if not cfg.tmdb.api_key:
@@ -660,7 +658,7 @@ def _rip_with_retry(cfg: Config, tools: Toolset, sc, title, raw_dir: Path, extra
     before = sc.stats.get("read_errors", 0)
     files_before = {p.name for p in Path(raw_dir).glob("*.mkv")} if Path(raw_dir).is_dir() else set()
     try:
-        with _read_retries(cfg, cfg.makemkv.read_retries):
+        with _read_retries(cfg, cfg.makemkv.read_retries), drivespeed.slower(sc, bool(sc.stats.get("slow"))):
             return _rip_once(cfg, tools, sc, title, raw_dir, extra, ui)
     except makemkv.MakeMKVError:
         if sc.stats.get("read_errors", 0) == before or ui.cancelled() or _skip_pressed(sc):
@@ -671,7 +669,8 @@ def _rip_with_retry(cfg: Config, tools: Toolset, sc, title, raw_dir: Path, extra
     for p in Path(raw_dir).glob("*.mkv"):
         if p.name not in files_before:
             p.unlink(missing_ok=True)                  # the failed attempt's half file
-    with _read_retries(cfg, retries):
+    sc.stats["slow"] = True                            # and the rest of this disc
+    with _read_retries(cfg, retries), drivespeed.slower(sc):
         return _rip_once(cfg, tools, sc, title, raw_dir, extra, ui)
 
 
@@ -1042,7 +1041,6 @@ def _read_subtitle_languages(cfg: Config, tools: Toolset, whole: Path, subs: lis
     differs from the tag}, ids whose language the text confirmed)."""
     from dataclasses import replace as _replace
     from discrip import sublang
-    from discrip.verify import norm_lang
     if not cfg.languages.check_subtitle_text or getattr(tools, "subtitleedit", None) is None or not subs:
         return subs, {}, set()
     floor = max(5, playlist.EMPTY_SUBS_PER_HOUR * (seconds or 0) / 3600)
@@ -1103,6 +1101,19 @@ def _library_answers(cfg: Config, ui: UI) -> bool:
                       "be put there until it is back. Rip the disc anyway?", default=True) is not False
 
 
+def _scratched_last(sc, items: list, title_of) -> list:
+    """What the read test found a bad spot in is ripped after everything else."""
+    from discrip import readtest
+    whole = {t.id: t for t in sc.info.titles}
+    titles = [title_of(x) for x in items]
+    order = readtest.last(titles, sc.stats.get("bad_files") or set(),
+                          lambda t: whole.get(t.parent_id, t) if isinstance(t, playlist.TitlePart) else t)
+    if [t.id for t in order] == [t.id for t in titles]:
+        return items
+    log.info("The drive reads a spot of title %s badly: it is ripped after the others", order[-1].id)
+    return [items[next(i for i, t in enumerate(titles) if t is o)] for o in order]
+
+
 def _read_test(cfg: Config, sc, ui: UI) -> bool:
     """A disc in a drive is read here and there before it is ripped (readtest.py). False: it has bad spots
     and you want to clean it first."""
@@ -1119,6 +1130,7 @@ def _read_test(cfg: Config, sc, ui: UI) -> bool:
              f"{len(test.bad)} of them badly" if test.bad else "all fine")
     if test.ok:
         return True
+    sc.stats["bad_files"] = test.files
     answer = ui.confirm(f"The drive had trouble reading '{sc.label}' at {len(test.bad)} of {test.spots} places, near "
                         f"{readtest.where(test.bad)}. Wiping it with a soft cloth, from the middle outwards, often "
                         "helps. Rip it anyway? (No = clean it first)", default=True)
@@ -1629,6 +1641,7 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
     result = RipResult(sc.label, "movie", flagged="; ".join(x for x in flags if x))
     chooser = tracks.TrackChooser(cfg.languages, ui.ask_tracks, subtitles=opts.subtitle_pick)
     choices = {o["title"].id: chooser.choose(o["title"], o["original"]) for o in outputs}   # ask before ripping starts
+    outputs = _scratched_last(sc, outputs, lambda o: o["title"]) if not split else outputs
     raw_dir = _raw_dir(cfg, sc.label)
     log.info("Name: %s", "; ".join(dict.fromkeys(o["display"] for o in outputs)) or display)
     log.info("HandBrake preset for this %s: %r (.%s)", {"dvd": "DVD", "bluray": "Blu-ray"}.get(sc.kind, "disc"),
@@ -1769,7 +1782,16 @@ def _series_session(cfg, ui, sc, store, session, same=False, follows=None):
         log.info("Starting series session from the disc name: %s season %d, from episode 1 (change it in the "
                  "episode review)", show, named_season)
         return store.start(show, named_season, 1), False
-    show = ui.ask_text("Show name", coming or series.known_show(sc.label, cfg.tmdb.api_key, cfg))
+    guessed = coming or series.known_show(sc.label, cfg.tmdb.api_key, cfg)
+    if hasattr(ui, "ask_series"):                    # the window: all of it in one question
+        found = _which_season(cfg, sc, guessed) if guessed and named_season is None else None
+        answer = ui.ask_series(guessed, found[0] if found else named_season or 1, found[1] if found else 1,
+                               f"The episode lengths fit season {found[0]}, says {found[2]}." if found else "")
+        if answer:
+            return store.start(answer[0], answer[1], answer[2]), False
+        show = None
+    else:
+        show = ui.ask_text("Show name", guessed)
     label_season, start = named_season or 1, 1
     which = "Season number"
     if show and named_season is None:                # its name doesn't say: the lengths of its episodes may
@@ -2353,6 +2375,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
     log.info("HandBrake preset for this %s series: %r (.%s)", {"dvd": "DVD", "bluray": "Blu-ray"}.get(sc.kind, "disc"),
              preset_name, ext)
     todo = sorted((p for p in plans if p.include), key=lambda p: p.kind == "extra")      # extras last: stop early
+    todo = _scratched_last(sc, todo, lambda p: p.title)
     # this season's choices first, then the show's other seasons (same box set, same tracks)
     memory = ChainMap(session.track_choices, *[o.track_choices for o in store.all()
                                                  if o.show == session.show and o.season != session.season]) \
@@ -2483,6 +2506,8 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
         [p for p in mine if any(p is q for q in ripped)]))), sc.db.disc_index if sc.db else 0)
     if series.covered(mine) and not gaps:           # the next disc starts after the skipped ones too
         session.next_episode = max(session.next_episode, max(series.covered(mine)) + 1)
+    result.warning = _lacking_languages(cfg, queue, session, key, sc, [p for p in mine if p in ripped], result) \
+        or result.warning
     following = _record_next_season(store, session, key, sc.label, ripped + resumed)
     if skipped_plans:
         session.discs[key]["skipped"] = [_plan_entry(p) for p in skipped_plans]
@@ -2520,7 +2545,6 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
     store.save(session)
     log.info("%s season %d: next disc starts at episode %d", session.show, session.season, session.next_episode)
     if not hold:                                     # which episode is each title really? (its subtitles)
-        import threading
         from discrip import epcheck
 
         def check_episodes(key=_disc_key(sc)):
@@ -2544,6 +2568,29 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
                           f"{'were' if len(odd) != 1 else 'was'} left out: check the disc")
     _flag_read_errors(sc, result)
     return result
+
+
+def _lacking_languages(cfg, queue, session, key, sc, plans, result) -> str:
+    """An episode without a language the rest of the season has: told while the disc is still at hand."""
+    session.discs[key]["languages"] = {
+        str(n): {kind: sorted({norm_lang(s.lang) for s in streams if s.lang})
+                 for kind, streams in tracks.kept_streams(p.title, cfg.languages).items()}
+        for p in plans if p.kind == "episode" for n in p.numbers}
+    wanted = {"audio": [norm_lang(x) for x in cfg.languages.audio],
+              "subtitle": [norm_lang(x) for x in cfg.languages.subtitles]}
+    found = seasonhelp.lacking(session, key, wanted)
+    if not found:
+        return ""
+    for n, what in found.items():
+        code = f"S{session.season:02d}E{n:02d}"
+        for job in result.jobs:
+            if queue is not None and code in job.label:
+                text = f"{what}, but the season's other episodes have it"
+                queue.update(job, flag=f"{job.flag}; {text}" if job.flag else text)
+    text = "; ".join(f"episode {n} has {what}" for n, what in found.items())
+    text = f"{text}. The season's other episodes do have it"
+    log.warning("'%s': %s", sc.label, text)
+    return text
 
 
 def _of_next_season(session, plan) -> bool:

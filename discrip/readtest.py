@@ -22,6 +22,7 @@ QUICK_NO = 0.4           # a "no" this fast isn't a scratch: the drive won't let
 class ReadTest:
     spots: int = 0
     bad: list[float] = field(default_factory=list)       # where on the disc, 0..1: not read, or only slowly
+    files: set[str] = field(default_factory=set)          # the disc's files with a bad spot ("00800.M2TS")
     seconds: float = 0.0
     told: bool = True                                    # False: the test says nothing about this disc
 
@@ -75,6 +76,7 @@ def run(mount: Path | None, on_progress=None, cancelled=lambda: False, limit: fl
     todo = places(video_files(mount))
     if not todo:
         return ReadTest(told=False)
+    bad_files: set[str] = set()
     began, results = time.monotonic(), []               # results: (share, seconds, error)
     now: dict = {}
     stop = threading.Event()
@@ -83,14 +85,17 @@ def run(mount: Path | None, on_progress=None, cancelled=lambda: False, limit: fl
         for path, offset, share in todo:
             if stop.is_set():
                 return
-            now.update(share=share, since=time.monotonic())
+            now.update(share=share, since=time.monotonic(), file=path.name.upper())
             try:
                 read(path, offset)
                 error = False
             except OSError as exc:
                 log.debug("read test at %.0f%%: %s", share * 100, exc)
                 error = True
-            results.append((share, time.monotonic() - now["since"], error))
+            took = time.monotonic() - now["since"]
+            if error or took >= SLOW:
+                bad_files.add(path.name.upper())
+            results.append((share, took, error))
             now.pop("share", None)
     t = threading.Thread(target=work, name="read-test", daemon=True)
     t.start()
@@ -104,10 +109,27 @@ def run(mount: Path | None, on_progress=None, cancelled=lambda: False, limit: fl
     out.bad = [share for share, seconds, error in done if error or seconds >= SLOW]
     if stuck is not None and time.monotonic() - now.get("since", began) >= SLOW:
         out.bad.append(stuck)
+        bad_files.add(now.get("file", ""))
+    out.files = {f for f in bad_files if f}
     refused = sum(1 for _, seconds, error in done if error and seconds < QUICK_NO)
     if not done or refused > len(done) / 2:              # copy protection, not dirt
         out.told = not done and bool(out.bad)
     return out
+
+
+def last(titles: list, files: set[str], part_of=lambda t: t) -> list:
+    """The titles with a bad spot after all the others, so the rest is safe before the hard one is tried. `files`: the
+    disc's files with a bad spot; `part_of(title)`: the title on the disc it is a piece of."""
+    if not files or len(titles) < 2:
+        return list(titles)
+    from discrip import dvdifo
+
+    def bad(t) -> bool:
+        whole = part_of(t)
+        vts = dvdifo.title_set(whole)
+        names = {f"{n:05d}.M2TS" for n in whole.segments} | {str(whole.source_file).upper()}
+        return bool(names & files) or (vts is not None and any(f.startswith(f"VTS_{vts:02d}_") for f in files))
+    return sorted(titles, key=bad)
 
 
 def where(bad: list[float]) -> str:

@@ -134,6 +134,16 @@ def danish_subtitle_name(language: str, signs: bool = False, forced: bool = Fals
     return name + (" (kun skilte)" if signs else " (tvungne)" if forced else "")
 
 
+SDH_RE = re.compile(r"\bSDH\b|hard of hearing|hørehæmmede", re.I)
+
+
+def name_hearing(mkvmerge: Tool, path: Path, tracks: dict[int, str]) -> None:
+    """{subtitle number: language} for the hard of hearing, called so in the rip; HandBrake carries the name over."""
+    from discrip.tracks import lang_name
+    _edit(mkvmerge, Path(path), [x for n, lang in tracks.items() for x in
+                                 ("--edit", f"track:s{n}", "--set", f"name={lang_name(lang)} SDH")])
+
+
 def mark_commentary(mkvmerge: Tool | None, path: Path, kept: dict[str, list]) -> None:
     """The commentaries MakeMKV told of (`kept`: tracks.kept_streams of the title) are called "Commentary" in
     the rip, unless the disc named them; HandBrake carries the name over. Nothing is done when the rip's
@@ -178,7 +188,7 @@ def name_subtitles(mkvmerge: Tool | None, path: Path, counts: dict[int, int] | N
     "Signs". `danish`: every subtitle gets a Danish name. Returns the numbers marked. Never raises."""
     path = Path(path)
     signs = signs_only(counts)
-    if mkvmerge is None or path.suffix.lower() != ".mkv" or not (signs or danish):
+    if mkvmerge is None or path.suffix.lower() != ".mkv":
         return []
     try:
         subs = [t.get("properties", {}) for t in _tracks(mkvmerge, path) if t.get("type") == "subtitles"]
@@ -194,10 +204,14 @@ def name_subtitles(mkvmerge: Tool | None, path: Path, counts: dict[int, int] | N
             name = danish_subtitle_name(p.get("language", ""), few, bool(p.get("forced_track")))
             if COMMENTARY_RE.search(old):
                 name += " (kommentarer)"
+            elif SDH_RE.search(old):
+                name += " (for hørehæmmede)"
         else:
             name = old or (SIGNS if few else "")
         if name and name != old:
             names += ["--edit", f"track:s{n}", "--set", f"name={name}"]
+        if SDH_RE.search(old) and not p.get("flag_hearing_impaired"):
+            names += ["--edit", f"track:s{n}", "--set", "flag-hearing-impaired=1"]
     _edit(mkvmerge, path, names)
     if marked and _edit(mkvmerge, path, [x for n in marked for x in ("--edit", f"track:s{n}", "--set", "flag-forced=1")]):
         log.info("%s: subtitle %s has only signs and a few lines: marked as forced", path.name,

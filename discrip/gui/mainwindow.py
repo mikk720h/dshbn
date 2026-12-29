@@ -769,6 +769,15 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         self._discrip_notes.raise_()
         self._discrip_notes.activateWindow()
 
+    def _subtitle_note(self, lang, candidates):
+        """A DVD whose subtitle languages can't be told: the rip goes on with all of them, and you get a note."""
+        from discrip import notes
+        from discrip.tracks import lang_name
+        d = self._disc or {}
+        notes.add(self.cfg.state_dir, f"{d.get('name') or d.get('label') or 'A disc'}: DiscRip couldn't tell which "
+                  f"subtitle is the {lang_name(lang)} one, so it kept all {len(candidates)}. File, Check subtitles "
+                  "shows them.")
+
     def _count_notes(self):
         """How many notes wait, on the button."""
         from discrip import notes
@@ -2621,6 +2630,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         self._arrived.clear()                           # the rip reads whatever disc is in now
         self._left.clear()
         ui = GuiUI(self.bridge, self.stop, interactive=True)
+        ui.later = self._subtitle_note
         ui.find_films = lambda query, minutes=None: pipeline.film_candidates(self.cfg, query, minutes=minutes)
         opts = pipeline.RipOptions(source=source or self.source, mode=self.mode,
                                    extra_languages=list(self.extra_languages), subtitle_pick=list(self.subtitle_pick),
@@ -2925,6 +2935,13 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
                                         offered=offered)
                 said = d.exec() == QDialog.Accepted
                 req.result = (d.values() or []) if said else []
+            elif req.kind == "series":
+                from discrip.gui.dialogs import StartSessionDialog
+                show, season, first, why = req.args
+                d = StartSessionDialog(self, show, season)
+                d.for_disc(first, why)
+                said = d.exec() == QDialog.Accepted and bool(d.values()[0])
+                req.result = (d.values()[0], d.values()[1], d.values()[2] or 1) if said else None
             elif req.kind == "text":
                 question, default = req.args
                 text, ok = QInputDialog.getText(self, "DiscRip", question, text=default)

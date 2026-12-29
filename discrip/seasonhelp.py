@@ -36,6 +36,30 @@ def _other_seasons(sessions, session) -> list[dict[int, int]]:
             and (c := _per_disc(s))]
 
 
+def lacking(session, key: str, wanted: dict[str, list[str]]) -> dict[int, str]:
+    """{episode of this disc: "no Danish sound"} when at least three others of the season, and nearly all of them, do
+    have it. `wanted`: {"audio": [...], "subtitle": [...]}, your languages. A disc's "languages" say what each episode
+    has: {"5": {"audio": ["dan"], "subtitle": []}}."""
+    from discrip.tracks import lang_name
+    have = {int(n): langs for d in session.discs.values() if not d.get("forgotten")
+            for n, langs in (d.get("languages") or {}).items()}
+    here = [int(n) for n in (session.discs.get(key) or {}).get("languages") or {}]
+    out: dict[int, str] = {}
+    for n in here:
+        others = [langs for m, langs in have.items() if m != n]
+        if len(others) < 3:
+            continue
+        gone = []
+        for kind, word in (("audio", "sound"), ("subtitle", "subtitles")):
+            for lang in wanted.get(kind) or []:
+                share = sum(lang in (o.get(kind) or []) for o in others) / len(others)
+                if lang not in (have[n].get(kind) or []) and share >= 0.8:
+                    gone.append(f"{lang_name(lang)} {word}")
+        if gone:
+            out[n] = "no " + " and no ".join(gone)
+    return out
+
+
 _fetched: set = set()
 
 

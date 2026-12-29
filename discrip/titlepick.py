@@ -32,6 +32,7 @@ MAX_CHAINS_IN_ORDER = 3       # see segment_chains()
 FEATURE_MIN = 60 * 60         # a second film on the disc is at least this long
 SAME_FILM_OVERLAP = 0.2       # titles sharing more of their segments than this are cuts of one film
 FILM_MIN_CHAPTERS = 6         # a film has chapters; a long extra (documentary, interview) often has few
+AP_VIDEO_ASPECT = 20          # MakeMKV stream attribute: "16:9"
 AP_VIDEO_SIZE = 19            # MakeMKV stream attribute: "1920x1080"
 
 
@@ -297,6 +298,35 @@ def video_height(t: Title) -> int:
     return 0
 
 
+def aspect(t: Title) -> float:
+    """1.78 for a widescreen picture, 1.33 for the old square shape, 0 when MakeMKV doesn't say."""
+    for st in t.streams:
+        if st.type == "video":
+            w, _, h = st.attrs.get(AP_VIDEO_ASPECT, "").partition(":")
+            try:
+                return float(w) / float(h)
+            except (ValueError, ZeroDivisionError):
+                return 0.0
+    return 0.0
+
+
+SQUARE = "the same film in the old square shape"
+
+
+def square_out(cands: list[Candidate]) -> None:
+    """The film in both widescreen and the old square shape on one DVD: widescreen it is. Only when the two are as long
+    as each other, so an open question about cuts stays one."""
+    live = [c for c in cands if not c.skip]
+    wide = [c for c in live if aspect(c.title) >= 1.7]
+    for c in live:
+        if 0 < aspect(c.title) < 1.4:
+            twin = next((w for w in wide if abs(w.title.duration - c.title.duration) <= 0.01 * w.title.duration
+                         and set(c.audio_langs) <= set(w.audio_langs) | {"und"}), None)
+            if twin:
+                c.skip = SQUARE
+                log.info("Title %d is title %d in the old square shape: widescreen is taken", c.title.id, twin.title.id)
+
+
 def extra_reason(c: Candidate, main: Candidate | None) -> str:
     """Why a long title is a bonus feature rather than another film ("" when it may be a film):
     TheDiscDB calls it an extra, it has few chapters, it lacks the film's dubs, or its picture is
@@ -417,6 +447,8 @@ def pick_titles(info: DiscInfo, *, langs: LanguagesConfig, min_length: int, mode
             log.warning("TheDiscDB knows this disc but none of its main-feature playlists match; scoring instead")
 
     # 3. heuristic scoring
+    if mode != "ask":
+        square_out(cands)
     live = [c for c in cands if not c.skip]
     if not live:
         raise TitlePickError(f"no title on '{label}' is at least {min_length} s long")

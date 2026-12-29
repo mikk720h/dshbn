@@ -90,6 +90,12 @@ class GuiUI(UI):
     def ask_languages(self, question, offered, suggested):
         return self._ask("languages", question, offered, suggested)
 
+    def ask_series(self, show, season, first, why=""):
+        """(show, season, first episode) in one window, or None."""
+        return self._ask("series", show, season, first, why)
+
+    later = None                                      # what to do with something that must not stop the rip
+
     def review_episodes(self, plans, show, naming, first_episode, session):
         return self._ask("review", plans, show, naming, first_episode, session)
 
@@ -100,6 +106,9 @@ class GuiUI(UI):
         return self._ask("tracks", title, groups)
 
     def ask_subtitle_language(self, lang, path, candidates):
+        if self.ripping and self.later is not None:   # never in the middle of a rip: a note for afterwards
+            self.later(lang, candidates)
+            return None
         return self._ask("sublang", lang, path, candidates)
 
     def disc_identified(self, name, year, kind, note=""):

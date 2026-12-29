@@ -666,6 +666,20 @@ class StartSessionDialog(QDialog):
         bb.rejected.connect(self.reject)
         form.addRow(bb)
 
+    def for_disc(self, first: int, why: str = "") -> None:
+        """Asked by a rip: a new series, all in one question."""
+        self.setWindowTitle("A new series")
+        form = self.layout()
+        form.labelForField(self.episode).setText("First episode on this disc")
+        self.episode.setSpecialValueText("")
+        self.episode.setValue(first)
+        form.setRowVisible(self.year, False)
+        if why:
+            note = QLabel(why)
+            note.setWordWrap(True)
+            form.insertRow(3, note)
+        form.itemAt(form.rowCount() - 1, QFormLayout.SpanningRole).widget().button(QDialogButtonBox.Ok).setText("Rip")
+
     def values(self):
         return (self.show_edit.text().strip(), self.season.value(), self.episode.value() or None, self.year.value() or None)
 
