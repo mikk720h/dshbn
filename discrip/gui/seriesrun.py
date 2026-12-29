@@ -9,8 +9,9 @@ import sys
 from contextlib import contextmanager
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer
-from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QPushButton
+from PySide6.QtWidgets import QApplication, QCheckBox, QDialog, QMessageBox, QPushButton
 
+from discrip import selfupdate
 from discrip.gui.helpers import keep_on_top
 from discrip.logsetup import log
 
@@ -64,6 +65,15 @@ class SeriesRun:
         self.series_btn.setCheckable(True)
         self.series_btn.setToolTip(TIP_OFF)
         self.series_btn.toggled.connect(self.series_toggled)
+        self.wait_box = QCheckBox("Next disc waits for the next update")
+        self.wait_box.setToolTip("A disc you put in isn't ripped until a newer DiscRip is ready. DiscRip then updates, "
+                                 "opens again and starts the disc by itself.\nUntick it to start the disc now")
+        self.wait_box.setVisible(False)
+        self.wait_box.toggled.connect(self._wait_toggled)
+        self._newer_folder = False                 # DiscRip's folder is newer than the DiscRip that is open
+        self._wait_ticks = 0
+        self.wait_timer = QTimer(self)
+        self.wait_timer.timeout.connect(self._wait_tick)
 
     @property
     def series_on(self) -> bool:
@@ -73,7 +83,9 @@ class SeriesRun:
         self.series_btn.setText("Stop the series" if on else "Start a series")
         self.series_btn.setToolTip(TIP_ON if on else TIP_OFF)
         self._series_follows = None
+        self.wait_box.setVisible(on and selfupdate.source_dir() is not None)     # the built program can't update itself
         if not on:
+            self.wait_box.setChecked(False)
             log.info("Series: a new disc no longer starts by itself.")
             return
         log.info("Series: every disc of a series you put in now starts by itself, until you press Stop the series.")
@@ -86,6 +98,44 @@ class SeriesRun:
         elif not self.busy():
             self.statusBar().showMessage("Put the next disc in: it starts by itself.", 8000)
 
+    WAITS = "It starts by itself after the next update. Press Rip disc to rip it now."
+    LOOK_EVERY = 24                # ticks of 5 seconds: every 2 minutes GitHub is asked for a newer DiscRip
+
+    @property
+    def series_waits(self) -> bool:
+        """A disc that goes in waits for the next update."""
+        return self.series_on and self.wait_box.isChecked()
+
+    def _wait_toggled(self, on: bool):
+        if on:
+            log.info("Series: the next disc waits until a newer DiscRip is ready; it is updated first.")
+            self._wait_ticks = 0
+            self.wait_timer.start(5000)
+            self._wait_tick()
+            return
+        self.wait_timer.stop()
+        if self.series_on and not self._quitting:
+            log.info("Series: discs no longer wait for an update.")
+            disc = next((d for d in self.drives if d.source == self.source), None)
+            if disc is not None and disc.has_disc:
+                self.series_disc_in()
+
+    def _wait_tick(self):
+        """Look for a newer DiscRip, and get it as soon as nothing is ripped, scanned or asked."""
+        if not self.series_waits or self._quitting:
+            return
+        if self._self_update is None and not self._newer_folder:
+            if self._wait_ticks % self.LOOK_EVERY == 0:
+                self.look_for_update(asked=True)
+            self._wait_ticks += 1
+            return
+        if self.busy() or self.scanning() or getattr(self, "_finishing_rip", False) or self.rip_at is not None \
+                or QApplication.activeModalWidget() is not None:
+            return
+        log.info("A newer DiscRip is ready: it is updated now, and then the series goes on.")
+        self._update_on_quit = self._quitting = True
+        QTimer.singleShot(0, self.close)
+
     SERIES_FILE = "series-on.json"
 
     def _keep_series_on(self, restarting: bool):
@@ -94,7 +144,8 @@ class SeriesRun:
         if not (restarting and self.series_on):
             return
         disc = next((d for d in self.drives if d.source == self.source), None)
-        keep = {"follows": self._series_follows, "done": (disc.disc_name if disc else "") if self._disc_done else None}
+        keep = {"follows": self._series_follows, "done": (disc.disc_name if disc else "") if self._disc_done else None,
+                "waits": self.series_waits and not self._update_on_quit}          # the update it waited for is in
         try:
             self.cfg.state_dir.mkdir(parents=True, exist_ok=True)
             (self.cfg.state_dir / self.SERIES_FILE).write_text(json.dumps(keep), encoding="utf-8")
@@ -109,6 +160,7 @@ class SeriesRun:
         except (OSError, ValueError):
             return
         self.series_btn.setChecked(True)           # no drive is known yet, so nothing starts here
+        self.wait_box.setChecked(bool(keep.get("waits")))
         self._series_follows = tuple(keep.get("follows") or ()) or None
         self._series_waking = keep
         log.info("Start a series is still on after the restart: put the next disc in.")
@@ -142,7 +194,7 @@ class SeriesRun:
 
     def series_disc_in(self) -> bool:
         """A disc went in. True: its rip was started, as a press on Rip disc would."""
-        if not self.series_on or self._disc_done or self.busy() or self.no_drive or self.rip_at is not None:
+        if not self.series_on or self.series_waits or self._disc_done or self.busy() or self.no_drive or self.rip_at is not None:
             return False
         self.start_rip(series_only=True)
         return self.busy()

@@ -234,6 +234,65 @@ class SeriesButtonTests(unittest.TestCase):
             self.settle(1.3)
             self.assertEqual(len(top), count)                     # answered: nothing is kept on top any more
 
+    def test_the_next_disc_can_wait_for_the_update(self):
+        from discrip import selfupdate
+        win = self.win
+        self.assertTrue(win.wait_box.isHidden())
+        with mock.patch.object(win, "start_rip") as start, mock.patch.object(win, "look_for_update") as look, \
+                mock.patch.object(win, "close") as close:
+            win.series_btn.setChecked(True)                       # (tests run as the built program: it can't wait)
+            self.assertTrue(win.wait_box.isHidden())
+            win.series_btn.setChecked(False)
+            with mock.patch.object(selfupdate, "source_dir", return_value=self.dir):
+                win.series_btn.setChecked(True)
+            win._disc_done = "ripped"
+            start.reset_mock()
+            self.assertFalse(win.wait_box.isHidden())
+            win.wait_box.setChecked(True)
+            look.assert_called_once_with(asked=True)
+            self.take_out()
+            win._disc_done = ""
+            self.put_in()                                         # only scanned
+            self.wait(lambda: (win._disc or {}).get("ready"))
+            self.assertIn("after the next update", win.rip_label.text())
+            start.assert_not_called()
+            win._wait_tick()
+            close.assert_not_called()                             # no newer DiscRip yet
+            win._self_update = selfupdate.Update("0.12.5", "0.12.6", 1)
+            with mock.patch.object(type(win), "busy", return_value=True):
+                win._wait_tick()
+            self.app.processEvents()
+            close.assert_not_called()                             # not in the middle of a rip
+            win._wait_tick()
+            self.app.processEvents()
+            close.assert_called_once()
+            self.assertTrue(win._update_on_quit and win._quitting)
+            start.assert_not_called()
+        win._quitting = False
+        with mock.patch.object(selfupdate, "apply", return_value=(True, "updated")) as apply:
+            self.assertEqual(self.reopen(), [mock.call(series_only=True)])     # the disc that waited starts
+        apply.assert_called_once()
+        self.assertTrue(self.win.series_on)
+        self.assertFalse(self.win.series_waits)
+
+    def test_unticking_starts_the_disc_and_a_plain_restart_keeps_the_tick(self):
+        win = self.win
+        with mock.patch.object(win, "start_rip"), mock.patch.object(win, "look_for_update"):
+            win.series_btn.setChecked(True)
+            win.wait_box.setChecked(True)
+        with mock.patch("discrip.gui.mainwindow.MainWindow.look_for_update"):
+            self.assertEqual(self.reopen(), [])
+        win = self.win
+        self.assertTrue(win.series_waits)
+        with mock.patch.object(win, "start_rip") as start:
+            win.wait_box.setChecked(False)
+            start.assert_called_once_with(series_only=True)
+            win.wait_box.setChecked(True)
+            start.reset_mock()
+            win.series_btn.setChecked(False)
+            start.assert_not_called()
+        self.assertFalse(win.wait_box.isChecked())
+
     def click_on_question(self, button, series=True):
         """The Matador disc goes in; the first question is answered with `button`."""
         from PySide6.QtCore import QTimer

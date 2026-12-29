@@ -1207,6 +1207,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         right.addWidget(self.shutdown_box)
         right.addWidget(self.mail_box)
         right.addWidget(self.on_top_box)
+        right.addWidget(self.wait_box)
         from discrip.gui.infocard import InfoText
         card, lay, _ = self._studio_card("About this disc")     # the film's facts, or the season's episodes
         self.info_text = InfoText()
@@ -2370,7 +2371,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
                               "langs": self.cfg.languages}
         self._info = {"scanned": (name, self._disc_details["format"], [t.duration for t in titles])}
         self.rip_label.setText(f"{len(titles)} title{'s' if len(titles) != 1 else ''} on the disc. "
-                               "Press Rip disc to rip it."
+                               + (self.WAITS if self.series_waits else "Press Rip disc to rip it.")
                                + (" The drive couldn't read part of it: clean the disc and put it in again."
                                   if sc.lost else ""))
         if db and db.media_type.lower() in ("movie", "series"):
@@ -3052,7 +3053,8 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
             found, problem = selfupdate.look()
             if problem:
                 log.info("Update check: %s", problem)
-            result.update(found=found, problem=problem)
+            newer = self.series_waits and self._folder_is_newer()
+            result.update(found=found, problem=problem, newer=newer)
         t = threading.Thread(target=work, name="selfupdate", daemon=True)
         t.start()
 
@@ -3066,6 +3068,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
                 log.info("%s Close DiscRip and pick Update and restart to get it.", found.text())
             self._self_update = found
             self._version_checked = not result.get("problem", "it stopped")
+            self._newer_folder = bool(result.get("newer"))
             self._show_version()
         QTimer.singleShot(500, poll)
 
@@ -3137,6 +3140,11 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
             log.info("DiscRip updates itself and opens again when %s.", self._update_waits())
         self._show_version()
         self._check_update_when_done()                   # the rip may have ended while the box was open
+
+    def _folder_is_newer(self) -> bool:
+        """DiscRip's folder was updated while this DiscRip is open."""
+        from discrip import selfupdate
+        return bool(self._started_on and selfupdate.head_commit() != self._started_on)
 
     def _note_commit(self):
         from discrip import selfupdate
