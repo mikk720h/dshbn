@@ -50,6 +50,8 @@ def status_tip(job, *, ahead: int = 0, disc_first: bool = False, paused: bool = 
                 "moving": "Encoded and checked. Moving it into your library."}.get(
                     job.stage, "Waiting for the disc: it goes on when the rip is done." if disc_first
                     else "Encoding now.")
+    if job.status == PENDING and job.away:
+        return "Encoded. The library drive is gone: the file is moved there by itself when the drive is back."
     if job.status == PENDING:
         if disc_first:
             return ("Waiting for the disc: encoding starts when the rip is done, so the disc comes out sooner.\n"

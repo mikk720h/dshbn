@@ -113,11 +113,13 @@ def _reader(stream, split_cr: bool, out: queue.Queue) -> None:
 
 def stream(cmd: list[str], on_line: Callable[[str], None], *, split_cr: bool = False,
            merge_stderr: bool = True, check: bool = True, keep_tail: int = 40,
-           on_start: Callable[[subprocess.Popen], None] | None = None) -> int:
+           on_start: Callable[[subprocess.Popen], None] | None = None,
+           on_tick: Callable[[subprocess.Popen], None] | None = None) -> int:
     """Run cmd, calling on_line for every output line. Kills the child if we're interrupted.
 
     Ends when the program ends, even when a helper it started keeps running and holds the output
-    open (MakeMKV's Java helper for BD+ / BD-J discs does): that helper is then stopped."""
+    open (MakeMKV's Java helper for BD+ / BD-J discs does): that helper is then stopped.
+    `on_tick(process)` comes about twice a second, output or not; what it raises stops the program."""
     p = _popen(cmd, merge_stderr)
     if _user["words"] and _matches(p, _user["words"]):
         _hold(p, USER)                # started while you have paused: it waits too
@@ -133,6 +135,8 @@ def stream(cmd: list[str], on_line: Callable[[str], None], *, split_cr: bool = F
                 line = lines.get(timeout=0.5)
             except queue.Empty:
                 if p.poll() is None:
+                    if on_tick:
+                        on_tick(p)
                     continue
                 ended_at = ended_at or time.monotonic()
                 if time.monotonic() - ended_at < AFTER_EXIT_GRACE:
@@ -147,6 +151,8 @@ def stream(cmd: list[str], on_line: Callable[[str], None], *, split_cr: bool = F
             if len(tail) > keep_tail:
                 del tail[0]
             on_line(line)
+            if on_tick:
+                on_tick(p)
         rc = p.wait()
     except BaseException:
         terminate(p)

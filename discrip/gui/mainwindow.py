@@ -266,6 +266,8 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         self._self_update = None                                # a newer DiscRip on GitHub (selfupdate.Update)
         from discrip import power
         self._restart_guard = power.RestartGuard()              # asks Windows to wait with a restart
+        self._opens_again = False                               # Windows opens DiscRip after a restart (encodes wait)
+        self._windows_ends = float("-inf")                      # when Windows last asked to restart or shut down
         self._version_checked = False                           # GitHub answered: this is the newest, or there's more
         self._show_version()
         self._update_on_quit = False                            # update DiscRip's folder when it closes
@@ -2133,6 +2135,8 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
                 from ctypes import wintypes
                 msg = wintypes.MSG.from_address(int(message))
                 # WM_DEVICECHANGE, DBT_DEVICEARRIVAL / DBT_DEVICEREMOVECOMPLETE, a volume (DBT_DEVTYP_VOLUME)
+                if msg.message == 0x0011:
+                    self._windows_ends = time.monotonic()      # Windows restarts: DiscRip opens again after it
                 if msg.message == 0x0011 and self._restart_guard.active:      # WM_QUERYENDSESSION: not now
                     log.warning("Windows wanted to restart or shut down; DiscRip asked it to wait (%s).",
                                 self._restart_guard.reason)
@@ -4513,6 +4517,10 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         info = j.error if j.status == FAILED else (j.flag or odd or ("naming waits for review" if j.review else ""))
         if j.xxx == "wanted" and j.status != FAILED:
             info = "; ".join(x for x in (info, "XXX warning is added after the encode") if x)
+        if j.status == PENDING and j.away:
+            info = "waits for the library drive"
+        elif j.by_processor and j.status in (PENDING, RUNNING):
+            info = "; ".join(x for x in ("with the processor: the graphics card couldn't", info) if x)
         raw, enc = self._job_sizes(j)
         length = newview.fmt_length(j.expected_duration) if j.expected_duration else ""
         encoded = newview.fmt_size(enc) + ("…" if enc and j.status == RUNNING else "")
@@ -4666,6 +4674,11 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         reason = f"DiscRip is {what}. Restarting now would interrupt it." \
             if what and self.cfg.behavior.keep_awake and not self._quitting else ""
         self._restart_guard.hold(int(self.winId()), reason)
+        waits = any(j.status in (PENDING, RUNNING) for j in self.queue.jobs) and not self._quitting
+        if waits != self._opens_again:
+            from discrip import power
+            self._opens_again = waits
+            power.open_after_restart(waits)
 
     def _warn_restart_waiting(self):
         """Before a long unattended run: Windows may force a restart for an update that is already in."""
@@ -5146,6 +5159,9 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
             if not ok:
                 QMessageBox.warning(self, "DiscRip wasn't updated", f"{msg}.\n\nDiscRip opens again as it was.")
             self.restart_after = True
+        if self._opens_again and time.monotonic() - self._windows_ends > 120:       # you closed it, not Windows
+            from discrip import power
+            power.open_after_restart(False)
         self._keep_series_on(self.restart_after)
         self._save_window()
         log.removeHandler(self._log_handler)

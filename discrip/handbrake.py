@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -367,6 +368,61 @@ class EncodeProgress:
 
 # --------------------------------------------------------------------------- encode
 
+STUCK = 600.0                # seconds without any progress before an encode is taken for stuck
+
+
+class StuckError(HandBrakeError):
+    pass
+
+
+class StuckWatch:
+    """Raises StuckError when an encode hasn't moved for `limit` seconds. Time it is paused (by you or for a rip)
+    or the PC sleeps doesn't count. Putting the file together at the end says nothing, so it gets longer."""
+
+    def __init__(self, file: Path, limit: float | None = None, clock=time.monotonic):
+        self.file, self.limit, self.clock = file, limit or STUCK, clock
+        self.moved = self.last = clock()
+        self.seen, self.size = None, -1
+
+    def line(self, seen) -> None:
+        """A line of output: `seen` is how far the encode is, or the line itself when it says something else."""
+        if seen != self.seen:
+            self.seen, self.moved = seen, self.clock()
+
+    def tick(self, paused: bool, finishing: bool = False) -> None:
+        now = self.clock()
+        if paused or now - self.last > 60:
+            self.moved += now - self.last                    # stood still, or the PC slept
+        self.last = now
+        limit = self.limit * (4 if finishing else 1)
+        if now - self.moved < limit:
+            return
+        try:
+            size = self.file.stat().st_size
+        except OSError:
+            size = -1
+        if size != self.size:                                # it still writes
+            self.size, self.moved = size, now
+            return
+        raise StuckError(f"the encode didn't move for {round(limit / 60)} minutes, so it was stopped")
+
+
+_PROCESSOR = {"h264": "x264", "h264_10bit": "x264_10bit", "h265": "x265", "h265_10bit": "x265_10bit",
+              "h265_12bit": "x265_12bit", "av1": "svt_av1", "av1_10bit": "svt_av1_10bit"}
+
+
+def processor_args(preset: dict) -> list[str]:
+    """What makes this preset encode with the processor instead of the graphics card ([] when it does already)."""
+    m = re.match(r"(nvenc|qsv|vce|mf|vt)_(.+)$", str(preset.get("VideoEncoder") or "").lower())
+    if not m or m[2] not in _PROCESSOR:
+        return []
+    out = ["-e", _PROCESSOR[m[2]], "--encoder-preset", "6" if "av1" in m[2] else "slow",
+           "--encoder-profile", "auto", "--encoder-level", "auto"]
+    if preset.get("VideoOptionExtra"):                       # words only the graphics card knows
+        out += ["-x", ""]
+    return out + (["--disable-hw-decoding"] if preset.get("VideoHWDecode") else [])
+
+
 def prepare(preset_file: Path, preset_name: str, langs: LanguagesConfig, output_ext: str,
             force_override: bool) -> list[str]:
     """Validate the preset; return the extra CLI args (language override) to use."""
@@ -396,13 +452,17 @@ def encode(tool: Tool, preset_file: Path, preset_name: str, src: Path, dst: Path
     bar = None if on_progress else ProgressBar(f"Encoding {src.name[:30]}")
     errors: list[str] = []
 
+    watch = StuckWatch(tmp)
+
     def on_line(line: str) -> None:
         if state.feed(line):
+            watch.line(state.fraction)
             if on_progress:
                 on_progress(state.fraction, state.status, state.eta)
             else:
                 bar.update(state.fraction, state.status, state.eta)
             return
+        watch.line(line)
         low = line.lower()
         if "error" in low or "invalid" in low or "failed" in low or "no title found" in low:
             errors.append(line.strip())
@@ -415,7 +475,8 @@ def encode(tool: Tool, preset_file: Path, preset_name: str, src: Path, dst: Path
     cmd = build_command(tool, no_burn or preset_file, preset_name, src, tmp, extra)
     log.info("Encoding %s -> %s", src.name, dst)
     try:
-        rc = proc.stream(cmd, on_line, split_cr=True, check=False, keep_tail=200)
+        rc = proc.stream(cmd, on_line, split_cr=True, check=False, keep_tail=200,
+                         on_tick=lambda p: watch.tick(proc.is_paused(p), state.fraction >= 0.9995))
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise

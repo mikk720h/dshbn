@@ -60,6 +60,9 @@ class Job:
     renamed: list[str] = field(default_factory=list)   # your last Rename…: [old file, old label, new file]
     disc_kind: str = ""           # "dvd" / "bluray": what this film was ripped from
     reminder: str = ""            # for you, when it's done: "Remember to delete the DVD version: ..."
+    by_processor: bool = False    # the graphics card failed on this one: the processor encodes it
+    unstuck: bool = False         # it got stuck once and was started again
+    away: bool = False            # encoded, but the library drive is gone: moved when it is back
     stage: str = ""               # "encoded" (the encode is done, its checks wait), "checking", "moving"
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     status: str = PENDING
@@ -146,12 +149,13 @@ class EncodeQueue:
         to the top still goes before them, and one whose length isn't known comes last)."""
         with self._lock:
             waiting = [j for j in self.jobs if j.status == PENDING]
+            every = list(self.jobs)
         if shortest_first:
             waiting.sort(key=lambda j: (not j.first, 0 if j.first else j.expected_duration or float("inf")))
-        return waiting
+        return _nearly_done_first(waiting, every)
 
     def next_pending(self, shortest_first: bool = False) -> Job | None:
-        return next(iter(self.in_turn(shortest_first)), None)
+        return next((j for j in self.in_turn(shortest_first) if not j.away), None)
 
     def move_to_top(self, job_ids: list[str]) -> None:
         """These waiting encodes run next (after the one that is running), in the order they are listed."""
@@ -197,7 +201,7 @@ class EncodeQueue:
         with self._lock:
             failed = [j for j in self.jobs if j.status == FAILED]
             for j in failed:
-                j.status, j.error = PENDING, ""
+                j.status, j.error, j.unstuck, j.by_processor = PENDING, "", False, False
             self.save()
             self._changed.notify_all()
             return len(failed)
@@ -243,6 +247,37 @@ class EncodeQueue:
             self.jobs = [j for j in self.jobs if j.status != DONE]
             self.save()
             return before - len(self.jobs)
+
+
+def _nearly_done_first(waiting: list[Job], every: list[Job]) -> list[Job]:
+    """A season that lacks only one or two of its encodes gets them before another season of the show begins. What
+    you moved to the top stays there."""
+    if len(waiting) < 2:
+        return waiting
+    from discrip.gui.seasonrows import season_of
+    left: dict[tuple, list[Job]] = {}
+    for j in waiting:
+        key = season_of(j)
+        if key:
+            left.setdefault(key, []).append(j)
+    if len(left) < 2:
+        return waiting
+    begun: dict[tuple, int] = {}
+    for j in every:
+        key = season_of(j) if j.status in (DONE, RUNNING) else None
+        if key:
+            begun[key] = begun.get(key, 0) + 1
+    out = list(waiting)
+    for key, jobs in left.items():
+        if len(jobs) > 2 or begun.get(key, 0) < 3:
+            continue
+        at = next((i for i, j in enumerate(out) if not j.first and (k := season_of(j)) and k[0] == key[0] and k != key
+                   and begun.get(k, 0) == 0), None)          # the first episode of a season not begun yet
+        if at is None:
+            continue
+        late = [j for j in out[at:] if j in jobs]
+        out = out[:at] + late + [j for j in out[at:] if j not in late]
+    return out
 
 
 SUBTITLE_EXTS = {".srt", ".ass", ".ssa", ".vtt", ".sup", ".sub", ".idx"}
@@ -462,6 +497,8 @@ def encode_job(job: Job, cfg: Config, tools: Toolset, on_progress: EncodeProgres
     if job.audio_tracks is not None or job.subtitle_tracks is not None:
         preset = handbrake.load_preset(Path(job.preset_file), job.preset_name)
         extra = handbrake.track_args(extra, job.audio_tracks, job.subtitle_tracks, preset)
+    if job.by_processor:
+        extra = [*extra, *handbrake.processor_args(handbrake.load_preset(Path(job.preset_file), job.preset_name))]
     if _black_and_white(job, cfg, src):
         extra = [*extra, "--grayscale"]
     if cfg.handbrake.fix_interlaced_dvds:                # smoother motion on interlaced/telecined DVDs only
@@ -507,6 +544,10 @@ def _check_me(cfg: Config, job: Job, work: Path) -> Path:
     return bad
 
 
+class LibraryAway(OSError):
+    """The library's drive is gone: the finished encode waits for it."""
+
+
 MOVE_TRIES = 4                 # the library can be away for a moment (a NAS waking up, Wi-Fi)
 MOVE_WAIT = 30.0               # seconds before the 2nd try; doubled each time
 
@@ -539,6 +580,10 @@ def into_library(work: Path, dst: Path, stopping: Callable[[], bool] = lambda: F
                 log.warning("Could not delete %s after copying it to the library: %s", work, exc)
             return target
         except OSError as exc:
+            if attempt == MOVE_TRIES and not stopping():
+                from discrip import libcheck
+                if not libcheck.answers(dst.parent):
+                    raise LibraryAway(f"the library drive is gone ({exc})") from exc
             if attempt == MOVE_TRIES or stopping():
                 raise OSError(f"could not put {dst.name} in the library ({exc}); the finished encode is kept "
                               f"in {work} and Retry puts it there without encoding it again") from exc
@@ -733,6 +778,7 @@ class EncodeWorker(threading.Thread):
     the move into the library run on a thread of their own, one file at a time, so the next encode
     starts at once instead of waiting for them."""
 
+    AWAY_WAIT = 60              # seconds between looks for a library drive that is gone
     BLOCKED_WAIT = 60           # seconds before another try when Windows won't let HandBrakeCLI start
 
     def __init__(self, queue: EncodeQueue, cfg: Config, tools: Toolset, *,
@@ -747,6 +793,7 @@ class EncodeWorker(threading.Thread):
         self._stop_event = threading.Event()
         self.current: Job | None = None     # being encoded
         self.checking: Job | None = None    # being checked and moved into the library
+        self._look_at = 0.0                 # when the library drive is looked for again
         self._to_check: _queue_mod.Queue = _queue_mod.Queue()
         self._checker: threading.Thread | None = None
 
@@ -812,6 +859,11 @@ class EncodeWorker(threading.Thread):
             from discrip import power
             with power.keep_awake(self.cfg.behavior.keep_awake):
                 out = finish_job(job, self.cfg, self.tools, self._raw_shared, self.queue, lambda: self.stopping)
+        except LibraryAway as exc:
+            self.queue.update(job, status=PENDING, stage="encoded", away=True)
+            log.warning("%s is encoded, but %s. DiscRip keeps the file in %s and moves it when the drive is back.",
+                        job.label or Path(job.dst).name, exc, job.work)
+            return
         except BaseException as exc:  # noqa: BLE001 - one job must never kill the worker
             if self.stopping and job.stage:
                 self.queue.update(job, status=PENDING, stage="encoded")
@@ -854,6 +906,40 @@ class EncodeWorker(threading.Thread):
                 log.warning("Couldn't check for a DVD version of %s: %s", job.label, exc)
         self._done(job)
 
+    def _library_back(self) -> None:
+        """Encodes that wait for the library drive go on once it answers again (looked at once a minute)."""
+        away = [j for j in list(self.queue.jobs) if j.away and j.status == PENDING]
+        if not away or time.monotonic() < self._look_at:
+            return
+        from discrip import libcheck
+        self._look_at = time.monotonic() + self.AWAY_WAIT
+        for j in away:
+            if libcheck.answers(Path(j.move_to or j.dst).parent):
+                log.info("The library drive is back: %s is moved there", j.label or Path(j.dst).name)
+                self.queue.update(j, away=False)
+
+    def _another_way(self, job: Job, exc: BaseException) -> bool:
+        """An encode that failed gets one more try by itself: a stuck one as it was, one the graphics card failed on
+        with the processor. False when there is nothing else to try."""
+        if not isinstance(exc, handbrake.HandBrakeError) or not Path(job.src).is_file():
+            return False
+        name = job.label or Path(job.dst).name
+        if isinstance(exc, handbrake.StuckError) and not job.unstuck:
+            self.queue.update(job, status=PENDING, work="", unstuck=True)
+            log.warning("%s: %s. DiscRip starts it once more.", name, exc)
+            return True
+        try:
+            preset = handbrake.load_preset(Path(job.preset_file), job.preset_name)
+            room = shutil.disk_usage(Path(job.src).parent).free
+        except (OSError, handbrake.HandBrakeError):
+            return False
+        if job.by_processor or not handbrake.processor_args(preset) or room < 1e9:
+            return False                                     # no room: the processor would fail as well
+        self.queue.update(job, status=PENDING, work="", by_processor=True)
+        log.warning("%s: the graphics card couldn't encode it (%s). DiscRip encodes it again with the processor; that "
+                    "takes longer.", name, str(exc).splitlines()[0])
+        return True
+
     def run(self) -> None:
         try:
             clean_work_folder(self.queue, self.cfg)
@@ -868,6 +954,7 @@ class EncodeWorker(threading.Thread):
                 self.queue.wait_for_work(timeout=2.0)
                 continue
             told = False
+            self._library_back()
             job = self.queue.next_pending(self.cfg.behavior.shortest_first)
             checking = self._to_check.unfinished_tasks > 0
             if job is None and self.batch and not self.queue.is_ripping and not checking:
@@ -903,6 +990,8 @@ class EncodeWorker(threading.Thread):
                     self._stop_event.wait(self.BLOCKED_WAIT)
                     continue
                 blocked = 0
+                if self._another_way(job, exc):
+                    continue
                 self.queue.update(job, status=FAILED, error=str(exc), work="",
                                   finished=time.strftime("%Y-%m-%d %H:%M:%S"))
                 kept = f" (raw file kept: {job.src})" if Path(job.src).exists() else ""
