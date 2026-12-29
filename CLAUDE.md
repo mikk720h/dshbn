@@ -12,7 +12,7 @@ change only takes effect after DiscRip is restarted.
 - **Every change to DiscRip raises the version**, in the same commit, on test branches too (not only at a
   release). Write it in both `pyproject.toml` and `discrip/__init__.py`. How much:
   - **small**, the 4th number (0.7.1 → 0.7.1.1): nothing new, only better. A mistake fixed, wording,
-    something moved to another place;
+    something moved to another place, something that got faster (a much faster rip too);
   - **medium**, the 3rd number (0.7.1.2 → 0.7.2): something new that DiscRip could do without. Quality of
     life, or a very small addition;
   - **big**, the 2nd number (0.7.2 → 0.8.0): it changes how someone uses DiscRip from now on, like "Start a
@@ -21,6 +21,11 @@ change only takes effect after DiscRip is restarted.
   To choose, ask in this order: Will the owner use DiscRip differently from now on, or is its design
   fundamentally changed? Yes: big. Is anything new? Yes: medium. Otherwise: small. If it is still
   a close call, take medium, and tell the owner which size you chose and why.
+
+  - **Several changes at once** (one piece of work, sent together) are one step, and the biggest decides. But 5
+    or more small ones count as one medium, and 5 or more medium ones as one big.
+  - **Removing something** has the size of the thing removed.
+  - **Version 1.0** is only for the owner to decide.
 
   The numbers after the raised one start over, and 9 is followed by 10 (0.7.9 → 0.7.10). Work done side by
   side: whoever is merged last takes the next free number. Changes only to notes, rules or tests don't count.
