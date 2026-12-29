@@ -2817,25 +2817,31 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
             self._answer(req)
 
     def _answer(self, req: Request):
+        """Cancel (or closing the window) also stops the series while Start a series is on (series_cancelled); in
+        a yes/no box Cancel is its own button then, as No is an answer."""
         self.show_normal()
+        said = True
         try:
             if req.kind == "titles":
                 d = TitlePickerDialog(*req.args, parent=self)
-                req.result = d.selected_ids() if d.exec() == QDialog.Accepted else None
+                said = d.exec() == QDialog.Accepted
+                req.result = d.selected_ids() if said else None
             elif req.kind == "confirm":
                 question, default = req.args
-                r = QMessageBox.question(self, "DiscRip", question, QMessageBox.Yes | QMessageBox.No,
+                r = QMessageBox.question(self, "DiscRip", question, QMessageBox.Yes | QMessageBox.No
+                                         | (QMessageBox.Cancel if self.series_on else QMessageBox.NoButton),
                                          QMessageBox.Yes if default else QMessageBox.No)
-                req.result = r == QMessageBox.Yes
+                req.result, said = r == QMessageBox.Yes, r in (QMessageBox.Yes, QMessageBox.No)
             elif req.kind == "languages":
                 question, offered, suggested = req.args
                 d = ExtraLanguageDialog(self.cfg.languages.audio, suggested, self, intro=question,
                                         offered=offered)
-                req.result = (d.values() or []) if d.exec() == QDialog.Accepted else []
+                said = d.exec() == QDialog.Accepted
+                req.result = (d.values() or []) if said else []
             elif req.kind == "text":
                 question, default = req.args
                 text, ok = QInputDialog.getText(self, "DiscRip", question, text=default)
-                req.result = text if ok else None
+                req.result, said = text if ok else None, ok
             elif req.kind == "film":
                 from discrip.gui.filmdialog import FilmGuessDialog
                 d = FilmGuessDialog(*req.args, parent=self)
@@ -2844,14 +2850,15 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
                 req.result = self.ask_other_disc(*req.args)
             elif req.kind == "editions":
                 d = EditionsDialog(*req.args, parent=self)
-                req.result = d.answer() if d.exec() == QDialog.Accepted else None
+                said = d.exec() == QDialog.Accepted
+                req.result = d.answer() if said else None
             elif req.kind == "review":
                 plans, show, naming, first, session = req.args
                 d = EpisodeReviewDialog(plans, show, naming, first, session, parent=self)
                 if self._disc is not None:
                     self._disc["reviewing"] = True
                     self._refresh_new()
-                req.result = d.exec() == QDialog.Accepted
+                req.result = said = d.exec() == QDialog.Accepted
                 if self._disc is not None:
                     self._disc.update(reviewing=False, reviewed=bool(req.result))
                 if req.result:
@@ -2859,11 +2866,15 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
                 self._refresh_new()
             elif req.kind == "tracks":
                 d = TrackPickerDialog(*req.args, parent=self)
-                req.result = d.selection() if d.exec() == QDialog.Accepted else None
+                said = d.exec() == QDialog.Accepted
+                req.result = d.selection() if said else None
             elif req.kind == "sublang":
                 from discrip import vlcplay
                 d = SubtitleLanguageDialog(*req.args, vlc=vlcplay.find_vlc(), parent=self)
-                req.result = d.answer() if d.exec() == QDialog.Accepted else None
+                said = d.exec() == QDialog.Accepted
+                req.result = d.answer() if said else None
+            if not said and self.series_on:
+                self.series_cancelled(req)
         finally:
             req.done.set()
 

@@ -212,9 +212,14 @@ class SeriesButtonTests(unittest.TestCase):
         from discrip.gui import seriesrun
         win, top = self.win, []
 
+        def no():
+            box = QApplication.activeModalWidget()          # both are kept: Qt deletes them during the click
+            button = box.button(QMessageBox.No)
+            button.click()
+
         def ask():
             req = Request("confirm", ("Rip it?", True))
-            QTimer.singleShot(1500, lambda: QApplication.activeModalWidget().reject())
+            QTimer.singleShot(1500, no)
             win.on_request(req)
             self.assertTrue(req.done.is_set())
         with mock.patch.object(seriesrun, "keep_on_top", lambda w, on: top.append((w.text(), on))), \
@@ -228,6 +233,68 @@ class SeriesButtonTests(unittest.TestCase):
             count = len(top)
             self.settle(1.3)
             self.assertEqual(len(top), count)                     # answered: nothing is kept on top any more
+
+    def click_on_question(self, button, series=True):
+        """The Matador disc goes in; the first question is answered with `button`."""
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QApplication, QDialogButtonBox
+        win, seen = self.win, []
+        self.use({**SERIES_DISC, "volume": "MATADOR_S1_D1"})
+        timer = QTimer()
+
+        def look():
+            box = QApplication.activeModalWidget()
+            if box is not None and not seen:
+                seen.append(type(box).__name__)
+                box.findChild(QDialogButtonBox).button(button).click()
+        timer.timeout.connect(look)
+        timer.start(100)
+        win.series_btn.setChecked(True) if series else win.start_rip()
+        self.wait(lambda: seen and win.rip_thread is None)
+        timer.stop()
+        return seen[0]
+
+    def test_cancel_in_a_question_stops_the_series_and_the_disc(self):
+        from PySide6.QtWidgets import QDialogButtonBox
+        self.click_on_question(QDialogButtonBox.Cancel)
+        self.assertFalse(self.win.series_on)
+        self.assertEqual(self.rips(), [])
+        self.assertIn("cancelled", self.win.rip_label.text())
+        self.assertEqual(self.win.series_btn.text(), "Start a series")
+
+    def test_cancel_in_every_kind_of_question(self):
+        from discrip.gui import mainwindow as mw
+        from discrip.gui.bridge import Request
+        win = self.win
+        for kind, args, name in (("languages", ("Which?", [], []), "ExtraLanguageDialog"),
+                                 ("review", ([], "X", "", 1, None), "EpisodeReviewDialog"),
+                                 ("titles", ([], ""), "TitlePickerDialog"), ("tracks", ("t", []), "TrackPickerDialog")):
+            for early in (True, False):
+                with self.subTest(kind=kind, early=early), mock.patch.object(win, "start_rip"), \
+                        mock.patch.object(mw, name) as dialog:
+                    dialog.return_value.exec.return_value = 0
+                    win.stop.clear()
+                    win.series_btn.setChecked(True)
+                    req = Request(kind, args, early=early)
+                    win.on_request(req)
+                    self.assertTrue(req.cancelled and req.done.is_set())
+                    self.assertFalse(win.series_on)
+                    self.assertEqual(win.stop.is_set(), early)
+        win.stop.clear()
+
+    def test_no_is_an_answer_and_cancel_is_beside_it_only_in_a_series(self):
+        from discrip.gui.bridge import Request
+        win = self.win
+        for on in (True, False):
+            with mock.patch.object(win, "start_rip"), \
+                    mock.patch.object(QMessageBox, "question", return_value=QMessageBox.No) as question:
+                win.series_btn.setChecked(on)
+                req = Request("confirm", ("Rip it?", True), early=True)
+                win.on_request(req)
+                self.assertIs(req.result, False)
+                self.assertFalse(req.cancelled)
+                self.assertEqual(win.series_on, on)
+                self.assertEqual(bool(question.call_args.args[3] & QMessageBox.Cancel), on)
 
     def press(self, wanted):
         """Answer the box with the button that starts with `wanted`."""

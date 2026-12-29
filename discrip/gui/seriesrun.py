@@ -158,6 +158,15 @@ class SeriesRun:
             if top is not None:
                 top.stop()
 
+    def series_cancelled(self, req):
+        """Cancel in a question: the series stops, and the disc isn't ripped. Once some of the disc is ripped, the
+        rest of it still is."""
+        log.info("Series: stopped, as you pressed Cancel%s", "." if req.early else "; the disc being ripped goes on.")
+        req.cancelled = True
+        if req.early:
+            self.stop.set()
+        self.series_btn.setChecked(False)
+
     def ask_other_disc(self, what: str, show: str, unnamed: bool) -> str:
         """The disc isn't one of the series: start it, or go back to the series? Closing the box goes back.
         "It is <show>" is only there when the disc has no name of its own to read."""

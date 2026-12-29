@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 
 from PySide6.QtCore import QObject, Signal
 
+from discrip.makemkv import MakeMKVError
 from discrip.pipeline import UI
 
 
@@ -40,6 +41,8 @@ class Request:
     args: tuple
     result: object = None
     done: threading.Event = field(default_factory=threading.Event)
+    early: bool = False           # asked before anything of the disc was ripped
+    cancelled: bool = False       # Cancel while Start a series is on: the disc isn't ripped (if asked early)
 
 
 class GuiUI(UI):
@@ -47,6 +50,7 @@ class GuiUI(UI):
 
     def __init__(self, bridge: Bridge, stop: threading.Event, interactive: bool = True):
         self.bridge, self.stop, self.interactive = bridge, stop, interactive
+        self.ripping = False                          # a title of the disc has been started
 
     def cancelled(self) -> bool:
         return self.stop.is_set()
@@ -54,11 +58,13 @@ class GuiUI(UI):
     def _ask(self, kind: str, *args):
         if not self.interactive or self.stop.is_set():
             return None
-        req = Request(kind, args)
+        req = Request(kind, args, early=not self.ripping)
         self.bridge.request.emit(req)
         while not req.done.wait(0.2):
             if self.stop.is_set():
                 return None
+        if req.cancelled and req.early:
+            raise MakeMKVError("Cancelled")
         return req.result
 
     def ask_titles(self, candidates, why):
@@ -106,6 +112,7 @@ class GuiUI(UI):
         self.bridge.rip_sizes.emit((now, after))
 
     def rip_started(self, label, index, total):
+        self.ripping = True
         self.bridge.rip_label.emit(f"Ripping {label}" + (f"  ({index}/{total})" if total > 1 else ""))
         self.bridge.rip_eta.emit(None)
         self.bridge.rip_progress.emit(0.0, "")
