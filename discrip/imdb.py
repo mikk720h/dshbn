@@ -301,8 +301,9 @@ def episode_titles(cache_dir: Path, show: str, season: int, year: int | None = N
 def search(cache_dir: Path, name: str, kind: str | None = None) -> list[ImdbTitle]:
     """Films/shows whose title (or original title) is exactly `name`, most voted first; [] when
     the index isn't there (yet). When there is none, `name` with its number written another way
-    ('Rocky 2' is Rocky II)."""
-    for spelling in (name, *other_numbers(name)):
+    ('Rocky 2' is Rocky II); then a show with 'The' in front ('Tudors' is The Tudors)."""
+    the = [f"The {name}"] if kind == "tv" and name and not name.lower().startswith("the ") else []
+    for spelling in (name, *other_numbers(name), *the):
         found = _search(cache_dir, spelling, kind)
         if found:
             return found

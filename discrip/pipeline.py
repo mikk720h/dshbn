@@ -1692,7 +1692,7 @@ def _series_session(cfg, ui, sc, store, session, same=False, follows=None):
             and any(series.same_show(v, session.show) for v in series.show_variants(sc.label)):
         log.info("'%s' is %s season %d: continuing the session (next episode %d)", sc.label, session.show,
                  session.season, session.next_episode)
-        return session, False
+        return _named_again(cfg, sc, store, session), False
     if session and same:                               # you said so when the disc went in (Start a series)
         return session, False
     if session:
@@ -1742,6 +1742,25 @@ def _series_session(cfg, ui, sc, store, session, same=False, follows=None):
     start = str(start if season == label_season else 1)
     first = ui.ask_text("First episode on this disc", start) or start
     return store.start(show, season, int(first) if first.isdigit() else 1), False
+
+
+def _named_again(cfg, sc, store, session):
+    """A session nothing was ripped into yet, whose show wasn't found when it began ('Tudors'), gets the name the
+    show is found under now ('The Tudors')."""
+    if session.discs or session.tmdb_id is not None:
+        return session
+    name = series.known_show(sc.label, cfg.tmdb.api_key, cfg)
+    if not name or name == session.show or not series.same_show(name, session.show):
+        return session
+    log.info("The show %r is %r: its season %d goes on under that name", session.show, name, session.season)
+    old = store.dir / session.file_name
+    new = store.start(name, session.season)
+    if not new.discs:
+        new.next_episode = session.next_episode
+        store.save(new)
+    if new.file_name != old.name:
+        old.unlink(missing_ok=True)
+    return new
 
 
 def _which_season(cfg, sc, show: str) -> tuple[int, int, str] | None:

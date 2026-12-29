@@ -2696,7 +2696,8 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         self._note_season_done(result)
         self._finishing_rip = True                       # an update that waits for the rip: not under its messages
         try:
-            self._finish_rip(result, error)
+            with self.questions_on_top():                # "Rip failed" too
+                self._finish_rip(result, error)
         finally:
             self._finishing_rip = False
         left = self._show_choice.take() if self._show_choice else None
@@ -2812,6 +2813,10 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
 
     # ------------------------------------------------------------------ dialogs requested by the core
     def on_request(self, req: Request):
+        with self.questions_on_top():                    # Start a series: in front of every other program
+            self._answer(req)
+
+    def _answer(self, req: Request):
         self.show_normal()
         try:
             if req.kind == "titles":

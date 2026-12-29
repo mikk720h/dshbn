@@ -5,15 +5,52 @@ because the disc is one of several. A film, or a disc of another series, is aske
 from __future__ import annotations
 
 import json
+import sys
+from contextlib import contextmanager
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QMessageBox, QPushButton
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QPushButton
 
+from discrip.gui.helpers import keep_on_top
 from discrip.logsetup import log
 
 TIP_OFF = ("Rip a whole series: press once, then only swap the discs. Each new disc starts by itself and asks the "
            "same as when you press Rip disc")
 TIP_ON = "Every disc of a series you put in starts by itself. Press to stop that; the disc being ripped goes on"
+
+
+class _OnTop(QObject):
+    """While it lives, every window with a question that opens is put in front of all other programs' windows,
+    and kept there: once a second it goes in front again, also when another window that stays on top covers it or
+    DiscRip was minimized."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.again)
+        self.timer.start(1000)
+        QApplication.instance().installEventFilter(self)
+
+    def stop(self):
+        QApplication.instance().removeEventFilter(self)
+        self.timer.stop()
+        self.deleteLater()
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Show and isinstance(obj, QDialog) and obj.isWindow() \
+                and not obj.windowFlags() & Qt.WindowStaysOnTopHint:
+            QTimer.singleShot(0, obj, self.again)              # once it is really there
+        return False
+
+    def again(self):
+        box = QApplication.activeModalWidget()
+        if not isinstance(box, QDialog) or QApplication.activePopupWidget() is not None:    # a list is open in it
+            return
+        if self.win.isMinimized() or not self.win.isVisible():   # the question goes away with its window
+            self.win.show_normal()
+        if sys.platform == "win32" or not box.windowFlags() & Qt.WindowStaysOnTopHint:
+            keep_on_top(box, True)
 
 
 class SeriesRun:
@@ -109,6 +146,17 @@ class SeriesRun:
             return False
         self.start_rip(series_only=True)
         return self.busy()
+
+    @contextmanager
+    def questions_on_top(self):
+        """What DiscRip asks in here stays in front of everything while Start a series is on: the disc started by
+        itself, so you may be busy with something else."""
+        top = _OnTop(self) if self.series_on else None
+        try:
+            yield
+        finally:
+            if top is not None:
+                top.stop()
 
     def ask_other_disc(self, what: str, show: str, unnamed: bool) -> str:
         """The disc isn't one of the series: start it, or go back to the series? Closing the box goes back.

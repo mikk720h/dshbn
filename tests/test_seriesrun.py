@@ -205,6 +205,30 @@ class SeriesButtonTests(unittest.TestCase):
         self.assertEqual(self.reopen(updated=False), [])          # you closed DiscRip yourself: off
         self.assertFalse(self.win.series_on)
 
+    def test_questions_stay_in_front_only_while_the_series_is_on(self):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QApplication
+        from discrip.gui.bridge import Request
+        from discrip.gui import seriesrun
+        win, top = self.win, []
+
+        def ask():
+            req = Request("confirm", ("Rip it?", True))
+            QTimer.singleShot(1500, lambda: QApplication.activeModalWidget().reject())
+            win.on_request(req)
+            self.assertTrue(req.done.is_set())
+        with mock.patch.object(seriesrun, "keep_on_top", lambda w, on: top.append((w.text(), on))), \
+                mock.patch.object(seriesrun.sys, "platform", "win32"), mock.patch.object(win, "start_rip"):
+            ask()
+            self.assertEqual(top, [])
+            win.series_btn.setChecked(True)
+            ask()
+            self.assertGreaterEqual(len(top), 2)                  # at once, and again a second later
+            self.assertEqual(set(top), {("Rip it?", True)})
+            count = len(top)
+            self.settle(1.3)
+            self.assertEqual(len(top), count)                     # answered: nothing is kept on top any more
+
     def press(self, wanted):
         """Answer the box with the button that starts with `wanted`."""
         def ex(box):

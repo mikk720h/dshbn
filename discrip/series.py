@@ -250,9 +250,10 @@ def _tmdb_show_match(api_key: str, show: str, fetch: Callable | None = None, lan
     except Exception as exc:  # noqa: BLE001 - optional, never fatal
         log.info("TMDB show lookup failed: %s", exc)
         return ""
-    for r in results[:5]:
-        if same_show(r.get("name") or "", show):
-            return r["name"]
+    for loose in (False, True):             # 'Tudors' is The Tudors, when no show is called just that
+        for r in results[:5]:
+            if same_show(r.get("name") or "", show, loose):
+                return r["name"]
     from discrip.lookup import tmdb_by_local_title     # sold under a Danish title
     for d in tmdb_by_local_title(api_key, show, "tv", fetch, langs):
         name = result_name(api_key, "tv", d, langs, fetch)
@@ -329,14 +330,18 @@ def known_show(label: str, api_key: str = "", cfg=None, fetch: Callable | None =
     return variants[0] if variants else ""
 
 
-def same_show(a: str, b: str) -> bool:
+def same_show(a: str, b: str, the: bool = True) -> bool:
     """'Kyle XY' and 'KyleXY' (labels differ from disc to disc) are the same show, and so are 'Himym'
-    and 'How I Met Your Mother' (a label of the show's initials, 4 letters or more)."""
+    and 'How I Met Your Mother' (a label of the show's initials, 4 letters or more), and 'Tudors' and
+    'The Tudors' (not with the=False)."""
     def key(s):
         return re.sub(r"[\W_]+", "", s or "").lower()
+
+    def bare(s):
+        return key(re.sub(r"^\W*the[\W_]+", "", s or "", flags=re.IGNORECASE))
     if not key(a):
         return False
-    if key(a) == key(b):
+    if key(a) == key(b) or the and key(b) and (bare(a) == key(b) or key(a) == bare(b)):
         return True
     from discrip.imdb import initials, same_title
     if same_title(a, b):                    # '2 Broke Girls' and 'Two Broke Girls'
@@ -1738,7 +1743,9 @@ def tmdb_search(api_key: str, kind: str, query: str, year: int | None = None, fe
     results = [r for r in search(True) if not_newer(r)]
     if year and not results:
         results = [r for r in search(False) if not_newer(r)]
-    exact = [r for r in results if any(same_show(r.get(n) or "", query) for n in names)]
+    exact = [r for r in results if any(same_show(r.get(n) or "", query, False) for n in names)]
+    if kind == "tv" and not exact:          # 'Tudors' is The Tudors, when no show is called just that
+        exact = [r for r in results if any(same_show(r.get(n) or "", query) for n in names)]
     fits = [r for r in exact if year_ok(r)]
     if year and fits:
         return fits[0]
