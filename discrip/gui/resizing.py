@@ -354,3 +354,59 @@ class FlowLayout(QLayout):
             x += hint.width() + self._gap
             line = max(line, hint.height())
         return y + line - rect.y()
+
+
+class DialogSizes(QObject):
+    """A window that opens as you left it: its size and its columns' widths (window_sizes.json)."""
+
+    FILE = "window_sizes.json"
+
+    def __init__(self, dialog: QWidget, name: str, folder: Path, headers: dict[str, QHeaderView]):
+        super().__init__(dialog)
+        self.dialog, self.name, self.path, self.headers = dialog, name, Path(folder) / self.FILE, headers
+        saved = self._load().get(name) or {}
+        self.kept = bool(saved.get("columns"))           # you have dragged a column before
+        size = saved.get("size") or []
+        if len(size) == 2 and all(isinstance(v, int) and v > 200 for v in size):
+            room = dialog.screen().availableGeometry()
+            dialog.resize(min(size[0], room.width()), min(size[1], room.height()))
+        for key, widths in (saved.get("columns") or {}).items():
+            h = headers.get(key)
+            if h is not None and isinstance(widths, list) and len(widths) == h.count():
+                for i, w in enumerate(widths):
+                    if isinstance(w, int) and w > 0:
+                        h.resizeSection(i, w)
+        for h in headers.values():
+            h.viewport().installEventFilter(self)
+        dialog.finished.connect(self.save)
+
+    def eventFilter(self, obj, event):
+        t = event.type()
+        if t == QEvent.MouseButtonPress:
+            self._before = self._widths()
+        elif t in (QEvent.MouseButtonRelease, QEvent.MouseButtonDblClick) and self._widths() != getattr(
+                self, "_before", None):
+            self.kept = True
+        return False
+
+    def _widths(self) -> dict:
+        return {k: [h.sectionSize(i) for i in range(h.count())] for k, h in self.headers.items()}
+
+    def _load(self) -> dict:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def save(self, *_):
+        data = self._load()
+        mine = {"size": [self.dialog.width(), self.dialog.height()]}
+        if self.kept:
+            mine["columns"] = self._widths()
+        data[self.name] = mine
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        except OSError:
+            pass

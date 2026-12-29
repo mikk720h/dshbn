@@ -461,6 +461,10 @@ class Session:
             self.next_episode = max(self.next_episode, max(episodes) + 1)
 
 
+ARCHIVE_DAYS = 14                      # a season not touched for this long, and not the current one, is put away
+_archive_read: dict = {}               # the archive as last read, so it is only read again when it has changed
+
+
 class SessionStore:
     """sessions/<Show>-S<season>.json, plus sessions/active.json naming the current one."""
 
@@ -477,10 +481,61 @@ class SessionStore:
         try:
             return Session(**json.loads((self.dir / file_name).read_text(encoding="utf-8")))
         except (OSError, ValueError, TypeError):
+            pass
+        try:
+            put_away = self._archived().get(file_name)
+            return Session(**put_away) if put_away else None
+        except TypeError:
             return None
 
     def save(self, session: Session) -> None:
         self._write(self.dir / session.file_name, asdict(session))
+        self._take_out(session.file_name)
+
+    # -- the seasons put away: one file for all of them, read as one, instead of a file each
+    ARCHIVE = "archive.json"
+
+    def _archived(self) -> dict[str, dict]:
+        path = self.dir / self.ARCHIVE
+        try:
+            stamp = path.stat()
+            key = (str(path), stamp.st_mtime_ns, stamp.st_size)
+            if _archive_read.get("key") != key:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                _archive_read.update(key=key, text=json.dumps(data if isinstance(data, dict) else {}))
+            return json.loads(_archive_read["text"])
+        except (OSError, ValueError):
+            return {}
+
+    def _take_out(self, file_name: str) -> None:
+        """The season is used again (or gone): it has its own file."""
+        put_away = self._archived()
+        if put_away.pop(file_name, None) is not None:
+            self._write(self.dir / self.ARCHIVE, put_away)
+
+    def put_away(self, days: float = ARCHIVE_DAYS) -> int:
+        """Seasons that ended and weren't touched for `days` go into the archive. Returns how many."""
+        now = self.active()
+        put_away, moved = self._archived(), []
+        if not put_away and (self.dir / self.ARCHIVE).exists() and (self.dir / self.ARCHIVE).stat().st_size > 4:
+            return 0                                     # it can't be read: never write over it
+        for p in self.dir.glob("*-S*.json"):
+            try:
+                if (now and p.name == now.file_name) or time.time() - p.stat().st_mtime < days * 86400:
+                    continue
+                data = json.loads(p.read_text(encoding="utf-8"))
+                if Session(**data).file_name != p.name:
+                    continue
+            except (OSError, ValueError, TypeError):
+                continue
+            put_away[p.name] = data
+            moved.append(p)
+        if moved:
+            self._write(self.dir / self.ARCHIVE, put_away)
+            if set(self._archived()) >= {p.name for p in moved}:           # safely in: the single files go
+                for p in moved:
+                    p.unlink(missing_ok=True)
+        return len(moved)
 
     def start(self, show: str, season: int, first_episode: int | None = None, year: int | None = None) -> Session:
         s = self.load(Session(show, season).file_name) or Session(show, season, year=year)
@@ -507,19 +562,27 @@ class SessionStore:
         was_active = (a := self.active()) is not None and a.file_name == session.file_name
         old_file = self.dir / session.file_name
         new_file = self.dir / Session(show, season).file_name
-        if new_file != old_file and new_file.exists():
+        if new_file != old_file and (new_file.exists() or new_file.name in self._archived()):
             raise ValueError(f"A session for {show} season {season} already exists; end this one and start "
                              f"that one instead")
         session.show, session.season = show, season
         self.save(session)
         if old_file != new_file:
             old_file.unlink(missing_ok=True)
+            self._take_out(old_file.name)
         if was_active:
             self._write(self.dir / "active.json", {"file": session.file_name})
         return session
 
     def all(self) -> list[Session]:
-        return [s for p in sorted(self.dir.glob("*-S*.json")) if (s := self.load(p.name))]
+        names = {p.name for p in self.dir.glob("*-S*.json")}
+        out = {n: s for n in names if (s := self.load(n))}
+        for n, data in self._archived().items():
+            try:
+                out.setdefault(n, Session(**data))
+            except TypeError:
+                pass
+        return [out[n] for n in sorted(out)]
 
 
 # --------------------------------------------------------------------------- episode planning

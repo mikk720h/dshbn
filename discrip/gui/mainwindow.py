@@ -283,6 +283,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         self.self_update_timer = QTimer(self)
         self.self_update_timer.timeout.connect(lambda: self.look_for_update())
         self.self_update_timer.start(3 * 3600 * 1000)          # and every 3 hours
+        QTimer.singleShot(4000, self._put_shows_away)
         QTimer.singleShot(3000, self._prune_posters)            # posters older than a day go
         if cfg.imdb.enabled:                                    # IMDb data files, in the background
             QTimer.singleShot(20000, lambda: __import__("discrip.imdb").imdb.ensure_index(self.cfg.cache_dir))
@@ -747,6 +748,16 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         self._notes.show()
         self._notes.raise_()
         self._notes.activateWindow()
+
+    def _put_shows_away(self):
+        """Seasons that ended a while ago go into one archive file, so DiscRip has less to read."""
+        try:
+            n = self._store().put_away()
+        except Exception as exc:  # noqa: BLE001 - only tidying
+            log.debug("sessions weren't put away: %s", exc)
+            return
+        if n:
+            log.info("%d finished season%s put away (still there when you continue the show)", n, "s" if n > 1 else "")
 
     def show_discrip_notes(self):
         """DiscRip's own notes to you, beside your notepad."""
@@ -2925,7 +2936,8 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
                 req.result = d.answer() if said else None
             elif req.kind == "review":
                 plans, show, naming, first, session = req.args
-                d = EpisodeReviewDialog(plans, show, naming, first, session, parent=self)
+                d = EpisodeReviewDialog(plans, show, naming, first, session, parent=self,
+                                        state_dir=self.cfg.state_dir)
                 if self._disc is not None:
                     self._disc["reviewing"] = True
                     self._refresh_new()
@@ -4639,6 +4651,24 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         """Finished before this time ('YYYY-MM-DD HH:MM:SS', like Job.finished) = folded away."""
         return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - self.FOLD_DAYS * 86400))
 
+    def _follow_encode(self, jobs):
+        """The queue scrolls to the encode that has just begun (not while you're in the list yourself)."""
+        r = next((r for r, j in enumerate(jobs) if j.status == RUNNING and not j.stage), None)
+        now = jobs[r].id if r is not None else None
+        if now == getattr(self, "_followed", None):
+            return
+        table = self.queue_table
+        if r is None:
+            return
+        if table.underMouse() or table.verticalScrollBar().isSliderDown():
+            return                                       # tried again at the next look
+        self._followed = now
+        if table.isRowHidden(r):                         # its season is on one line
+            r = next((top for top, rows in self._folded.items() if r in rows), r)
+        item = table.item(r, 0)
+        if item is not None and not table.isRowHidden(r):
+            table.scrollToItem(item)
+
     def _filter_queue(self):
         """The search box, the status menu or the folding changed."""
         self._fill_queue_table(list(self.queue.jobs))
@@ -4697,6 +4727,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         jobs = list(self.queue.jobs)
         self._check_away(jobs)
         self._fill_queue_table(jobs)
+        self._follow_encode(jobs)
         left = sum(j.status in (PENDING, RUNNING) for j in jobs)
         self.tabs.setTabText(self.tabs.indexOf(self.queue_table.parentWidget()),
                              f"Encode queue · {left}" if left else "Encode queue")
@@ -4951,7 +4982,8 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
                                           AP_SOURCE_FILE: e["source_file"]})
                 plans.append(series.EpisodePlan(t, True, e["season"], e["episode"], e.get("episode_title", ""),
                                                 e.get("kind", "episode"), "unattended rip"))
-            dlg = EpisodeReviewDialog(plans, s.show, self.cfg.series.naming, series.first_number(plans, 1), s, self)
+            dlg = EpisodeReviewDialog(plans, s.show, self.cfg.series.naming, series.first_number(plans, 1), s, self,
+                                      self.cfg.state_dir)
             dlg.setWindowTitle(f"Review {entry.get('label', '')}")
             if dlg.exec() != QDialog.Accepted:
                 continue

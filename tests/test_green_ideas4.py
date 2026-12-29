@@ -9,9 +9,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from discrip import handbrake, jobqueue, libcheck, power, proc
+from discrip import handbrake, jobqueue, libcheck, pipeline, power, proc, series
 from discrip.jobqueue import DONE, FAILED, PENDING, Job
 from tests.test_pipeline import PRESET, Base
+from tests.test_window_fit import WindowFitTests as _Window
 
 GPU = {"PresetName": "GPU", "VideoEncoder": "nvenc_h265_10bit", "VideoOptionExtra": "cq=1", "FileFormat": "av_mkv",
        "AudioLanguageList": ["any"], "AudioTrackSelectionBehavior": "all", "SubtitleLanguageList": ["any"],
@@ -194,7 +195,116 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(store, {})
 
 
-del EncodeBase, Base
+class OnTopTests(Base):
+    def test_what_needs_you_is_on_top(self):
+        jobs = [self.queue.add(Job(f"{c}.mkv", f"{c}.mkv", "p", "n", label=c, created=f"2026-12-29 10:00:0{i}"))
+                for i, c in enumerate("abcd")]
+        self.queue.update(jobs[2], status=FAILED)
+        self.queue.update(jobs[3], status=jobqueue.HELD)
+        self.assertEqual([j.label for j in self.queue.jobs], list("cdab"))
+        self.queue.update(jobs[3], status=PENDING)
+        self.assertEqual([j.label for j in self.queue.jobs], list("cabd"))
+        self.queue.retry_failed()
+        self.assertEqual([j.label for j in self.queue.jobs], list("abcd"))
+
+
+class ArchiveTests(Base):
+    def test_finished_shows_are_put_away_and_come_back(self):
+        store = series.SessionStore(self.cfg.state_dir)
+        for n in (1, 2, 3):
+            s = store.start("Firefly", n)
+            s.record_disc(f"k{n}", f"FF_S{n}", [1, 2])
+            store.save(s)
+        old = time.time() - 40 * 86400
+        for p in store.dir.glob("*-S*.json"):
+            os.utime(p, (old, old))
+        before = [s.file_name for s in store.all()]
+        self.assertEqual(store.put_away(), 2)                         # not the current one
+        self.assertEqual(len(list(store.dir.glob("*-S*.json"))), 1)
+        self.assertEqual([s.file_name for s in store.all()], before)
+        again = store.start("Firefly", 1)
+        self.assertEqual(list(again.discs), ["k1"])
+        self.assertEqual(len(store.all()), 3)
+        again.next_episode = 9
+        store.save(again)
+        self.assertEqual(store.load(again.file_name).next_episode, 9)
+        with self.assertRaises(ValueError):
+            store.rename(again, "Firefly", 2)
+        self.assertEqual(store.put_away(), 1)                         # season 3, now that 1 is the current one
+
+    def test_an_archive_that_cannot_be_read_is_left_alone(self):
+        store = series.SessionStore(self.cfg.state_dir)
+        store.start("Firefly", 1)
+        store.start("Firefly", 2)
+        (store.dir / "archive.json").write_text("{broken")
+        self.assertEqual(store.put_away(days=-1), 0)
+        self.assertEqual((store.dir / "archive.json").read_text(), "{broken")
+        self.assertEqual(len(store.all()), 2)
+
+
+class YearSearchTests(unittest.TestCase):
+    def test_year(self):
+        self.assertEqual(pipeline.name_and_year("Heat 1995"), ("Heat", 1995))
+        self.assertEqual(pipeline.name_and_year("Heat (1995)"), ("Heat", 1995))
+        for no in ("1917", "Blade Runner 2049", "Heat", "Apollo 13"):
+            self.assertIsNone(pipeline.name_and_year(no), no)
+
+    def search(self, query, found):
+        cfg = SimpleNamespace(tmdb=SimpleNamespace(api_key="k"), imdb=SimpleNamespace(enabled=False),
+                              behavior=SimpleNamespace(naming="{title} ({year})"), languages=SimpleNamespace(audio=[]))
+        with mock.patch.object(series, "tmdb_candidates", lambda key, kind, q, *a, **k: [dict(f) for f in found.get(q.strip(), [])]), \
+                mock.patch("discrip.lookup._langs", lambda cfg: []):
+            return [(c["name"], c["year"]) for c in pipeline.film_candidates(cfg, query)]
+
+    def test_only_that_year(self):
+        heat = [{"id": i, "name": "Heat", "year": y} for i, y in enumerate((2013, 1995, 1986))]
+        self.assertEqual(self.search("Heat 1995", {"Heat": heat}), [("Heat", 1995)])
+        self.assertIn(("Heat", 1950), self.search("Heat 1950", {"Heat": heat}))      # none: as you typed it
+        ww = [{"id": 1, "name": "Wonder Woman 1984", "year": 2020}]
+        self.assertEqual(self.search("Wonder Woman 1984", {"Wonder Woman 1984": ww,
+                                                           "Wonder Woman": [{"id": 2, "name": "Wonder Woman", "year": 1984}]})[0],
+                         ("Wonder Woman 1984", 2020))
+
+
+class WindowTests(_Window):
+    def test_the_queue_follows_the_encode(self):
+        win = self.open()
+        win.worker.stop()
+        for i in range(60):
+            win.queue.jobs.append(Job(f"{i}", f"/m/Film {i}.mkv", "p", "n", label=f"Film {i}"))
+        win.queue.jobs[50].status = "running"
+        with mock.patch.object(win.queue_table, "scrollToItem") as scroll:
+            win.refresh_queue()
+            win.refresh_queue()
+        self.assertEqual(scroll.call_count, 1)
+        self.assertEqual(scroll.call_args.args[0].row(), 50)
+        win.queue.jobs[50].status = DONE
+
+    def test_the_review_opens_as_you_left_it(self):
+        from discrip.gui.dialogs import EpisodeReviewDialog
+        from tests.test_green_ideas3 import plans_of
+        for p in (plans := plans_of(45, 45)):
+            p.title.source_file = "1.mpls"
+
+        def show():
+            return EpisodeReviewDialog(plans, "Show", "{show} {episode}", 1, state_dir=self.dir)
+        d = show()
+        d.resize(700, 444)
+        d.reject()
+        d = show()
+        self.assertEqual((d.width(), d.height()), (700, 444))
+        d.tree.header().resizeSection(3, 321)
+        d._sizes.kept = True                                          # as a drag does
+        d.reject()
+        d = show()
+        self.assertEqual(d.tree.columnWidth(3), 321)
+        d._renumber()
+        self.assertEqual(d.tree.columnWidth(3), 321)
+
+
+for _n in [n for n in dir(_Window) if n.startswith("test_")]:
+    setattr(WindowTests, _n, None)
+del EncodeBase, Base, _Window
 
 if __name__ == "__main__":
     unittest.main()

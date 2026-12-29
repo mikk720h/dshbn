@@ -25,6 +25,7 @@ from discrip.naming import long_path, unique_path
 from discrip.tools import Toolset
 
 PENDING, RUNNING, DONE, FAILED, HELD = "pending", "running", "done", "failed", "held"
+NEEDS_YOU = (FAILED, HELD)
 
 
 @dataclass
@@ -128,6 +129,8 @@ class EncodeQueue:
                 pass
         with self._lock:
             self.jobs.append(job)
+            if job.status in NEEDS_YOU:
+                self._place(job, "")
             self.save()
             self._changed.notify_all()
         log.info("Queued encode: %s", job.label or Path(job.dst).name)
@@ -139,10 +142,27 @@ class EncodeQueue:
 
     def update(self, job: Job, **changes) -> None:
         with self._lock:
+            was = job.status
             for k, v in changes.items():
                 setattr(job, k, v)
+            if job.status != was:
+                self._place(job, was)
             self.save()
             self._changed.notify_all()
+
+    def _place(self, job: Job, was: str) -> None:
+        """What needs you is on top: an encode that failed or waits for an answer goes there by itself, and back among
+        the others, by when it was added, once it is going again."""
+        if (job.status in NEEDS_YOU) == (was in NEEDS_YOU) or not any(j is job for j in self.jobs):
+            return
+        rest = [j for j in self.jobs if j is not job]
+        if job.status in NEEDS_YOU:
+            at = next((i for i, j in enumerate(rest) if j.status not in NEEDS_YOU), len(rest))
+        elif job.status == PENDING:
+            at = next((i for i, j in enumerate(rest) if j.status == PENDING and j.created > job.created), len(rest))
+        else:
+            return
+        self.jobs[:] = [*rest[:at], job, *rest[at:]]
 
     def in_turn(self, shortest_first: bool = False) -> list[Job]:
         """The waiting encodes in the order they will run: as listed, or the shortest first (what you moved
@@ -202,6 +222,7 @@ class EncodeQueue:
             failed = [j for j in self.jobs if j.status == FAILED]
             for j in failed:
                 j.status, j.error, j.unstuck, j.by_processor = PENDING, "", False, False
+                self._place(j, FAILED)
             self.save()
             self._changed.notify_all()
             return len(failed)

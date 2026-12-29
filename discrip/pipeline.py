@@ -2936,7 +2936,27 @@ def by_length(cfg: Config, found: list[dict], case: int, fetch=None, limit: int 
     return (fit + [c for c in found if not c.get("minutes")] if fit else found)[:limit]
 
 
-def film_candidates(cfg: Config, query: str, fetch=None, minutes: int | None = None) -> list[dict]:
+def name_and_year(query: str) -> tuple[str, int] | None:
+    """'Heat 1995' or 'Heat (1995)' -> ('Heat', 1995); None without a year at the end ('Blade Runner 2049')."""
+    m = re.match(r"^(.*\S)[\s,]+\(?((?:18|19|20)\d\d)\)?$", (query or "").strip())
+    if not m or int(m[2]) > time.localtime().tm_year + 1 or not any(c.isalnum() for c in m[1]):
+        return None
+    return m[1].rstrip(" ,"), int(m[2])
+
+
+def _films_of_year(cfg: Config, query: str, minutes: int | None, fetch) -> list[dict]:
+    """Wrong film, "Heat 1995": only the films called that from that year. [] when there are none, or when the number
+    is part of a film's own name ("Wonder Woman 1984")."""
+    name, year = name_and_year(query)
+    if any(str(year) in c["name"] and not c.get("mark") for c in film_candidates(cfg, f"{name} {year} ", fetch, minutes,
+                                                                                 by_year=False)):
+        return []
+    return [c for c in film_candidates(cfg, name, fetch, minutes, by_year=False, limit=40)
+            if c["year"] == year and not c.get("mark")]
+
+
+def film_candidates(cfg: Config, query: str, fetch=None, minutes: int | None = None, by_year: bool = True,
+                    limit: int = 8) -> list[dict]:
     """The Wrong film list for a name (or an IMDb number / link, or a TMDB link): TMDB's films, else IMDb's (its data
     files: no posters), and last the name just as you typed it (marked "typed"), so a film nobody
     lists can still be named. [{"id", "name", "year", "original", "poster_path", "overview", "imdb"?}]
@@ -2962,18 +2982,21 @@ def film_candidates(cfg: Config, query: str, fetch=None, minutes: int | None = N
                                                       "that it is a series (or pick Series in Mode)")
             if shows:
                 return shows
+    elif by_year and name_and_year(query) and (of_year := _films_of_year(cfg, query, minutes, fetch)):
+        return of_year
     else:
-        found = series.tmdb_candidates(cfg.tmdb.api_key, "movie", query, fetch, limit=20 if minutes else 8,
+        found = series.tmdb_candidates(cfg.tmdb.api_key, "movie", query, fetch, limit=max(limit, 20 if minutes else 8),
                                        langs=_langs(cfg))
     if not found and cfg.imdb.enabled:
-        hits = [t for t in imdb.search(cfg.cache_dir, query, "movie")][:40 if minutes else 8] if not m else []
+        hits = [t for t in imdb.search(cfg.cache_dir, query, "movie")][:40 if minutes else limit] if not m else []
         found = [{"id": None, "name": t.title, "year": t.year, "original": "", "poster_path": "",
                   "overview": f"IMDb · {t.minutes} min" if t.minutes else "IMDb", "imdb": t.imdb_id,
                   "minutes": t.minutes} for t in hits]
     if minutes and not m:
         found = by_length(cfg, found, minutes, fetch)
     if not m:
-        _, name, year = movie_name(cfg.behavior.naming, override=query)
+        typed = name_and_year(query) if by_year and not found else None
+        _, name, year = movie_name(cfg.behavior.naming, override="{} ({})".format(*typed) if typed else query)
         if not any(c["name"].casefold() == name.casefold() and (not year or c["year"] == year) for c in found):
             found.append({"id": None, "name": name, "year": year, "original": "", "poster_path": "",
                           "overview": "Just as you typed it", "mark": "typed"})

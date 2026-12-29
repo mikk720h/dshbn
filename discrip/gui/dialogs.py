@@ -271,7 +271,8 @@ class EpisodeReviewDialog(QDialog):
 
     COL_RIP, COL_EP, COL_TITLE, COL_NAME, COL_LEN, COL_PL, COL_NOTE = range(7)
 
-    def __init__(self, plans, show: str, naming: str, first_episode: int, session=None, parent=None):
+    def __init__(self, plans, show: str, naming: str, first_episode: int, session=None, parent=None,
+                 state_dir=None):
         super().__init__(parent)
         self.plans, self.show_name, self.naming, self.session = plans, show, naming, session
         self.setWindowTitle(f"Review episodes — {show}")
@@ -344,6 +345,14 @@ class EpisodeReviewDialog(QDialog):
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
         self._fill()
+        self._sizes = None
+        if state_dir is not None:
+            from discrip.gui.resizing import DialogSizes
+            headers = {"episodes": self.tree.header()}
+            if self.season_list is not None:
+                headers["season"] = self.season_list.header()
+            self._sizes = DialogSizes(self, "review" if self.season_list is None else "review with list", state_dir,
+                                      headers)
 
     def _season_list(self):
         """TMDB's (or IMDb's) list of the season, beside the disc's own: the names and lengths to compare
@@ -407,6 +416,8 @@ class EpisodeReviewDialog(QDialog):
             self.tree.addTopLevelItem(it)
         self._filling = False
         self._refresh_names()
+        if getattr(self, "_sizes", None) and self._sizes.kept:
+            return                                       # your own column widths stay
         for c in range(7):
             self.tree.resizeColumnToContents(c)
         self.tree.setColumnWidth(self.COL_TITLE, max(220, self.tree.columnWidth(self.COL_TITLE)))
