@@ -18,7 +18,12 @@ change only takes effect after DiscRip is restarted.
   3. **Big, the 2nd number** (0.7.3.1 → 0.8.0): a room torn down and built anew, or a new front door: the owner
      never uses DiscRip in the same way again. "Start a series", the e-mail when it's done and
      taking out Watch were big.
-  4. **Unsure? Always the smaller one.** Tell the owner which size you chose and why.
+  4. **Unsure? Always the smaller one.** Tell the owner which size you chose and why. Cases already settled:
+     - a new choice inside something that is there: small; a new thing of its own: medium;
+     - a fix is always small, however bad the mistake or long the work; so are changes nobody can see;
+     - something DiscRip now does by itself: medium, or big if the owner no longer has to do it (finding film names);
+     - DiscRip does something differently: small if it only makes the result more right, medium if it gives
+       something new.
   5. **Removing something** has the size of the thing removed.
   6. **A pile is one update.** When the owner says yes to several things (like 20 ideas from the ideas list), start
      on the first at once, but leave the number alone until the whole pile is done. Then raise it once, by the
