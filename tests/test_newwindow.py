@@ -446,10 +446,9 @@ eject_when_done = false
         dst.parent.mkdir(parents=True)
         dst.write_bytes(b"x" * 1024 ** 2)
         job = win.queue.add(Job(str(raw), str(dst), "", "My Preset", expected_duration=5520,
-                                label="Flagermusen (1966)"))
+                                label="Flagermusen (1966)", status=DONE))       # or the encoder starts on it
         self.assertEqual(job.raw_size, 4 * 1024 ** 2)            # kept for when the raw file is deleted
         raw.unlink()
-        job.status = DONE
         win.refresh_queue()
         cols = win.QUEUE_COLUMNS
         r = win.queue_table.rowCount() - 1
