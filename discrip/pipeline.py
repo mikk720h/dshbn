@@ -1190,7 +1190,7 @@ def _what_kind(cfg: Config, sc, session, requested: str):
                                show=session.show if session else "")
     if session is not None and guess.mode == "series" and requested == "auto" and not _unnamed(sc):
         from discrip import whatkind
-        guess = whatkind.film_meanwhile(cfg, sc, session) or guess
+        guess = whatkind.film_meanwhile(cfg, sc, session) or whatkind.maybe_film(short, sc, session, guess)
     return guess, short, limit
 
 
@@ -1370,7 +1370,10 @@ def _rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipO
         if mode == "series":
             if limit:
                 log.info("'%s' holds short episodes: titles from %s on count as episodes", sc.label, fmt_duration(limit))
-            return _rip_series(short, tools, queue, opts, ui, sc, extra, store, session, db_client)
+            result = _rip_series(short, tools, queue, opts, ui, sc, extra, store, session, db_client)
+            if result.skipped == "cancelled in review":
+                store.back_to(session)
+            return result
         return _rip_movie(cfg, tools, queue, opts, ui, sc, extra)
 
 
@@ -1789,7 +1792,9 @@ def _series_session(cfg, ui, sc, store, session, same=False, follows=None):
     guessed = coming or series.known_show(sc.label, cfg.tmdb.api_key, cfg)
     if hasattr(ui, "ask_series"):                    # the window: all of it in one question
         found = _which_season(cfg, sc, guessed) if guessed and named_season is None else None
-        answer = ui.ask_series(guessed, found[0] if found else named_season or 1, found[1] if found else 1,
+        begun = store.load(series.Session(guessed, named_season).file_name) if guessed and named_season else None
+        answer = ui.ask_series(guessed, found[0] if found else named_season or 1,
+                               found[1] if found else begun.next_episode if begun else 1,
                                f"The episode lengths fit season {found[0]}, says {found[2]}." if found else "")
         if answer:
             return store.start(answer[0], answer[1], answer[2]), False

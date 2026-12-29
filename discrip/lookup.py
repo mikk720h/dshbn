@@ -209,6 +209,16 @@ def find_movie(cfg, query: str, duration: int | None = None, fetch=None) -> Foun
         found = best(_local_movies(cfg.tmdb.api_key, query, fetch, _langs(cfg)), duration)
         if found:
             log.info("%r is what %s (%s) is called in one of your languages", query, found.name, found.year or "?")
+    if not found and duration:                      # a code at the end of the disc's name: only with the right length
+        from discrip.naming import without_code
+        shorter = without_code(query)
+        found = find_movie(cfg, shorter, duration, fetch) if shorter else None
+        if found and not fits(found.minutes, duration):
+            found = None
+        if found:
+            found.clue = "region"
+            log.info("%r is %s (%s): the last word is a code, not part of the title", query, found.name,
+                     found.year or "?")
     if found and duration and not found.minutes:
         found.clue = "no length"
     return found

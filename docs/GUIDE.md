@@ -547,6 +547,10 @@ When the disc's name is a film on TMDB or IMDb, and one of its long titles is as
 film without asking, whatever series is on. The series' own discs, and discs that name a season or a disc number,
 stay the series.
 
+A code at the end of the disc's name isn't part of the title (`THE_WORLDS_END_G55` is *The World's End*). When no film
+is found and the disc has a title as long as a film, you are asked instead of its extras being taken for episodes.
+When you cancel in the episode review, the series you were ripping before stays on.
+
 ### The film's length, and films on two discs
 Before a film is ripped, its main title is compared with the film's runtime on TMDB (IMDb when TMDB doesn't
 know it):
