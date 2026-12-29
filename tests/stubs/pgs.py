@@ -33,3 +33,27 @@ def make_sup(events: int, *, start: float = 10.0, every: float = 4.0, show: floa
         clear = struct.pack(">HHBHBBBB", 1920, 1080, 0x10, i, 0x00, 0, 0, 0)
         data += _segment(0x16, t + show, clear) + _segment(0x80, t + show, b"")
     return bytes(data)
+
+
+def picture_sup(width: int, height: int, pixels: bytes, palette: dict[int, int], start: float = 1.0) -> bytes:
+    """One line whose picture is `pixels` (a palette index each); palette: index -> brightness (16-235)."""
+    rle = bytearray()
+    for y in range(height):
+        row, x = pixels[y * width:(y + 1) * width], 0
+        while x < width:
+            c, n = row[x], 1
+            while x + n < width and row[x + n] == c and n < 63:
+                n += 1
+            rle += bytes([0, n]) if c == 0 else bytes([0, 0x80 | n, c])
+            x += n
+        rle += b"\x00\x00"
+
+    def seg(kind, body, at):
+        return b"PG" + int(at * 90000).to_bytes(4, "big") + bytes(4) + bytes([kind]) + len(body).to_bytes(2, "big") + body
+    size = (1920).to_bytes(2, "big") + (1080).to_bytes(2, "big")
+    pcs = size + b"\x10\x00\x00\x80\x00\x00\x01" + b"\x00\x00\x00\x00" + (100).to_bytes(2, "big") + (900).to_bytes(2, "big")
+    pds = b"\x00\x00" + b"".join(bytes([k, y, 128, 128, 255]) for k, y in palette.items())
+    whole = width.to_bytes(2, "big") + height.to_bytes(2, "big") + bytes(rle)
+    ods = b"\x00\x00\x00\xc0" + len(whole).to_bytes(3, "big") + whole
+    return (seg(0x16, pcs, start) + seg(0x14, pds, start) + seg(0x15, ods, start) + seg(0x80, b"", start)
+            + seg(0x16, size + b"\x10\x00\x01\x00\x00\x00\x00", start + 2) + seg(0x80, b"", start + 2))

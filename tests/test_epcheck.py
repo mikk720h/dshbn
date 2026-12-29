@@ -287,6 +287,25 @@ class VobSubTests(unittest.TestCase):
         self.assertAlmostEqual(pics[0].start, 14.48)
         self.assertEqual(set(pics[0].pixels), {0})     # all text
 
+    def test_a_blu_ray_picture_keeps_the_letters_not_their_edge(self):
+        from tests.stubs.pgs import picture_sup
+        px = bytes([0, 0, 0, 0, 0,
+                    2, 2, 2, 2, 0,
+                    2, 1, 1, 2, 0])                    # 1 = white letter, 2 = its black edge
+        got = vobsub.sup_pictures(picture_sup(5, 3, px, {1: 235, 2: 16}, 3.5))
+        self.assertEqual([(p.start, p.width, p.height, p.pixels) for p in got],
+                         [(3.5, 5, 1, bytes([255, 0, 0, 255, 255]))])
+
+    def test_the_length_of_an_mp4(self):
+        box = lambda kind, body: (8 + len(body)).to_bytes(4, "big") + kind + body    # noqa: E731
+        mvhd = bytes(12) + (1000).to_bytes(4, "big") + (3063400).to_bytes(4, "big") + bytes(80)
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "S2.E4.mp4"
+            f.write_bytes(box(b"ftyp", b"isom") + box(b"mdat", bytes(50)) + box(b"moov", box(b"mvhd", mvhd)))
+            self.assertEqual(epcheck.file_length(None, f), 3063)
+            f.write_bytes(b"not a video")
+            self.assertEqual(epcheck.file_length(None, f), 0)
+
     def test_idx_palette_and_times(self):
         pal, entries = vobsub.parse_idx("palette: ff0000, 00ff00\ntimestamp: 01:02:03:004, filepos: 00001800\n")
         self.assertEqual(pal[:2], [(255, 0, 0), (0, 255, 0)])

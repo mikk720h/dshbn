@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import tempfile
 import threading
 import time
@@ -172,6 +173,11 @@ def subtitle_text(mkvmerge, path: Path, langs: tuple[str, ...] = ("dan", "eng"),
                     text = vobsub.read_text(vobsub.pictures(*got), "dan" if lang == "dan" else "eng")
                     if text.strip():
                         return text
+            elif "PGS" in codec:
+                text = vobsub.read_text(vobsub.sup_pictures(vobsub.extract_sup(mkvmerge, path, t["id"], work)),
+                                        "dan" if lang == "dan" else "eng")
+                if text.strip():
+                    return text
             elif "SUBRIP" in codec or "SRT" in codec or "TEXT" in codec:
                 from discrip.tracknames import mkvtoolnix_tool
                 src = path
@@ -382,11 +388,54 @@ def check(cfg, tools, files: list[Path], fetch: Callable | None = None,
         src = (sources or {}).get(f)
         return src if src and src.is_file() else f
     base, eng = cached_reader(cfg, tools.mkvmerge), cached_reader(cfg, tools.mkvmerge, "eng")
+    # a file's own length first: the queue's is of what was ripped, and names may have been changed outside it
+    lengths = {**(lengths or {}), **{f: n for f in (*files, *rest) if (n := file_length(tools.mkvmerge, at(f)))}}
     if found.runtimes:                             # numbered as on the discs
         minutes = {i: m for i, m in enumerate(found.runtimes, 1) if m}
     verdicts = check_files(files, summ, lambda f: base(at(f)), progress, rest, lambda f: eng(at(f)), lengths, minutes,
                            _exact_lengths(cfg, show_dir, season), found.discs)
     return verdicts, titles
+
+
+def file_length(mkvmerge, path: Path) -> int:
+    """How long a video file runs, in seconds (0: can't be told)."""
+    try:
+        if path.suffix.lower() in (".mp4", ".m4v"):
+            return _mp4_length(path)
+        from discrip.verify import probe
+        got = probe(path, mkvmerge, None) if path.is_file() else None
+        return round(got.duration or 0) if got else 0
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        log.debug("%s: length not read: %s", path.name, exc)
+        return 0
+
+
+def _mp4_length(path: Path) -> int:
+    """The length an .mp4 gives in its header (moov/mvhd)."""
+    with path.open("rb") as f:
+        end = f.seek(0, 2)
+        pos = 0
+        while pos + 8 <= end:
+            f.seek(pos)
+            head = f.read(16)
+            size, kind, skip = int.from_bytes(head[:4], "big"), head[4:8], 8
+            if size == 1:
+                size, skip = int.from_bytes(head[8:16], "big"), 16
+            if size == 0:
+                size = end - pos
+            if size < skip:
+                break
+            if kind == b"moov":
+                pos, end = pos + skip, pos + size
+                continue
+            if kind == b"mvhd":
+                f.seek(pos + skip)
+                b = f.read(32)
+                scale, long = (b[20:24], b[24:32]) if b[0] == 1 else (b[12:16], b[16:20])
+                per = int.from_bytes(scale, "big")
+                return round(int.from_bytes(long, "big") / per) if per else 0
+            pos += size
+    return 0
 
 
 def _exact_lengths(cfg, show_dir: Path, season: int) -> dict[int, list[int]]:
