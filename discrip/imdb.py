@@ -89,6 +89,15 @@ def other_numbers(title: str, limit: int = 8) -> list[str]:
     return [t for t in dict.fromkeys(out) if t != title.replace("_", " ").strip()][:limit] if title else []
 
 
+def other_and(title: str) -> list[str]:
+    """The title with its "and" written the other way: 'Ernest and Celestine' -> ['Ernest & Celestine'] (a disc's
+    label can't hold an "&"). [] when it has neither."""
+    if "&" in (title or ""):
+        return [re.sub(r"\s*&\s*", " and ", title).strip()]
+    out = re.sub(r"(?<=[ _])and(?=[ _])", "&", title or "", flags=re.IGNORECASE)
+    return [out] if out != (title or "") else []
+
+
 def same_title(a: str, b: str) -> bool:
     """The same name, however its numbers are written ('2 Broke Girls' and 'Two Broke Girls')."""
     return bool(key(a)) and key(b) in {key(a), *map(key, other_numbers(a))}

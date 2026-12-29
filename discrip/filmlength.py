@@ -84,9 +84,10 @@ def check(cfg, sc, pick, name: str, year: int | None, queue=None, display: str =
         out.verdict = "ok"
         return out
     from discrip.lookup import fits
+    from discrip.titlepick import LONG_EXTRA, SHORTER
     if pick.source in ("score", "ambiguous"):        # DiscRip's own pick: another title may be the film
         better = [c.title for c in pick.candidates
-                  if (not c.skip or c.skip == "shorter than main candidates") and c.in_order is not False
+                  if c.skip in ("", SHORTER, LONG_EXTRA) and c.in_order is not False
                   and c.title.id != main.id and fits(film // 60, c.title.duration)]
         if better:
             best = min(better, key=lambda t: abs(t.duration - film))

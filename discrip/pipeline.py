@@ -27,7 +27,7 @@ from discrip.naming import (clean_label, edition_label, format_name, id_tag, lab
                             plan_movie_outputs, safe_name)
 from discrip.thediscdb import TheDiscDB
 from discrip.titlepick import (FEATURE_MIN, Film, KnownDiscs, Pick, TitlePickError, extra_reason, find_by_source,
-                               is_other_film, match_db_titles, other_films, remember)
+                               is_other_film, long_extras, match_db_titles, other_films, remember)
 from discrip.tools import Toolset
 from discrip.verify import VerifyError, norm_lang, verify_probe
 
@@ -183,11 +183,12 @@ def _rip_slot(queue: EncodeQueue | None, cfg: Config):
 
 
 def missing_audio_languages(cfg: Config, sc) -> list[str]:
-    """When the disc's main (longest) title keeps no audio in [languages]: the languages it does
+    """When the disc's main title (the longest, but no extra longer than the film) keeps no audio in [languages]: the languages it does
     have (to offer instead). [] when there is wanted audio, or no audio at all."""
     if not sc.info.titles:
         return []
-    main = max(sc.info.titles, key=lambda t: t.duration)
+    extras = long_extras(sc.info.titles, cfg.languages)
+    main = max((t for t in sc.info.titles if t.id not in extras), key=lambda t: t.duration)
     audio = [s for s in main.streams if s.type == "audio"]
     kept = [d for d in makemkv.predict_tracks(main, cfg.languages) if d.keep and d.stream.type == "audio"]
     if kept or not audio:

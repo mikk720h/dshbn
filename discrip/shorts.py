@@ -41,6 +41,7 @@ class Short:
     year: int | None
     minutes: int | None
     days: int | None = None      # days from the film's release to the short's (negative: the short came first)
+    one_studio: bool = False     # only one of the film's several studios made it: a weaker sign
 
 
 def fits(seconds: int, minutes: int | None) -> bool:
@@ -111,7 +112,10 @@ def studio_shorts(api_key: str, name: str, year: int | None, fetch: Callable | N
                     if r.get("id") != film.get("id")]
         # every one of the film's studios ("Warner Bros. Animation" and "DC": DC's shorts, not Looney
         # Tunes); any of them when that finds nothing
-        found = discover("|") if any_studio or len(companies) == 1 else (discover(",") or discover("|"))
+        loose = any_studio and len(companies) > 1
+        found = discover("|") if any_studio or len(companies) == 1 else discover(",")
+        if not found and not any_studio and len(companies) > 1:
+            found, loose = discover("|"), True
         out = []
         for r in found[:20]:
             if r.get("id") == film.get("id"):
@@ -123,7 +127,7 @@ def studio_shorts(api_key: str, name: str, year: int | None, fetch: Callable | N
                 continue
             y = (r.get("release_date") or "")[:4]
             out.append(Short(int(r["id"]), r.get("title") or "", int(y) if y.isdigit() else None, minutes,
-                             _days(r.get("release_date"), film.get("release_date"))))
+                             _days(r.get("release_date"), film.get("release_date")), loose))
     except Exception as exc:  # noqa: BLE001 - optional, never fatal
         log.info("TMDB lookup of %s's studio shorts failed: %s", name, exc)
         return []
@@ -196,7 +200,7 @@ def find(cfg, sc, main, name: str, year: int | None, taken_ids: set[int],
         return out
     for any_studio in (False, True):                   # 2. the studio's shorts, by length
         shorts = [s for s in studio_shorts(cfg.tmdb.api_key, name, year, fetch, any_studio) if s.tmdb_id not in used]
-        out += _by_length(rest, shorts, used)
+        out += _by_length(rest, shorts, used, main)
         rest = [t for t in rest if t.id not in {o[0].id for o in out}]
         if not rest:
             break
@@ -218,13 +222,23 @@ def _ranked(t, shorts: list[Short], used: set[int]) -> list[Short]:
                   key=lambda s: (abs(s.days) if s.days is not None else 10**6, off[s.tmdb_id]))
 
 
-def _by_length(titles: list, shorts: list[Short], used: set[int]) -> list:
+def _lesser_sound(t, main) -> bool:
+    """Stereo on a disc whose film has surround sound: more likely a making-of than a cinema short."""
+    from discrip.tracks import _channels
+    n = [max((_channels(s) for s in x.streams if s.type == "audio"), default=0) if x else 0 for x in (t, main)]
+    return 0 < n[0] <= 2 and n[1] >= 6
+
+
+def _by_length(titles: list, shorts: list[Short], used: set[int], main=None) -> list:
     """Several short titles on one disc (a collection of DC Showcase shorts): the title whose
     length fits a short most closely is matched first, so a 14-minute title can't take the
-    15-minute short from the 15-minute title."""
+    15-minute short from the 15-minute title. A short from only one of the film's studios needs more than its
+    length: a title with lesser sound than the film (`main`) isn't one."""
+    exact = [s for s in shorts if not s.one_studio]
     out, left = [], list(titles)
     while left:
-        options = [(abs(t.duration / 60 - r[0].minutes), t, r) for t in left if (r := _ranked(t, shorts, used))]
+        options = [(abs(t.duration / 60 - r[0].minutes), t, r) for t in left if 
+                   (r := _ranked(t, exact if _lesser_sound(t, main) else shorts, used))]
         if not options:
             break
         _, t, ranked = min(options, key=lambda o: o[0])

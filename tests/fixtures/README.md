@@ -10,3 +10,5 @@
 - `thediscdb/tree-sample.json` — a few paths from that repo's git tree.
 - `makemkv-alien-1.18.4.txt` — trimmed `disc01.txt` (a real `makemkvcon -r --minlength=0 info` log from
   MakeMKV 1.18.4) from the same data repo: all TINFO lines, SINFO for titles 1 and 2.
+- `makemkv-ernest-celestine.txt` — the owner's own disc (American Blu-ray, MakeMKV 2.1.0, drive names masked): an
+  extra longer than the film, and the film in two angles.

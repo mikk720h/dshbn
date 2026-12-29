@@ -19,6 +19,7 @@ AP_DISK_SIZE = 10
 AP_DISK_SIZE_BYTES = 11
 AP_BITRATE = 13
 AP_AUDIO_CHANNELS = 14
+AP_ANGLE = 15                 # 1, 2...: one playlist filmed or drawn in several versions
 AP_SOURCE_FILE = 16
 AP_STREAM_FLAGS = 22
 AP_SEGMENTS_COUNT = 25
@@ -254,6 +255,11 @@ class Title:
     @property
     def source_file(self) -> str:
         return self.attrs.get(AP_SOURCE_FILE, "")
+
+    @property
+    def angle(self) -> int:
+        """1, 2... for a title that is one angle of its playlist; 0 when it has only one."""
+        return _int(self.attrs.get(AP_ANGLE, "0"))
 
     @property
     def segment_map(self) -> str:

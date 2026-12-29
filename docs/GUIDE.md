@@ -510,6 +510,16 @@ automatically.
 
 `discrip scan` shows the names it found and whether TMDB and IMDb agree.
 
+### A bonus feature longer than the film, and films with two angles
+The film is usually the longest title, but not always: the American *Ernest & Celestine* Blu-ray has the film's
+storyboards as an 84-minute extra, with French stereo only, next to the 79-minute film in English and French 5.1.
+A longest title with none of your languages is left out when another film-length title (at least 75% as long, with
+other video) has one of them, sound at least as good and a richer picture. If that title turns out to be too short
+for the film, the longest one is taken after all (see below).
+
+When a film is on the disc in two angles (often the same film with its opening and end titles in another language),
+angle 1 is taken, as a player does. `discrip rip --title N` takes the other one.
+
 ### The film's length, and films on two discs
 Before a film is ripped, its main title is compared with the film's runtime on TMDB (IMDb when TMDB doesn't
 know it):
@@ -539,7 +549,8 @@ own, in its own folder: `Movies/Paperman (2012)/Paperman (2012).mkv`. It is foun
 2. **TheDiscDB doesn't know the title:** TMDB's short films from all of the film's studios (Walt Disney
    Animation Studios; Warner Bros. Animation *and* DC, so no Looney Tunes on a Batman disc), released the year
    before to the year after the film, whose length fits a short title on the disc (2½ to 40 minutes, not a
-   piece of the film itself, not a play-all). When several shorts are about as long (DC's Showcase shorts all
+   piece of the film itself, not a play-all). When only one of the film's studios made the short, a title in
+   stereo on a disc whose film has surround sound isn't taken: that is more likely a making-of. When several shorts are about as long (DC's Showcase shorts all
    run 14 to 16 minutes), the one released closest to the film wins: a disc's short comes out with it
    (*Superman: Red Son* 2020-02-24, *The Phantom Stranger* 2020-02-25). A short released more than two
    months after the film is never picked.

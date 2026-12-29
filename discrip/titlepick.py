@@ -30,6 +30,7 @@ CANDIDATE_WINDOW = 0.03       # candidates must be within 3% of the longest titl
 CLOSE_SCORES = 15             # top two closer than this -> don't guess
 MAX_CHAINS_IN_ORDER = 3       # see segment_chains()
 FEATURE_MIN = 60 * 60         # a second film on the disc is at least this long
+LONG_EXTRA_FILM = 0.75        # the film is at least this share of an extra that is longer than it
 SAME_FILM_OVERLAP = 0.2       # titles sharing more of their segments than this are cuts of one film
 FILM_MIN_CHAPTERS = 6         # a film has chapters; a long extra (documentary, interview) often has few
 AP_VIDEO_ASPECT = 20          # MakeMKV stream attribute: "16:9"
@@ -117,7 +118,44 @@ def duplicates(titles: list[Title]) -> dict[int, int]:
     return dup
 
 
+def other_angles(titles: list[Title]) -> dict[int, int]:
+    """{title id: angle 1's title id} for the second and later angles of one playlist: the same film with other
+    words in the picture (its opening and end titles in another language). A player starts with angle 1."""
+    first = {t.source_file: t for t in titles if t.angle == 1}
+    return {t.id: first[t.source_file].id for t in titles if t.angle > 1 and t.source_file in first
+            and abs(t.duration - first[t.source_file].duration) <= DUPLICATE_SECONDS}
+
+
+def long_extras(titles: list[Title], langs: LanguagesConfig) -> dict[int, int]:
+    """{title id: the film's id} for a bonus feature that is longer than the film (Ernest & Celestine: the film's
+    storyboards, 5 minutes longer, French stereo only). It has none of your languages, while a film-length title
+    with other video has one, sound at least as good and a richer picture."""
+    from discrip.tracks import _channels
+
+    def sound(t: Title) -> int:
+        return max((_channels(s) for s in t.streams if s.type == "audio"), default=0)
+
+    def wanted(t: Title) -> bool:
+        return any(d.keep for d in predict_tracks(t, langs) if d.stream.type == "audio")
+
+    long_titles = [t for t in titles if t.duration >= FEATURE_MIN and t.size_bytes]
+    films = [t for t in long_titles if t.chapters >= FILM_MIN_CHAPTERS and wanted(t)]
+    out = {}
+    for t in long_titles:
+        if not any(s.type == "audio" for s in t.streams) or wanted(t):
+            continue
+        film = next((f for f in films if t.duration * LONG_EXTRA_FILM <= f.duration < t.duration
+                     and (overlap := segment_overlap(t, f)) is not None and overlap <= SAME_FILM_OVERLAP
+                     and sound(f) >= sound(t) and f.size_bytes / f.duration > t.size_bytes / t.duration), None)
+        if film is not None:
+            out[t.id] = film.id
+    return out
+
+
 # --------------------------------------------------------------------------- candidates
+
+SHORTER = "shorter than main candidates"
+LONG_EXTRA = "an extra longer than the film, not in your languages"
 
 @dataclass
 class Candidate:
@@ -169,7 +207,11 @@ def score_titles(info: DiscInfo, langs: LanguagesConfig, min_length: int,
     long_titles = [t for t in info.titles if t.duration >= min_length]
     play_all = find_play_all(info.titles)
     dups = duplicates(long_titles)
-    pool = [t for t in long_titles if t.id not in play_all and t.id not in dups]
+    angles = other_angles(long_titles)
+    extras = long_extras([t for t in long_titles if t.id not in play_all], langs)
+    for extra, film in extras.items():
+        log.info("Title %d is longer than title %d, but has none of your languages and is no better: an extra", extra, film)
+    pool = [t for t in long_titles if t.id not in {*play_all, *dups, *angles, *extras}]
     longest = max((t.duration for t in pool), default=0)
 
     out = []
@@ -182,8 +224,13 @@ def score_titles(info: DiscInfo, langs: LanguagesConfig, min_length: int,
             c.skip = "play all"
         elif t.id in dups:
             c.skip = f"duplicate of {dups[t.id]}"
+        elif t.id in angles:
+            c.skip = f"angle {t.angle} of title {angles[t.id]}"
+            log.info("Title %d is angle %d of title %d: angle 1 is taken, as a player does", t.id, t.angle, angles[t.id])
+        elif t.id in extras:
+            c.skip = LONG_EXTRA
         elif t.duration < longest * (1 - CANDIDATE_WINDOW):
-            c.skip = "shorter than main candidates"
+            c.skip = SHORTER
         c.in_order = in_order(t)
         if c.in_order is True:
             c.score += 50
@@ -354,7 +401,7 @@ def other_films(main: Title, cands: list[Candidate], min_length: int = FEATURE_M
     out: list[Title] = []
     for c in cands:
         t = c.title
-        if c.skip and c.skip != "shorter than main candidates":
+        if c.skip and c.skip != SHORTER:
             continue
         if c.in_order is False or not is_other_film(main, t, min_length):
             continue
