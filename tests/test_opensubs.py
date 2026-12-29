@@ -301,6 +301,11 @@ class FileTests(unittest.TestCase):
         finder._thread.join(60)
         self.assertEqual(j.danish, opensubs.ADDED)
 
+    def test_closing_discrip_leaves_it_for_the_next_time(self):
+        with mock.patch.object(opensubs, "add_danish", side_effect=opensubs.translator.Stopped("closed")):
+            j, _ = self.finder(FakeSite({}))
+        self.assertEqual((j.danish, self.told), (opensubs.DUE, []))
+
     def test_a_name_that_isnt_settled_waits(self):
         fake = FakeSite({2: srt(translated(self.ref, 2))})
         j, _ = self.finder(fake, names_due=True)

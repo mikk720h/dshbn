@@ -455,5 +455,6 @@ def kill_all() -> None:
     with _lock:
         procs = list(_active)
     for p in procs:
+        p.closed_with_discrip = True                 # what waits for it can tell this from a program that failed
         terminate(p)
         _forget(p)

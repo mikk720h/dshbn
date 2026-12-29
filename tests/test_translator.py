@@ -171,6 +171,21 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(translator.translate(self.dir, ["Hi there", "Bye now"], "eng", "dan"), ["da:Hi there", "da:Bye now"])
         self.assertIsNotNone(started[0].poll())
 
+    def test_closing_discrip_doesnt_send_it_to_google(self):
+        self.set_up()
+        cfg = config()
+        cfg.translate.engine, cfg.translate.folder = "local", str(self.dir)
+        real, google = translator._Server.chat, mock.Mock()
+
+        def closes(server, prompt):
+            translator.proc.kill_all()
+            return real(server, prompt)
+        with mock.patch.object(translator._Server, "chat", closes), self.assertRaises(translator.Stopped):
+            subtranslate.translate_by_settings(cfg, [subtranslate.Cue("a", "b", "Hello there")], "eng", "dan", google)
+        google.assert_not_called()
+        self.assertTrue(translator.GPU.start_encode())
+        translator.GPU.end_encode()
+
     def test_a_spoilt_download_is_never_used(self):
         (ok, line), _ = self.set_up(spoil=True)
         self.assertFalse(ok)

@@ -33,7 +33,7 @@ import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 
-from discrip import __version__
+from discrip import __version__, translator
 from discrip.logsetup import log
 
 API = "https://api.opensubtitles.com/api/v1"
@@ -558,6 +558,8 @@ def fill(cfg, tools, path: Path, cues: list, holes: list[tuple[float, float]], s
         if not missing:
             return cues, 0
         done = tr.translate_by_settings(cfg, missing, "eng", "dan", fetch, lambda _f, text: say(text))
+    except translator.Stopped:
+        raise
     except Exception as exc:  # noqa: BLE001 - the person's subtitle is still good
         log.warning("%s: talk may be missing in the Danish subtitles around %s, and it couldn't be translated: %s", path.name,
                     ", ".join(f"{int(a // 60)}-{int(b // 60)} min" for a, b in holes), exc)
@@ -694,6 +696,9 @@ class Finder:
             try:
                 self._settle(job, state=add_danish(self.cfg, self.tools, Path(job.dst), job.kind, job.disc_kind,
                                                    site=site, fetch=self.fetch))
+            except translator.Stopped as exc:
+                log.info("Danish subtitles for %s: %s. They are made the next time.", name, exc)
+                return
             except NotNow as exc:
                 self._not_before = time.monotonic() + exc.wait
                 log.warning("Danish subtitles for %s have to wait: %s. DiscRip tries again by itself.", name, exc)

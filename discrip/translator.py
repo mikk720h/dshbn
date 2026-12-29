@@ -39,6 +39,10 @@ class Unable(Exception):
     """The translator on this PC can't do it (now): someone else has to translate."""
 
 
+class Stopped(Exception):
+    """DiscRip closes: nobody translates now. It is done the next time."""
+
+
 # --------------------------------------------------------------------------- where it is
 
 def program(folder: Path) -> Path | None:
@@ -154,10 +158,16 @@ class _Server:
                 break
             time.sleep(0.5)
         self.__exit__()
+        if self.ended():
+            raise Stopped("DiscRip was closed while the subtitles were translated")
         raise Unable("the translator didn't start")
 
     def __exit__(self, *_):
         proc.end_background(self.process)
+
+    def ended(self) -> bool:
+        """Was it DiscRip itself that stopped it?"""
+        return getattr(self.process, "closed_with_discrip", False)
 
     def request(self, path: str, body: dict | None = None, timeout: float = 300):
         data = None if body is None else json.dumps(body).encode()
@@ -236,6 +246,7 @@ def translate(folder: Path, texts: list[str], src: str, dst: str, progress=None,
     out: list[str] = []
     again = 0
     with GPU.translation(lambda text: say(0.0, text)):
+        s = None
         try:
             say(0.0, "Starting the translator on this PC…")
             with server or _Server(folder) as s:
@@ -252,6 +263,8 @@ def translate(folder: Path, texts: list[str], src: str, dst: str, progress=None,
                         out.append(done)
                     say(len(out) / len(texts), f"Translated {len(out)} of {len(texts)} lines")
         except (OSError, ValueError) as exc:
+            if getattr(s, "ended", lambda: False)():
+                raise Stopped("DiscRip was closed while the subtitles were translated") from exc
             raise Unable(f"the translator on this PC stopped: {exc}") from exc
     if again:
         log.info("%d of %d lines were translated a second time, because the first couldn't be right", again, len(texts))
@@ -283,7 +296,7 @@ def install(folder: Path, say, opener=urllib.request.urlopen, server=None) -> tu
     folder = Path(folder)
     try:
         if ready(folder):
-            return True, f"Translator: {NEWEST}"
+            return True, f"Translator: the one in {folder} {NEWEST}"
         folder.mkdir(parents=True, exist_ok=True)
         if shutil.disk_usage(folder).free < ROOM:
             return False, f"Translator: {folder} needs {ROOM / 1e9:.0f} GB of free space"
