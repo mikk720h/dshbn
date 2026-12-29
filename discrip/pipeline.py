@@ -136,6 +136,7 @@ class RipOptions:
     series_only: bool = False       # started by itself (Start a series): a film or another show is asked about first
     in_turn: bool = False           # Start a series: the disc is taken for the next one, never guessed to be a later
     follows: tuple | None = None    # ... and the (show, season) finished just before it: the next season comes next
+    have_asked: bool = False        # "you already have this film" was asked (the rip starts over: not again)
     same_series: bool = False       # you said it is a disc of the current series: not asked again
 
 
@@ -1459,6 +1460,22 @@ def name_editions(ui, display: str, titles: list, editions: dict[int, str]) -> d
     return out
 
 
+def _rip_though_there(cfg, queue, ui, sc, pick, name, year, display) -> bool:
+    """A film you have already, on your server or in the Movies folder: True when this disc is ripped anyway."""
+    from discrip import serverfilms
+    ripped = ripped_before(queue, _disc_key(sc))
+    if ripped and not all(title_key(t) in ripped for t in pick.titles):
+        return True                                          # this disc was begun before: it goes on
+    if cfg.behavior.server_films:
+        ui.rip_step("Looking at the films on your server")
+    kinds, where = serverfilms.have(cfg, name, year,
+                                    series.tmdb_info(cfg.tmdb.api_key, "movie", name, year)[2])
+    question = serverfilms.question(display, kinds, where, sc.kind)
+    if kinds and not question:
+        log.info("You have %s from DVD %s; this Blu-ray is better", display, where)
+    return not question or ui.confirm(question, False) is not False
+
+
 def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
     from discrip import shorts
     # a disc of short films only (Pixar Short Films Collection): every short is a film of its own
@@ -1501,6 +1518,11 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
                          seconds=pick.titles[0].duration if pick.titles else None, short=length.verdict == "short",
                          doubted=clues.doubted(clue), box=box)
     log.info("How sure is the name? %s", how_sure.text)
+    if title_name and year and pick.source != "shorts" and length.verdict != "part2" and not opts.have_asked:
+        opts.have_asked = True
+        if not _rip_though_there(cfg, queue, ui, sc, pick, title_name, year, display):
+            log.info("'%s' isn't ripped: you already have %s", sc.label, display)
+            return RipResult(sc.label, "movie", skipped=f"you already have {display}")
     if opts.film_only and pick.source != "shorts":
         log.info("Film only: nothing else is ripped from '%s'", sc.label)
         films = pick.films = []
@@ -1606,7 +1628,7 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
                   preset_name=preset_name, expected_duration=title.duration,
                   delete_raw=cfg.behavior.delete_raw_after_encode, label=dst.stem, kind="movie",
                   flag=o["flag"], extra_languages=list(opts.extra_languages), **_track_fields(choice),
-                  xxx=o.get("xxx", ""), sure=o.get("sure", ""), **(split if i == 1 else {}))
+                  disc_kind=sc.kind or "", xxx=o.get("xxx", ""), sure=o.get("sure", ""), **(split if i == 1 else {}))
         if queue is not None and opts.encode:
             result.jobs.append(queue.add(job))
     named_now = pick.source == "known" and bool(name) and not pick.name     # a known disc whose name was found now

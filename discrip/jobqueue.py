@@ -58,6 +58,8 @@ class Job:
     xxx: str = ""                 # "wanted": the XXX warning is joined on after the encode; "done"
     work: str = ""                # where the encode is written and checked, in rip_dir, before the library
     renamed: list[str] = field(default_factory=list)   # your last Rename…: [old file, old label, new file]
+    disc_kind: str = ""           # "dvd" / "bluray": what this film was ripped from
+    reminder: str = ""            # for you, when it's done: "Remember to delete the DVD version: ..."
     stage: str = ""               # "encoded" (the encode is done, its checks wait), "checking", "moving"
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     status: str = PENDING
@@ -842,6 +844,14 @@ class EncodeWorker(threading.Thread):
                 filmlength.join_when_complete(self.queue, self.cfg, self.tools, job)
             except Exception as exc:  # noqa: BLE001 - the parts stay playable as they are
                 log.warning("Joining the parts of %s failed: %s", job.whole, exc)
+        if job.kind == "movie" and job.disc_kind == "bluray" and job.part in (0, job.parts):
+            try:
+                from discrip import serverfilms
+                said = serverfilms.remember_to_delete(self.cfg, Path(job.whole or job.dst), job.disc_kind)
+                if said:
+                    self.queue.update(job, reminder=said)
+            except Exception as exc:  # noqa: BLE001 - only a reminder
+                log.warning("Couldn't check for a DVD version of %s: %s", job.label, exc)
         self._done(job)
 
     def run(self) -> None:

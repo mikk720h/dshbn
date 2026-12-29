@@ -1288,6 +1288,8 @@ class SettingsDialog(QDialog):
             ("Quiet at night until (for example 8:00)", line("behavior", "quiet_to")),
             ("Window look", combo("behavior", "theme", "auto", ["auto", "light", "dark"])),
             ("Link to my server on the main page (blank = none)", line("behavior", "server_link")),
+            ("The films on my server, a folder DiscRip only looks in: it tells you when you already have a film "
+             "(blank = don't look)", line("behavior", "server_films", browse="dir")),
             ("Poster size", slider("behavior", "poster_size", 150, 80, 400, "px")),
             ("Encode while still ripping", check("behavior", "encode_while_ripping", False)),
             ("Test the disc for scratches before a rip (30 seconds at most)", check("behavior", "read_test", True)),
@@ -1315,6 +1317,7 @@ class SettingsDialog(QDialog):
             ("Port (STARTTLS)", spin("email", "smtp_port", 587, 1, 65535)),
         ), "Behaviour")
         self.fields[("behavior", "server_link")].setPlaceholderText("for example http://192.168.1.10:8096")
+        self.fields[("behavior", "server_films")].setPlaceholderText(r"for example \\SERVER\Movies")
         self.tabs = tabs
 
         lay = QVBoxLayout(self)

@@ -1,0 +1,214 @@
+"""The films on your server, as a list DiscRip only reads: it opens the folder to see the names in it and never
+writes, moves or deletes anything there. An .mp4 is from a DVD, an .mkv from a Blu-ray. The list is kept on this
+PC (server_films.json), so it is there while the server sleeps, and a disc you already have is told at once."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+import time
+from pathlib import Path
+
+from discrip.logsetup import log
+
+FILE = "server_films.json"
+FROM = {".mp4": "DVD", ".m4v": "DVD", ".mkv": "Blu-ray"}
+FRESH = 3600.0                   # seconds the list is good for before the server is looked at again
+LOOK = 20.0                      # seconds the look may take when a disc waits for it
+_SKIP = {"extras", "featurettes", "behind the scenes", "deleted scenes", "trailers", "specials", "subs"}
+_TMDB = re.compile(r"tmdb(?:id)?-(\d+)", re.I)
+_EXTRA = re.compile(r"(^|[-._ ])(trailer|sample|featurette|behindthescenes|deleted|interview|scene|clip|extra|"
+                    r"other|theme|backdrop)\d*$", re.I)
+_lock = threading.Lock()
+
+
+def films_in(folder: Path, stop=lambda: False) -> list[dict]:
+    """Every film under a folder: [{"name", "year", "tmdb", "kinds": ["Blu-ray", "DVD"], "files"}], by name.
+    Shows are left out. Only names are read. Raises OSError when the folder itself can't be opened."""
+    from discrip.library import _name_year, episode_numbers
+    found: dict[str, dict] = {}
+
+    def add(title: str, files: list[str]) -> None:
+        kinds = {FROM[Path(f).suffix.lower()] for f in files}
+        name, year = _name_year(title)
+        m = _TMDB.search(title)
+        film = found.setdefault(m[1] if m else f"{name.casefold()}|{year}", {
+            "name": name, "year": year, "tmdb": int(m[1]) if m else None, "kinds": [], "files": []})
+        film["kinds"] = sorted(kinds | set(film["kinds"]))
+        film["files"] += files
+
+    def look(path: Path, depth: int) -> None:
+        if stop():
+            return
+        with os.scandir(path) as it:
+            entries = sorted(it, key=lambda e: e.name.lower())
+        videos = [e.name for e in entries if Path(e.name).suffix.lower() in FROM and e.is_file()
+                  and ".incomplete" not in e.name and not _EXTRA.search(Path(e.name).stem)]
+        if any(episode_numbers(v) for v in videos):
+            return                                           # a show's folder
+        own = bool(_name_year(path.name)[1] or _TMDB.search(path.name))
+        if depth and videos and (own or not all(_name_year(Path(v).stem)[1] for v in videos)):
+            add(path.name if own or not _name_year(Path(videos[0]).stem)[1] else Path(videos[0]).stem, videos)
+        elif videos:
+            for v in videos:                                 # films lying loose, or a box in one folder
+                add(Path(v).stem, [v])
+        for e in entries:
+            if depth < 2 and not e.name.startswith((".", "$", "@")) and e.name.lower() not in _SKIP and e.is_dir():
+                try:
+                    look(Path(e.path), depth + 1)
+                except OSError as exc:
+                    log.debug("couldn't look in %s: %s", e.path, exc)
+    look(Path(folder), 0)
+    return sorted(found.values(), key=lambda f: (f["name"].casefold(), f["year"] or 0))
+
+
+def load(state_dir: Path) -> dict:
+    """{"when", "folder", "films"} of the last look ({} when there is none)."""
+    try:
+        data = json.loads((Path(state_dir) / FILE).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) and isinstance(data.get("films"), list) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def refresh(cfg, stop=lambda: False) -> dict:
+    """Look at the server now and keep the list. When it can't be reached, the last list stays."""
+    folder = cfg.behavior.server_films
+    if not folder:
+        return {}
+    with _lock:
+        old = load(cfg.state_dir)
+        try:
+            films = films_in(Path(folder), stop)
+        except OSError as exc:
+            log.info("Your server's film folder can't be opened now (%s); using the last list", exc)
+            return old if old.get("folder") == folder else {}
+        if stop():
+            return old
+        data = {"when": time.strftime("%Y-%m-%d %H:%M"), "at": time.time(), "folder": folder, "films": films}
+        try:
+            path = Path(cfg.state_dir) / FILE
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, path)
+        except OSError as exc:
+            log.debug("the server's film list wasn't kept: %s", exc)
+    log.info("Your server has %d films (%d from Blu-ray, %d from DVD)", len(films),
+             sum("Blu-ray" in f["kinds"] for f in films), sum("Blu-ray" not in f["kinds"] for f in films))
+    return data
+
+
+def films(cfg, wait: float = LOOK) -> list[dict]:
+    """The list, looked up again when it is old; a server that takes longer than `wait` gives the last one."""
+    folder = cfg.behavior.server_films
+    if not folder:
+        return []
+    data = load(cfg.state_dir)
+    if data.get("folder") != folder:
+        data = {}
+    if data and 0 <= time.time() - data.get("at", 0) < FRESH:
+        return data["films"]
+    out: dict = {}
+    t = threading.Thread(target=lambda: out.update(refresh(cfg)), name="server-films", daemon=True)
+    t.start()
+    t.join(wait)
+    return (out or data).get("films", [])
+
+
+def find(films: list[dict], name: str, year: int | None, tmdb_id: int | None = None) -> dict | None:
+    """This film in the list: by TMDB's number, else its name and year."""
+    if tmdb_id:
+        hit = next((f for f in films if f.get("tmdb") == tmdb_id), None)
+        if hit:
+            return hit
+    from discrip.imdb import same_title
+    return next((f for f in films if year and f.get("year") == year and same_title(f["name"], name)
+                 and not (tmdb_id and f.get("tmdb"))), None)
+
+
+def have(cfg, name: str, year: int | None, tmdb_id: int | None = None) -> tuple[list[str], str]:
+    """(["Blu-ray", "DVD"], where) for a film you have already, on the server or in DiscRip's Movies folder;
+    ([], "") when you don't."""
+    kinds: set[str] = set()
+    where = []
+    hit = find(films(cfg), name, year, tmdb_id)
+    if hit:
+        kinds |= set(hit["kinds"])
+        where.append("on your server")
+    own = cfg.paths.output_dir
+    if own and str(own).rstrip("\\/").lower() != str(cfg.behavior.server_films).rstrip("\\/").lower():
+        try:
+            hit = find(films_in(Path(own)), name, year, tmdb_id)
+        except OSError:
+            hit = None
+        if hit:
+            kinds |= set(hit["kinds"])
+            where.append("in your Movies folder")
+    return sorted(kinds), " and ".join(where)
+
+
+def question(film: str, kinds: list[str], where: str, disc_kind: str | None) -> str:
+    """What to ask before this disc is ripped ("" when it is worth ripping: a Blu-ray of a film you only have
+    from DVD)."""
+    if not kinds or (disc_kind == "bluray" and "Blu-ray" not in kinds):
+        return ""
+    best = "Blu-ray" if "Blu-ray" in kinds else "DVD"
+    if disc_kind == "dvd" and best == "Blu-ray":
+        return (f"You already have {film} on Blu-ray, {where}. This disc is the DVD, with a poorer picture. "
+                "Rip it anyway?")
+    return f"You already have {film} from {best}, {where}. Rip it again?"
+
+
+def _dvd_files(cfg, name: str, year: int | None, tmdb: int | None, listed: list[dict] | None = None) -> dict:
+    """{"in your Movies folder": ["Alien.mp4"], "on your server": [...]}: the DVD versions of a film. A place that
+    can't be looked at now isn't in it; one without a DVD version has []."""
+    out, own = {}, cfg.paths.output_dir
+    places = []
+    try:
+        places.append(("in your Movies folder", films_in(Path(own))))
+    except OSError:
+        pass
+    if cfg.behavior.server_films and str(own).rstrip("\\/").lower() != cfg.behavior.server_films.rstrip("\\/").lower():
+        places.append(("on your server", films(cfg) if listed is None else listed))
+    for where, found in places:
+        hit = find(found, name, year, tmdb) or {}
+        out[where] = [f for f in hit.get("files", []) if FROM[Path(f).suffix.lower()] == "DVD"]
+    return out
+
+
+def remember_to_delete(cfg, target: Path, disc_kind: str) -> str:
+    """A film just finished from Blu-ray that you also have from DVD: a note for you to delete the DVD version ("" when
+    there is none). DiscRip deletes and moves nothing."""
+    from discrip import notes
+    from discrip.library import _name_year
+    target = Path(target)
+    if disc_kind != "bluray" or target.suffix.lower() != ".mkv":
+        return ""
+    m = _TMDB.search(target.parent.name)
+    name, year = _name_year(target.parent.name)
+    tmdb = int(m[1]) if m else None
+    old = {where: files for where, files in _dvd_files(cfg, name, year, tmdb).items() if files}
+    if not old:
+        return ""
+    text = (f"Remember to delete the DVD version of {name}" + (f" ({year})" if year else "") + ": "
+            + " and ".join(f"{', '.join(files)} {where}" for where, files in old.items())
+            + ". You have it from Blu-ray now.")
+    notes.add(cfg.state_dir, text, film=[name, year, tmdb], where=list(old))
+    return text
+
+
+def tidy_notes(cfg) -> None:
+    """Notes about DVD versions that are deleted by now go away by themselves."""
+    from discrip import notes
+    waiting = [n for n in notes.load(cfg.state_dir) if n.get("film")]
+    if not waiting:
+        return
+    listed = films(cfg)
+    for n in waiting:
+        left = _dvd_files(cfg, *n["film"], listed)
+        if all(left.get(where) == [] for where in n.get("where") or ["?"]):
+            log.info("The DVD version of %s is gone: its note is too", n["film"][0])
+            notes.remove(cfg.state_dir, n["text"])

@@ -238,6 +238,7 @@ class BehaviorConfig:
     done_sound: str = ""                 # your own .wav for "disc done" (blank = DiscRip's, "windows" = Windows' sound)
     theme: str = "auto"                  # auto (follow Windows) | light | dark
     server_link: str = ""                # your server's address: a button on the main page (blank = none)
+    server_films: str = ""               # the films' folder on your server, only looked at (serverfilms.py)
     poster_size: int = 150               # the posters: width in pixels (80-400; height x1.5)
     keep_awake: bool = True              # the PC doesn't go to sleep while ripping or encoding
     check_episodes: bool = True          # read each disc's episode subtitles and hold them up against TMDB
@@ -576,6 +577,7 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         done_sound=s.str("done_sound"),
         theme=s.choice("theme", "auto", ("auto", "light", "dark")),
         server_link=s.str("server_link").strip(),
+        server_films=s.str("server_films").strip(),
         poster_size=min(max(s.int("poster_size", 150), POSTER_MIN), POSTER_MAX),
         keep_awake=s.bool("keep_awake", True),
         check_episodes=s.bool("check_episodes", True),

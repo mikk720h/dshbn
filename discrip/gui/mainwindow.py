@@ -273,6 +273,11 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         self._started_on = None                                 # the commit this DiscRip was started from
         threading.Thread(target=self._note_commit, name="commit", daemon=True).start()
         QTimer.singleShot(12000, self.look_for_update)
+        self._server_timer = QTimer(self)                       # films on your server, and notes that are done
+        self._server_timer.setInterval(3600 * 1000)
+        self._server_timer.timeout.connect(self._look_at_server)
+        self._server_timer.start()
+        QTimer.singleShot(5000, self._look_at_server)
         self.self_update_timer = QTimer(self)
         self.self_update_timer.timeout.connect(lambda: self.look_for_update())
         self.self_update_timer.start(3 * 3600 * 1000)          # and every 3 hours
@@ -512,6 +517,11 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         self.notes_btn.setToolTip("A little notepad for mistakes you spot, to fix later (saved as you type)")
         self.notes_btn.clicked.connect(self.show_notes)
         self._notes = None
+        self.discrip_notes_btn = QPushButton("DiscRip's notes")
+        self.discrip_notes_btn.setToolTip("What DiscRip has for you to do yourself, for example a DVD version to "
+                                          "delete now that you have the film from Blu-ray")
+        self.discrip_notes_btn.clicked.connect(self.show_discrip_notes)
+        self._discrip_notes = None
         self.mail_box = QCheckBox("E-mail me when the encodes are done")
         self.mail_box.setToolTip("One e-mail when every encode in the queue has finished (address and app "
                                  "password: Settings > Behaviour). Stays on until you untick it.")
@@ -636,6 +646,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
                       ("&Pause / Resume\tCtrl+P", self.pause_btn.click),
                       ("Rip &later…", self.rip_later_btn.click),
                       (None, None), ("&Continue a show…", self.continue_show),
+                      (None, None), ("Films on my &server…", self.show_server_films),
                       (None, None), ("&Extra language…", self.extra_lang_btn.click),
                       ("Check &subtitles on disc…", self.disc_subs_btn.click),
                       ("Copy disc &info for help", self.copy_disc_info)))
@@ -734,6 +745,54 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         self._notes.show()
         self._notes.raise_()
         self._notes.activateWindow()
+
+    def show_discrip_notes(self):
+        """DiscRip's own notes to you, beside your notepad."""
+        from discrip.gui.discripnotes import DiscripNotesDialog
+        if self._discrip_notes is None:
+            self._discrip_notes = DiscripNotesDialog(self.cfg.state_dir, self._count_notes, self)
+        self._discrip_notes.fill()
+        self._discrip_notes.show()
+        self._discrip_notes.raise_()
+        self._discrip_notes.activateWindow()
+
+    def _count_notes(self):
+        """How many notes wait, on the button."""
+        from discrip import notes
+        n = len(notes.load(self.cfg.state_dir))
+        self.discrip_notes_btn.setText(f"DiscRip's notes ({n})" if n else "DiscRip's notes")
+        if self._discrip_notes is not None and self._discrip_notes.isVisible() \
+                and len(self._discrip_notes.boxes) != n:
+            QTimer.singleShot(0, self._discrip_notes.fill)       # not while one of its boxes is being ticked
+
+    def show_server_films(self):
+        """The films on your server and what each is from. A list to read: nothing on the server is changed."""
+        from discrip.gui.serverfilmsdialog import ServerFilmsDialog
+        if not self.cfg.behavior.server_films:
+            QMessageBox.information(self, "Films on my server", "DiscRip doesn't know where the films on your server "
+                                    "are. Choose the folder in Settings, Behaviour, \"The films on my server\". "
+                                    "DiscRip only looks at the names there. It never changes, moves or deletes "
+                                    "anything.")
+            return
+        d = ServerFilmsDialog(self.cfg, self)
+        d.setAttribute(Qt.WA_DeleteOnClose)
+        d.show()
+
+    def _look_at_server(self):
+        """The list of films on the server is brought up to date in the background, and notes about DVD versions
+        you have deleted go away."""
+        import threading
+        from discrip import serverfilms
+        cfg, bridge = self.cfg, self.bridge
+
+        def work():
+            serverfilms.films(cfg)
+            serverfilms.tidy_notes(cfg)
+            try:
+                bridge.queue_changed.emit()
+            except RuntimeError:                         # the window is closed
+                pass
+        threading.Thread(target=work, name="server-films", daemon=True).start()
 
     def put_on_desktop(self):
         """Help → Put DiscRip on the desktop: a shortcut with DiscRip's icon."""
@@ -1203,7 +1262,12 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         self.season_card = card
         right.addWidget(card)
         right.addSpacing(6)
-        right.addWidget(self.notes_btn, 0, Qt.AlignLeft)
+        both = QHBoxLayout()
+        both.addWidget(self.notes_btn)
+        both.addWidget(self.discrip_notes_btn)
+        both.addStretch(1)
+        right.addLayout(both)
+        self._count_notes()
         self.shutdown_box.setText("Shut down the PC when done")
         self.mail_box.setText("E-mail me when encodes finish")
         right.addWidget(self.shutdown_box)
@@ -2893,7 +2957,8 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         def finished(job):
             bridge.queue_changed.emit()
             if job.status == DONE:
-                bridge.notify.emit("Encode finished", job.label)
+                bridge.notify.emit("Remember", job.reminder) if job.reminder else \
+                    bridge.notify.emit("Encode finished", job.label)
             elif job.status == FAILED:
                 bridge.notify.emit("Encode failed", f"{job.label}: {job.error[:120]}")
 
@@ -4615,6 +4680,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
     def refresh_queue(self):
         self._hold_windows()
         self._check_update_when_done()
+        self._count_notes()
         jobs = list(self.queue.jobs)
         self._check_away(jobs)
         self._fill_queue_table(jobs)
@@ -4952,6 +5018,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         self._retint()
         self.set_poster_size(cfg.behavior.poster_size)
         self._show_server_link()
+        self._look_at_server()
         self.resizer.keep_changed()                 # Keep my sizes switched on (store) or off (forget)
         self._prepare_xxx_card()                    # a new XXX warning video: its card, taken here
         self.set_extra_languages([c for c in self.extra_languages if c.partition("/")[0] not in cfg.languages.audio])
