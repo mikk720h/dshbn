@@ -66,10 +66,11 @@ it rips, ejects and encodes in the background while you put in the next one.
   become a double episode (`S01E01-E02`), and anything else is an extra, noted as a *possible episode*
   when it might be one. Extras never become episodes, and a double episode is never taken for a film.
 - **Which episode is it really? The subtitles are read and checked.** Right after a disc is ripped, each
-  episode's subtitles are read as text and held up against TMDB's summary of every episode (Danish and
-  English): *Halloween* said seven times is *The Slutty Pumpkin*. Two titles that hold each other's
-  episodes swap names by themselves (the *How I Met Your Mother* DVDs have *The Duel* before
-  *Matchmaker*), and the disc remembers it. When the subtitles don't clearly say, the name stays.
+  episode's Danish and English subtitles are read as text and held up against TMDB's summary of every episode
+  (*Halloween* said seven times is *The Slutty Pumpkin*), together with the files' lengths, for the whole
+  season at once. Titles that surely hold each other's episodes swap names by themselves (the *How I Met Your
+  Mother* DVDs have *The Duel* before *Matchmaker*), the disc remembers it, and right-click → **Undo name
+  swap** takes it back. DiscRip asks you only when the evidence leans one way without being solid.
   Right-click finished episodes → **Check episodes…** checks the files you already have and lists what to
   fix, with a **Fix the names** button; three or more episodes in a ring are put right too. A swap is only
   trusted when it fits the disc order (episode 10 isn't on disc 1) and TMDB's lengths. Needs Tesseract,

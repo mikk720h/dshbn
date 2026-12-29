@@ -58,6 +58,11 @@ class Job:
     xxx: str = ""                 # "wanted": the XXX warning is joined on after the encode; "done"
     work: str = ""                # where the encode is written and checked, in rip_dir, before the library
     renamed: list[str] = field(default_factory=list)   # your last Rename…: [old file, old label, new file]
+    names_due: bool = False       # the episode check (epcheck.py) isn't done with it yet
+    names_ok: bool = False        # you said its episode name is right: the check leaves it alone
+    ask_with: list[str] = field(default_factory=list)  # the check wants to ask: are these jobs' names mixed up?
+    swapped: list[str] = field(default_factory=list)   # the check gave these jobs each other's names (can be undone)
+    swap_told: bool = False       # ... and the window has said so
     stage: str = ""               # "encoded" (the encode is done, its checks wait), "checking", "moving"
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     status: str = PENDING
