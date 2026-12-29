@@ -11,10 +11,16 @@ change only takes effect after DiscRip is restarted.
 - Commit or push only when the owner asks.
 - **Every change to DiscRip raises the version**, in the same commit, on test branches too (not only at a
   release). Write it in both `pyproject.toml` and `discrip/__init__.py`. How much:
-  - a small change or a fix: the 4th number (0.12.3 → 0.12.3.1 → 0.12.3.2);
-  - something new, but not big: the 3rd number (0.12.3.2 → 0.12.4);
-  - a major change: the 2nd number (0.12.4 → 0.13.0). Only when the program is unrecognizable from before;
-    ask the owner first.
+  - **small**, the 4th number (0.12.3 → 0.12.3.1): nothing new, only better. A mistake fixed, wording,
+    something moved to another place;
+  - **medium**, the 3rd number (0.12.3.2 → 0.12.4): something new that DiscRip could do without. Quality of
+    life, or a very small addition;
+  - **big**, the 2nd number (0.12.4 → 0.13.0): it changes how someone uses DiscRip from now on, like "Start a
+    series" or an e-mail when something is done.
+
+  To choose, ask in this order: Is anything new? No: small. Will the owner use DiscRip differently from now
+  on? Yes: big. Otherwise: medium. If it is still a close call, take medium, and tell the owner which size you
+  chose and why.
 
   The numbers after the raised one start over, and 9 is followed by 10 (0.12.9 → 0.12.10). Work done side by
   side: whoever is merged last takes the next free number. Changes only to notes, rules or tests don't count.

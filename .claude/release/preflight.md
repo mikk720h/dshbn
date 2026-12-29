@@ -40,7 +40,8 @@ Every change already raises the version when it is made (the rule is in `CLAUDE.
 uses the number that is in the files. Don't raise it once more just because it is a release.
 
 - Read the commits since the last release. If a change didn't raise the number, raise it now by the rule:
-  small change or fix, the 4th number; something new but not big, the 3rd; major, the 2nd.
+  small (nothing new, only better), the 4th number; medium (new, but DiscRip could do without it), the 3rd;
+  big (it changes how someone uses DiscRip from now on), the 2nd.
 - Numbers used only on a test branch are simply skipped in the list of releases. That is fine.
 - The skill's own idea of major/minor/patch doesn't count here.
 
