@@ -262,8 +262,8 @@ More in the window:
   of it is ripped already, it is finished first). The
   button reads **Stop the series** while it is on; without it, a new disc is only scanned.
   Tick **Next disc waits for the next update** (there while the series is on) when a new DiscRip is on its way: a disc
-  you put in is only scanned then. As soon as the new version is ready and nothing is being ripped, DiscRip updates,
-  opens again and starts the disc by itself (an encode that was running starts over). It counts for one update; untick
+  you put in is only scanned then. When the new version is ready and everything in the encode queue is done, DiscRip
+  updates, opens again and starts the disc by itself. It counts for one update; untick
   it, or press **Rip disc**, to rip the disc now.
 * **Rip later…** starts the rip at a clock time or after a wait (`--at` / `--in` on the command line).
 * **Add files…** (or drop files and folders on the window) encodes video files you already have. Drag

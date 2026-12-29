@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
 from contextlib import contextmanager
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer
@@ -66,8 +67,9 @@ class SeriesRun:
         self.series_btn.setToolTip(TIP_OFF)
         self.series_btn.toggled.connect(self.series_toggled)
         self.wait_box = QCheckBox("Next disc waits for the next update")
-        self.wait_box.setToolTip("A disc you put in isn't ripped until a newer DiscRip is ready. DiscRip then updates, "
-                                 "opens again and starts the disc by itself.\nUntick it to start the disc now")
+        self.wait_box.setToolTip("A disc you put in isn't ripped until a newer DiscRip is ready. When the discs before it "
+                                 "are done encoding, DiscRip updates, opens again and starts the disc by itself.\n"
+                                 "Untick it to start the disc now")
         self.wait_box.setVisible(False)
         self.wait_box.toggled.connect(self._wait_toggled)
         self._newer_folder = False                 # DiscRip's folder is newer than the DiscRip that is open
@@ -121,7 +123,7 @@ class SeriesRun:
                 self.series_disc_in()
 
     def _wait_tick(self):
-        """Look for a newer DiscRip, and get it as soon as nothing is ripped, scanned or asked."""
+        """Look for a newer DiscRip, and get it as soon as nothing is ripped, encoded, checked, scanned or asked."""
         if not self.series_waits or self._quitting:
             return
         if self._self_update is None and not self._newer_folder:
@@ -129,7 +131,9 @@ class SeriesRun:
                 self.look_for_update(asked=True)
             self._wait_ticks += 1
             return
-        if self.busy() or self.scanning() or getattr(self, "_finishing_rip", False) or self.rip_at is not None \
+        if self._work_left() or any(t.name == "episode-check" for t in threading.enumerate()):
+            return                                     # the discs so far are finished first
+        if self.scanning() or getattr(self, "_finishing_rip", False) or self.rip_at is not None \
                 or QApplication.activeModalWidget() is not None:
             return
         log.info("A newer DiscRip is ready: it is updated now, and then the series goes on.")

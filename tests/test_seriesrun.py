@@ -2,6 +2,7 @@
 
 import json
 import os
+import threading
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -263,6 +264,18 @@ class SeriesButtonTests(unittest.TestCase):
                 win._wait_tick()
             self.app.processEvents()
             close.assert_not_called()                             # not in the middle of a rip
+            for status in ("pending", "running"):
+                with mock.patch.object(win, "queue", SimpleNamespace(jobs=[SimpleNamespace(status=status)])):
+                    win._wait_tick()
+            checked = threading.Event()
+            check = threading.Thread(target=checked.wait, name="episode-check")
+            check.start()
+            win._wait_tick()
+            checked.set()
+            check.join()
+            self.app.processEvents()
+            close.assert_not_called()                             # ... nor before the disc is encoded and checked
+            self.assertFalse(win._quitting)
             win._wait_tick()
             self.app.processEvents()
             close.assert_called_once()
