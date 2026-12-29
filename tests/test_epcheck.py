@@ -123,6 +123,21 @@ class SwapTests(unittest.TestCase):
         self.assertEqual(Path(self.a.dst).name, "S1.E8 ∙ The Duel.mp4")
         self.assertEqual(Path(self.b.dst).name, "S1.E7 ∙ Matchmaker.mp4")
 
+    def test_a_done_episode_is_read_from_its_own_file_not_a_later_rip_with_its_old_name(self):
+        # The Tudors S2 disc 2: E5's ripped file was deleted after its encode, and E7's got the same name
+        from types import SimpleNamespace as NS
+        from unittest import mock
+        from discrip.jobqueue import DONE, RUNNING
+        Path(self.a.dst).write_text("the encoded episode")
+        Path(self.b.src).write_text("the next rip")
+        self.q.update(self.a, src=self.b.src, status=DONE, delete_raw=True)
+        self.q.update(self.b, status=RUNNING)
+        cfg = NS(behavior=NS(check_episodes=True), tmdb=NS(api_key="k"), state_dir=self.dir)
+        with mock.patch.object(epcheck, "check", return_value=([], {})) as check, \
+                mock.patch("discrip.vobsub.find_tesseract", return_value=Path("tesseract.exe")):
+            epcheck.after_rip(cfg, NS(mkvmerge=None), self.q, "HASH")
+        self.assertEqual(check.call_args.kwargs["sources"], {Path(self.b.dst): Path(self.b.src)})
+
 
 class SanityAndRotationTests(unittest.TestCase):
     def other(self, ep, best, name=None):

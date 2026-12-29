@@ -454,7 +454,9 @@ def after_rip(cfg, tools, queue, disc_key: str) -> None:
     if len(jobs) < 2:
         return
     names = [Path(j.dst) for j in jobs]
-    sources = {Path(j.dst): Path(j.src) for j in jobs if Path(j.src).is_file()}
+    # an encoded one is read in the library: its ripped file was deleted, and a later title may have its old name
+    sources = {Path(j.dst): Path(j.src) for j in jobs
+               if not (j.status == jobqueue.DONE and j.delete_raw) and Path(j.src).is_file()}
     try:
         verdicts, titles = check(cfg, tools, names, sources=sources,
                                  lengths={Path(j.dst): j.expected_duration for j in jobs if j.expected_duration})
