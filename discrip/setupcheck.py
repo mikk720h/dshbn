@@ -54,5 +54,23 @@ def setup_items(cfg: Config, tools: Toolset) -> list[SetupItem]:
     return items
 
 
+def missing_costs(tools: Toolset, vlc=None, tesseract=None) -> list[tuple[str, str]]:
+    """[(program, what doesn't work without it)] for the optional ones that aren't there. `vlc`, `tesseract`:
+    what was found (looked up when left out)."""
+    if vlc is None:
+        from discrip.vlcplay import find_vlc
+        vlc = find_vlc()
+    if tesseract is None:
+        from discrip.vobsub import find_tesseract
+        tesseract = find_tesseract()
+    return [(name, cost) for name, found, cost in (
+        ("MKVToolNix", tools.mkvmerge, "a title with several episodes can't be cut into files, and sound and subtitle "
+                                       "tracks don't get names"),
+        ("VLC", vlc, "finished files aren't test-played, and black-and-white films aren't spotted"),
+        ("Tesseract", tesseract, "episodes aren't checked by their subtitles, and a warning line isn't removed"),
+        ("Subtitle Edit", getattr(tools, "subtitleedit", None), "a DVD subtitle marked with the wrong language isn't found"),
+    ) if not found]
+
+
 def missing_required(items: list[SetupItem]) -> list[SetupItem]:
     return [i for i in items if i.required and not i.ok]

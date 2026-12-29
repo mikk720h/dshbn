@@ -6,6 +6,7 @@ others are hidden."""
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 from discrip.jobqueue import DONE, FAILED, HELD, PENDING, RUNNING
 
@@ -16,7 +17,12 @@ SHUT, OPEN = "▸ ", "▾ "
 
 def season_of(job) -> tuple[str, int] | None:
     """('Firefly', 1) of an episode's encode; None for a film or an extra."""
-    m = CODE.match(job.label or "") if job.kind == "episode" else None
+    return _season_of(job.label or "") if job.kind == "episode" else None
+
+
+@lru_cache(maxsize=4096)
+def _season_of(label: str) -> tuple[str, int] | None:
+    m = CODE.match(label)
     return (m["show"], int(m["season"])) if m else None
 
 

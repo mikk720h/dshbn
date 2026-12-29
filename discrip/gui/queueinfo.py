@@ -19,6 +19,19 @@ def sure_tip(job) -> str:
         "\nNot right? Rename… gives the film its right name." if is_guess(sure) else "") if sure else ""
 
 
+def took(job) -> str:
+    """How long the encode took: '18 min', '1 h 5 min' ("" when it isn't finished)."""
+    import time
+    if job.status != DONE or not job.started or not job.finished:
+        return ""
+    try:
+        start, end = (time.mktime(time.strptime(t, "%Y-%m-%d %H:%M:%S")) for t in (job.started, job.finished))
+    except ValueError:
+        return ""
+    minutes = round((end - start) / 60)
+    return "" if end < start else f"{minutes // 60} h {minutes % 60} min" if minutes >= 60 else f"{max(1, minutes)} min"
+
+
 def status_tip(job, *, ahead: int = 0, disc_first: bool = False, paused: bool = False) -> str:
     """Why this encode has the status it has. `ahead`: unfinished encodes before it; `disc_first`: a disc
     is ripping and encoding waits for it; `paused`: you pressed Pause."""

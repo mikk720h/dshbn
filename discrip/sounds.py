@@ -26,10 +26,25 @@ def done_sound(cfg: Config) -> Path | None:
     return next((p for p in (Path(own) if own else None, default_sound()) if p and p.is_file()), None)
 
 
+def quiet_now(cfg: Config, now: str | None = None) -> bool:
+    """Between [behavior] quiet_from and quiet_to ("22:00" and "8:00", also over midnight)."""
+    import re
+    import time
+
+    def minutes(text: str) -> int | None:
+        m = re.fullmatch(r"\s*(\d{1,2})(?:[:.](\d{2}))?\s*", text or "")
+        return (int(m[1]) % 24) * 60 + int(m[2] or 0) if m else None
+    start, end = minutes(cfg.behavior.quiet_from), minutes(cfg.behavior.quiet_to)
+    if start is None or end is None or start == end:
+        return False
+    at = minutes(now or time.strftime("%H:%M"))
+    return start <= at < end if start < end else at >= start or at < end
+
+
 def disc_done(cfg: Config, ok: bool = True) -> None:
     """Windows: the done sound, or the system 'hand' sound when it failed. Elsewhere: the
     terminal bell. Never raises; silent when [behavior] sound_when_done = false."""
-    if not cfg.behavior.sound_when_done:
+    if not cfg.behavior.sound_when_done or quiet_now(cfg):
         return
     try:
         if sys.platform == "win32":

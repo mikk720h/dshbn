@@ -1027,6 +1027,18 @@ def _track_fields(choice: tracks.TrackChoice | None) -> dict:
     return {"audio_tracks": choice.audio, "subtitle_tracks": choice.subtitles}
 
 
+def _library_answers(cfg: Config, ui: UI) -> bool:
+    """Before the disc is touched: is the library there? Nobody to ask, or yes: rip anyway."""
+    from discrip import libcheck
+    silent = libcheck.silent_folders(cfg)
+    if not silent:
+        return True
+    where = " and ".join(map(str, silent))
+    log.warning("The library doesn't answer: %s", where)
+    return ui.confirm(f"The library folder doesn't answer: {where}. Is the drive or the NAS on? Finished files can't "
+                      "be put there until it is back. Rip the disc anyway?", default=True) is not False
+
+
 def _read_test(cfg: Config, sc, ui: UI) -> bool:
     """A disc in a drive is read here and there before it is ripped (readtest.py). False: it has bad spots
     and you want to clean it first."""
@@ -1088,6 +1100,8 @@ def _rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipO
         if cfg.makemkv.selection_rule:
             log.warning("[makemkv] selection_rule is set by hand, so MakeMKV won't pick up %s; only the encode "
                         "will. Clear selection_rule to rip them too.", describe_extra(opts.extra_languages))
+    if not opts.read_tested and not _library_answers(cfg, ui):
+        return RipResult("", skipped="the library doesn't answer")
     retry_with = None
     with _rip_slot(queue, cfg), makemkv.language_rule(cfg, tools.makemkvcon) as extra:
         sc = identify.scan(cfg, tools.makemkvcon, source, extra, db_client, on_progress=ui.rip_progress)
@@ -1734,13 +1748,15 @@ def forget_disc(cfg: Config, queue: EncodeQueue | None, disc_key: str) -> list[s
     it started before). The files already made stay. Returns what was forgotten, for the user."""
     from discrip.series import SessionStore
     done = []
+    before = {"key": disc_key, "label": "", "known": None, "sessions": [], "jobs": []}      # for undo_forget
     path = cfg.state_dir / "known_discs.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         data = {}
     if disc_key in data:
-        label = data.pop(disc_key).get("label") or disc_key
+        before["known"] = data.pop(disc_key)
+        label = before["label"] = before["known"].get("label") or disc_key
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
         tmp.replace(path)
@@ -1748,6 +1764,8 @@ def forget_disc(cfg: Config, queue: EncodeQueue | None, disc_key: str) -> list[s
     store = SessionStore(cfg.state_dir)
     for session in store.all():
         if session.has_disc(disc_key):
+            before["sessions"].append([session.file_name, session.discs[disc_key]])
+            before["label"] = before["label"] or session.discs[disc_key].get("label", "")
             first = session.forget_disc(disc_key)
             store.save(session)
             done.append(f"its place in {session.show} season {session.season}"
@@ -1756,12 +1774,64 @@ def forget_disc(cfg: Config, queue: EncodeQueue | None, disc_key: str) -> list[s
         done.append("its scan, so MakeMKV scans it afresh")
     if queue is not None:
         jobs = [j for j in queue.jobs if j.disc_key == disc_key]
+        before["jobs"] = [[j.id, j.title_key] for j in jobs]
         for j in jobs:
             queue.update(j, disc_key="", title_key="")
         if jobs:
             done.append(f"which of its titles are in the queue ({len(jobs)}), so nothing is skipped as already ripped")
     log.info("Forgot disc %s: %s", disc_key, "; ".join(done) or "nothing was remembered of it")
+    if before["known"] or before["sessions"] or before["jobs"]:
+        try:
+            (cfg.state_dir / FORGOTTEN).write_text(json.dumps(before, indent=1, ensure_ascii=False), encoding="utf-8")
+        except OSError as exc:
+            log.warning("Forget this disc can't be undone: %s", exc)
     return done
+
+
+FORGOTTEN = "forgotten_disc.json"
+
+
+def forgotten_disc(cfg: Config) -> dict | None:
+    """The disc forgotten last, with all that was remembered of it; None when there is none."""
+    try:
+        data = json.loads((cfg.state_dir / FORGOTTEN).read_text(encoding="utf-8"))
+        return data if data.get("key") else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def undo_forget(cfg: Config, queue: EncodeQueue | None) -> str:
+    """Undo the last Forget this disc. What was learned of the disc since then stays. Returns its label ("" =
+    nothing to undo)."""
+    from discrip.series import SessionStore
+    was = forgotten_disc(cfg)
+    if was is None:
+        return ""
+    key = was["key"]
+    if was.get("known"):
+        path = cfg.state_dir / "known_discs.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        if key not in data:
+            data[key] = was["known"]
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(path)
+    store = SessionStore(cfg.state_dir)
+    for file_name, disc in was.get("sessions") or []:
+        session = store.load(file_name)
+        if session is not None and not session.has_disc(key):
+            session.discs[key] = disc
+            store.save(session)
+    for job_id, title_key in was.get("jobs") or []:
+        job = queue.get(job_id) if queue is not None else None
+        if job is not None and not job.disc_key:
+            queue.update(job, disc_key=key, title_key=title_key)
+    (cfg.state_dir / FORGOTTEN).unlink(missing_ok=True)
+    log.info("Forget this disc undone: %s", was.get("label") or key)
+    return was.get("label") or key
 
 
 def _rip_again(ui, sc, episodes, result) -> bool:

@@ -1175,6 +1175,8 @@ class SettingsDialog(QDialog):
             ("Eject when done", check("behavior", "eject_when_done", True)),
             ("Sound when a disc is done", check("behavior", "sound_when_done", True)),
             ("Your own done sound (.wav; blank = DiscRip's, windows = Windows' own)", line("behavior", "done_sound", browse="file", filt="Sounds (*.wav)")),
+            ("Quiet at night from (for example 22:00; blank = never)", line("behavior", "quiet_from")),
+            ("Quiet at night until (for example 8:00)", line("behavior", "quiet_to")),
             ("Window look", combo("behavior", "theme", "auto", ["auto", "light", "dark"])),
             ("Link to my server on the main page (blank = none)", line("behavior", "server_link")),
             ("Poster size", slider("behavior", "poster_size", 150, 80, 400, "px")),

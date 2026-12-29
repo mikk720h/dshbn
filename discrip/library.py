@@ -27,6 +27,8 @@ class Item:
     folder: Path
     files: list[Path] = field(default_factory=list)
     episodes: dict = field(default_factory=dict)    # season -> sorted episode numbers you have
+    small: list[Path] = field(default_factory=list)      # much smaller than the season's others (libcheck.py)
+    twins: list = field(default_factory=list)            # other folders with the same film
 
     @property
     def title(self) -> str:
@@ -50,6 +52,16 @@ class Item:
         parts = [f"S{s} · {len(e)} episode{'s' if len(e) != 1 else ''}"
                  for s, e in sorted(self.episodes.items()) if s]
         return ", ".join(parts) or f"{len(self.files)} files"
+
+    def look_text(self) -> str:
+        """'You have this film twice' / 'E05 is much smaller than the others' ("" when nothing is odd)."""
+        if self.twins:
+            return f"You have this film {'twice' if len(self.twins) == 1 else f'{len(self.twins) + 1} times'}"
+        names = [f"S{n[0]} E{n[1][0]:02d}" for f in self.small if (n := episode_numbers(f.name))]
+        if not names:
+            return ""
+        more = f" and {len(names) - 3} more" if len(names) > 3 else ""
+        return f"{', '.join(names[:3])}{more} {'is' if len(names) == 1 else 'are'} much smaller than the others"
 
     def gaps_text(self) -> str:
         """'E04 missing' / 'S1: E04, E09 missing' ('' when nothing is missing)."""
@@ -121,4 +133,9 @@ def scan(*roots: Path | None) -> list[Item]:
                 items.append(Item("tv", name, year, folder, files, {s: sorted(n) for s, n in eps.items()}))
             else:
                 items.append(Item("movie", name, year, folder, files))
+    from discrip import libcheck
+    twins = libcheck.duplicates(items)
+    for i in items:
+        i.twins = twins.get(i.folder, [])
+        i.small = libcheck.odd_sizes(i) if i.kind == "tv" else []
     return sorted(items, key=lambda i: i.name.lower())

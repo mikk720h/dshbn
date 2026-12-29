@@ -1051,7 +1051,7 @@ class LibraryTab(QWidget):
     """Every film and show in your Movies and TV folders, with what is missing; actions for the file
     you pick. `actions`: {"translate": f(path), "subtitles": f(path), "play": f(path)}."""
 
-    FILTERS = ("All", "Shows", "Films", "Something missing")
+    FILTERS = ("All", "Shows", "Films", "Something missing", "Films you have twice", "Odd ones out")
 
     def __init__(self, cfg, actions: dict, parent=None):
         super().__init__(parent)
@@ -1094,6 +1094,8 @@ class LibraryTab(QWidget):
         bottom = QHBoxLayout()
         self.files = QListWidget()
         self.files.setMaximumHeight(110)
+        self.files.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.files.customContextMenuRequested.connect(self._file_menu)
         self.files.itemDoubleClicked.connect(lambda _it: self._do("play"))
         bottom.addWidget(self.files, 1)
         btns = QVBoxLayout()
@@ -1157,6 +1159,8 @@ class LibraryTab(QWidget):
                 continue
             if which == "Something missing" and not i.missing():
                 continue
+            if (which == "Films you have twice" and not i.twins) or (which == "Odd ones out" and not i.small):
+                continue
             out.append(i)
         return out
 
@@ -1185,7 +1189,7 @@ class LibraryTab(QWidget):
         from PySide6.QtWidgets import QListWidgetItem
         self.grid.clear()
         for item in self.shown():
-            gaps = item.gaps_text()
+            gaps = "\n".join(x for x in (item.gaps_text(), item.look_text()) if x)
             it = QListWidgetItem(f"{item.title}\n{item.summary()}" + (f"\n{gaps}" if gaps else ""))
             poster = self._poster_file(item)
             pix = QPixmap(str(poster)) if poster.exists() and _fresh(poster) else QPixmap()
@@ -1239,16 +1243,41 @@ class LibraryTab(QWidget):
         if item is None:
             self.detail.setText("Pick a film or show.")
             return
-        gaps = item.gaps_text()
+        gaps = " · ".join(x for x in (item.gaps_text(), item.look_text()) if x)
         self.detail.setText(f"<b>{item.title}</b> · {item.summary()}"
                             + (f" · <span style='color:{BAD_C}'>{gaps}</span>" if gaps else "")
-                            + f"<br><span style='color:gray'>{item.folder}</span>")
+                            + f"<br><span style='color:gray'>{item.folder}</span>"
+                            + "".join(f"<br><span style='color:gray'>also in {t.folder}</span>" for t in item.twins))
         for f in item.files:
             row = QListWidgetItem(f.name)
             row.setData(Qt.UserRole, f)
+            if f in item.small:
+                row.setForeground(QColor(BAD_C))
+                row.setToolTip("Much smaller than the season's other episodes: is it cut off?")
             self.files.addItem(row)
         if self.files.count():
             self.files.setCurrentRow(0)
+
+    def _file_menu(self, pos):
+        """Right-click a file: which disc it came from."""
+        from PySide6.QtWidgets import QMenu
+        it = self.files.itemAt(pos)
+        if it is None or "disc" not in self.actions:
+            return
+        self.files.setCurrentItem(it)
+        menu = QMenu(self)
+        ask = menu.addAction("Which disc was this?")
+        if menu.exec(self.files.viewport().mapToGlobal(pos)) is ask:
+            self.detail.setText(self.disc_text(it.data(Qt.UserRole)))
+
+    def disc_text(self, path) -> str:
+        from html import escape
+        item = self.current()
+        found = self.actions["disc"](path, item.name if item is not None else "")
+        name = f"<b>{escape(path.name)}</b><br>"
+        if not found:
+            return name + "DiscRip doesn't know which disc this came from (it wasn't ripped here, or long ago)."
+        return name + f"From the disc <b>{escape(found[0])}</b>" + (f", ripped {found[1]}" if found[1] else "")
 
     def picked_file(self):
         it = self.files.currentItem()

@@ -600,6 +600,9 @@ def finish_job(job: Job, cfg: Config, tools: Toolset, shared: Callable[[Job], bo
         queue.update(job, dst=str(target), move_to="", stage="", work="")
     else:
         job.dst, job.move_to, job.stage, job.work = str(target), "", "", ""
+    from discrip import libcheck
+    libcheck.remember_disc(cfg.state_dir, target, libcheck.disc_label(cfg.state_dir, job.disc_key),
+                           time.strftime("%Y-%m-%d %H:%M"))
     if job.delete_raw:
         if shared is not None and shared(job):
             log.warning("Kept raw file %s: another waiting encode uses it too", src.name)

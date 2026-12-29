@@ -230,6 +230,9 @@ class BehaviorConfig:
     read_test: bool = True               # a quick read test (30 s at most) before each rip (readtest.py)
     danish_track_names: bool = False     # the finished file's tracks are called "Dansk tale", "Engelske undertekster"
     season_on_one_line: bool = True      # the queue shows "Firefly season 1: 9 of 14 done" (gui/seasonrows.py)
+    stay_on_top: bool = False            # the window stays in front of other programs' windows
+    quiet_from: str = ""                 # no sounds or pop-ups between these times ("22:00", "8:00"; blank = never)
+    quiet_to: str = ""
     shortest_first: bool = False         # the queue encodes the shortest first, not in the order it is listed
     sound_when_done: bool = True         # a sound when a disc is ripped (time to swap) or a rip fails
     done_sound: str = ""                 # your own .wav for "disc done" (blank = DiscRip's, "windows" = Windows' sound)
@@ -566,6 +569,8 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         read_test=s.bool("read_test", True),
         danish_track_names=s.bool("danish_track_names", False),
         season_on_one_line=s.bool("season_on_one_line", True),
+        stay_on_top=s.bool("stay_on_top", False),
+        quiet_from=s.str("quiet_from", ""), quiet_to=s.str("quiet_to", ""),
         shortest_first=s.bool("shortest_first", False),
         sound_when_done=s.bool("sound_when_done", True),
         done_sound=s.str("done_sound"),

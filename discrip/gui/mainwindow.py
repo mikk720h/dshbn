@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (QSizePolicy, QFileDialog, QSpinBox, QAbstractItem
 from discrip import discplatform, makemkv, pipeline, power, proc, series, sounds
 from discrip.config import Config, load_config
 from discrip.gui.bridge import Bridge, GuiUI, QtLogHandler, Request
+from discrip.gui.helpers import WindowHelpers
 from discrip.gui.dialogs import (AddFilesDialog, EpisodeReviewDialog, ExtraLanguageDialog, SettingsDialog, SubtitleCheckDialog,
                                  RipLaterDialog, StartSessionDialog, TitlePickerDialog, EditionsDialog,
                                  SubtitleLanguageDialog, TrackPickerDialog, TranslateDialog)
@@ -213,7 +214,7 @@ class _LetTextShrink(QObject):
         return False
 
 
-class MainWindow(QMainWindow):
+class MainWindow(WindowHelpers, QMainWindow):
     def __init__(self, cfg: Config, start_encoder: bool = True):
         super().__init__()
         self.cfg = cfg
@@ -385,8 +386,11 @@ class MainWindow(QMainWindow):
         sb = QHBoxLayout()
         self.setup_settings_btn = QPushButton("Open Settings…")
         self.setup_recheck_btn = QPushButton("Check again")
+        self.setup_hide_btn = QPushButton("Don't show again")
+        self.setup_hide_btn.clicked.connect(self._hide_missing_tools)
         sb.addWidget(self.setup_settings_btn)
         sb.addWidget(self.setup_recheck_btn)
+        sb.addWidget(self.setup_hide_btn)
         sb.addStretch()
         sl.addLayout(sb)
         root.addWidget(self.setup_box)
@@ -624,10 +628,16 @@ class MainWindow(QMainWindow):
                       ("Rip &later…", self.rip_later_btn.click),
                       (None, None), ("&Continue a show…", self.continue_show),
                       (None, None), ("&Extra language…", self.extra_lang_btn.click),
-                      ("Check &subtitles on disc…", self.disc_subs_btn.click)))
+                      ("Check &subtitles on disc…", self.disc_subs_btn.click),
+                      ("Copy disc &info for help", self.copy_disc_info)))
         queue_menu = add("&Queue", (("&Add files…", self.add_files_clicked), ("Add a &folder…", self.add_folder_clicked),
                        (None, None), ("&Retry failed", self.retry_btn.click),
                        ("Clear &failed", self.clear_failed_btn.click), ("Clear fi&nished", self.clear_btn.click)))
+        self.undo_forget_act = QAction("&Undo Forget this disc", self)
+        self.undo_forget_act.triggered.connect(self.undo_forget)
+        queue_menu.addAction(self.undo_forget_act)
+        queue_menu.aboutToShow.connect(lambda: self.undo_forget_act.setEnabled(
+            pipeline.forgotten_disc(self.cfg) is not None))
         queue_menu.addSeparator()
         act = QAction("Encode the &shortest first", self)
         act.setCheckable(True)
@@ -968,6 +978,15 @@ class MainWindow(QMainWindow):
         self.studio_xxx_btn.setVisible(False)
         head.addWidget(self.studio_xxx_btn, 0, Qt.AlignTop)
         right.addLayout(head)
+        self.next_disc_label = QLabel("")          # after an eject: which disc goes in now
+        self.next_disc_label.setTextFormat(Qt.PlainText)
+        f = self.next_disc_label.font()
+        f.setPointSizeF(f.pointSizeF() * 2.4)
+        f.setBold(True)
+        self.next_disc_label.setFont(f)
+        self.next_disc_label.setWordWrap(True)
+        self.next_disc_label.setVisible(False)
+        right.addWidget(self.next_disc_label)
         right.addWidget(self.disc_note)
         self.disc_sure = QLabel("")                # how sure DiscRip is of the name, and why (sure.py)
         self.disc_sure.setTextFormat(Qt.RichText)
@@ -1071,6 +1090,7 @@ class MainWindow(QMainWindow):
         h.addWidget(line)
         self._header_line = line
         h.addWidget(self.rip_later_btn)
+        self._add_helper_buttons(h)
         self.need_drive_btn.setObjectName("needdrive")
         self.need_drive_btn.setMinimumHeight(self.rip_btn.sizeHint().height() + 6)
         self.need_drive_btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -1254,7 +1274,7 @@ class MainWindow(QMainWindow):
         self.studio_status.setText(f"<span style='color:{colour}'>●</span> {text}")
         cpu = self._cpu.sample()
         self.studio_cpu.setText(f"CPU {cpu:.0f}%" if cpu is not None else "")
-        self.studio_cpu.setVisible(cpu is not None and self.width() >= self.NARROWER
+        self.studio_cpu.setVisible(cpu is not None and self.width() >= self.NARROW
                                    and not self.need_drive_btn.isVisibleTo(self))
 
     def _studio_names(self):
@@ -1727,7 +1747,7 @@ class MainWindow(QMainWindow):
             self.refresh_queue()
         QTimer.singleShot(200, poll)
 
-    QUEUE_COLUMNS = ["Status", "Name", "Length", "Size", "Encoded", "Destination", "Info"]
+    QUEUE_COLUMNS = ["Status", "Name", "Length", "Size", "Encoded", "Destination", "Info", "Took"]
     DISC_COLUMNS = ["Rip", "Title", "Becomes", "Length", "Size", "Encoded", "Chapters", "Audio", "Status"]
 
     def _build_new_tabs(self):
@@ -1748,6 +1768,10 @@ class MainWindow(QMainWindow):
         self.disc_show_all.setToolTip("Also show the titles left out: short clips, duplicates, play-all")
         self.disc_show_all.toggled.connect(lambda _: self._refresh_disc_tab())
         head.addWidget(self.disc_head, 1)
+        self.copy_info_btn = QPushButton("Copy disc info")
+        self.copy_info_btn.setToolTip("The disc's name, its titles and its part of the log, to paste when you ask for help")
+        self.copy_info_btn.clicked.connect(self.copy_disc_info)
+        head.addWidget(self.copy_info_btn)
         head.addWidget(self.disc_show_all)
         dl.addLayout(head)
         self.disc_tree = QTreeWidget()
@@ -1779,7 +1803,7 @@ class MainWindow(QMainWindow):
         self.tabs.insertTab(0, dw, "This disc")
         self.library_tab = LibraryTab(self.cfg, {"translate": self.translate_subtitles,
                                                  "subtitles": lambda p: self.check_subtitles(path=p),
-                                                 "play": self.play_file})
+                                                 "play": self.play_file, "disc": self.which_disc})
         self.tabs.insertTab(self.tabs.indexOf(self.log_view), self.library_tab, "Library")
         self.tabs.setCurrentIndex(0)
 
@@ -2046,11 +2070,42 @@ class MainWindow(QMainWindow):
             else:
                 mark = "<span style='color:#c62828'>✘</span>" if i.required else "<span style='color:#8d6e00'>•</span>"
                 rows.append(f"{mark} <b>{i.name}</b> — {i.hint}")
+        costs = [] if self.setup_missing else self._new_missing_tools()
+        if costs:                                    # DiscRip works, but not all of it
+            rows = [f"<b>{name}</b> isn't on this PC: {cost}." for name, cost in costs]
+            names = [name for name, _ in costs if name != "Tesseract"]
+            if names:
+                rows.append(f"Settings → Set up this PC installs {' and '.join(names)}.")
+            if len(names) < len(costs):
+                rows.append("Subtitle Edit gets Tesseract by itself the first time it reads a picture subtitle.")
+        self.setup_box.setTitle("Finish setting up" if self.setup_missing else "Some parts don't work yet")
         self.setup_label.setText("<br>".join(rows))
-        self.setup_box.setVisible(bool(self.setup_missing))
+        self.setup_hide_btn.setVisible(bool(costs))
+        self.setup_box.setVisible(bool(self.setup_missing or costs))
         for i in self.setup_missing:
             log.warning("Setup: %s — %s", i.name, i.hint)
         self._set_busy(self.busy())
+
+    TOOLS_HIDDEN = "tools-hidden.json"
+
+    def _new_missing_tools(self) -> list:
+        """The optional programs that are missing, without those you don't want to hear about again."""
+        from discrip.setupcheck import missing_costs
+        try:
+            hidden = json.loads((self.cfg.state_dir / self.TOOLS_HIDDEN).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            hidden = []
+        return [(name, cost) for name, cost in missing_costs(self.tools) if name not in hidden]
+
+    def _hide_missing_tools(self):
+        from discrip.setupcheck import missing_costs
+        try:
+            self.cfg.state_dir.mkdir(parents=True, exist_ok=True)
+            (self.cfg.state_dir / self.TOOLS_HIDDEN).write_text(
+                json.dumps([name for name, _ in missing_costs(self.tools)]), encoding="utf-8")
+        except OSError as exc:
+            log.warning("Couldn't remember that: %s", exc)
+        self._report_tools()
 
     def append_log(self, text: str, level: int):
         if level >= logging.ERROR:
@@ -2079,7 +2134,7 @@ class MainWindow(QMainWindow):
         self.log_tail.setText("<br>".join(tail))
 
     def notify(self, title: str, text: str):
-        if self.tray:
+        if self.tray and not sounds.quiet_now(self.cfg):
             self.tray.showMessage(title, text, disc_icon(), 8000)
 
     # ------------------------------------------------------------------ drives
@@ -2136,6 +2191,7 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(2000, self.poll_drives)
         else:
             self.drive_status.setText("No disc")
+        self._show_next_disc(bool(d and (d.has_disc or getattr(d, "state", None) == DRIVE_LOADING)))
         self._update_disc_spin()
         self._show_studio_drives()
         self._show_need_drive()
@@ -2479,6 +2535,7 @@ class MainWindow(QMainWindow):
         self.rip_label.setText(f"Ripped {len(result.ripped)} title(s) from {result.label}"
                                + (f" — note: {result.warning}" if getattr(result, "warning", "") else ""))
         self._on_disc_ripped(result)
+        self._next_disc_ripped(result)
         if result.ripped:
             sounds.disc_done(self.cfg)
         if self.extra_languages and result.ripped:
@@ -3825,6 +3882,18 @@ class MainWindow(QMainWindow):
         self.refresh_queue()
         return True
 
+    def which_disc(self, path: Path, show: str = ""):
+        """(label, when) of the disc a library file came from; None when DiscRip doesn't know."""
+        from discrip import libcheck
+        return libcheck.which_disc(self.cfg.state_dir, path, list(self.queue.jobs), show)
+
+    def undo_forget(self) -> None:
+        """Queue menu → Undo Forget this disc."""
+        label = pipeline.undo_forget(self.cfg, self.queue)
+        self.refresh_queue()
+        self.refresh_session()
+        self.statusBar().showMessage(f"DiscRip knows {label} again" if label else "Nothing to undo", 8000)
+
     def forget_disc(self, job) -> None:
         """Right-click → Forget this disc…: rip it again from scratch next time (an episode left out by
         mistake can then be ticked)."""
@@ -3840,8 +3909,16 @@ class MainWindow(QMainWindow):
             return
         done = pipeline.forget_disc(self.cfg, self.queue, job.disc_key)
         self.refresh_queue()
-        QMessageBox.information(self, "Disc forgotten", "Forgotten:\n• " + "\n• ".join(done) if done
-                                else "DiscRip remembered nothing of that disc.")
+        if not done:
+            QMessageBox.information(self, "Disc forgotten", "DiscRip remembered nothing of that disc.")
+            return
+        box = QMessageBox(QMessageBox.Information, "Disc forgotten", "Forgotten:\n• " + "\n• ".join(done)
+                          + "\n\nA mistake? Undo brings it back (also later: Queue → Undo Forget this disc).",
+                          QMessageBox.Ok, self)
+        undo = box.addButton("Undo", QMessageBox.ActionRole)
+        box.exec()
+        if box.clickedButton() is undo:
+            self.undo_forget()
 
     def check_episodes(self, jobs) -> None:
         """Right-click → Check episodes…: which episode each file really is, by its subtitles. One file
@@ -3979,6 +4056,7 @@ class MainWindow(QMainWindow):
         self._season_rows: dict = {}     # the first row of each season -> which season
         self._open_seasons: set = set()  # opened by you
         self._season_opened = 0.0
+        self._lengths: dict = {}         # each season's usual episode length
         self._queue_rows: list = []      # what each row shows now: (job id, cells, colour, tips)
         self._queue_hidden: list = []
         self._raw_sizes: dict = {}       # job id -> size of a rip that can't change any more
@@ -3986,16 +4064,20 @@ class MainWindow(QMainWindow):
 
     def _queue_cells(self, j, ahead: int = 0):
         """(cells, status colour, tooltips) of one encode's row; `ahead`: how many are encoded before it."""
+        from discrip import libcheck
         from discrip.gui import newview
-        from discrip.gui.queueinfo import status_tip, sure_tip
+        from discrip.gui.queueinfo import status_tip, sure_tip, took
+        from discrip.gui.seasonrows import season_of
         from discrip.sure import is_guess
-        info = j.error if j.status == FAILED else (j.flag or ("naming waits for review" if j.review else ""))
+        odd = libcheck.odd_length(j, self._lengths.get(season_of(j))) if j.status != FAILED else ""
+        info = j.error if j.status == FAILED else (j.flag or odd or ("naming waits for review" if j.review else ""))
         if j.xxx == "wanted" and j.status != FAILED:
             info = "; ".join(x for x in (info, "XXX warning is added after the encode") if x)
         raw, enc = self._job_sizes(j)
         length = newview.fmt_length(j.expected_duration) if j.expected_duration else ""
         encoded = newview.fmt_size(enc) + ("…" if enc and j.status == RUNNING else "")
-        cells = (j.status, j.label + ("  · a guess" if is_guess(j.sure) else ""), length, newview.fmt_size(raw), encoded, j.dst, info)
+        cells = (j.status, j.label + ("  · a guess" if is_guess(j.sure) else ""), length, newview.fmt_size(raw), encoded,
+                 j.dst, info, took(j))
         tips = [""] * len(cells)
         if enc and raw:
             tips[4] = (f"{enc / raw * 100:.0f}% of the {newview.fmt_size(raw)} rip"
@@ -4019,8 +4101,8 @@ class MainWindow(QMainWindow):
                          + ([f"{len(look)} need{'s' if len(look) == 1 else ''} a look"] if look else []))
         cells = (state, seasonrows.SHUT + seasonrows.line(jobs), newview.fmt_length(length) if length else "",
                  newview.fmt_size(raw), newview.fmt_size(enc) + ("…" if enc and state == RUNNING else ""),
-                 str(Path(jobs[0].dst).parent), info)
-        tips = ["", "Click to see the episodes", "", "", "", cells[5], cells[6]]
+                 str(Path(jobs[0].dst).parent), info, "")
+        tips = ["", "Click to see the episodes", "", "", "", cells[5], cells[6], ""]
         return cells, STATUS_COLORS.get(state, "#000"), tuple(tips)
 
     def _fold_seasons(self, jobs, hidden):
@@ -4043,8 +4125,10 @@ class MainWindow(QMainWindow):
                     hidden[r] = True
 
     def _fill_queue_table(self, jobs):
+        from discrip import libcheck
         from discrip.gui import seasonrows
         table = self.queue_table
+        self._lengths = libcheck.season_lengths(jobs)
         hide = self._queue_hides(jobs)
         self._fold_seasons(jobs, hide)
         if table.rowCount() != len(jobs):
@@ -4081,7 +4165,7 @@ class MainWindow(QMainWindow):
                 it = table.item(r, c)
                 if it is None:
                     it = QTableWidgetItem(v)
-                    if c in (2, 3, 4):
+                    if c in (2, 3, 4, 7):
                         it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                     table.setItem(r, c, it)
                 else:
@@ -4157,6 +4241,7 @@ class MainWindow(QMainWindow):
         self._hold_windows()
         self._check_update_when_done()
         jobs = list(self.queue.jobs)
+        self._check_away(jobs)
         self._fill_queue_table(jobs)
         left = sum(j.status in (PENDING, RUNNING) for j in jobs)
         self.tabs.setTabText(self.tabs.indexOf(self.queue_table.parentWidget()),
@@ -4493,6 +4578,8 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ closing
     def show_normal(self):
+        if self._small is not None and self._small.isVisible():
+            self._small.hide()
         self.show()
         self.setWindowState(self.windowState() & ~Qt.WindowMinimized)
         self.raise_()
@@ -4654,6 +4741,8 @@ class MainWindow(QMainWindow):
                 self.set_poster_size(self.rip_poster.width())      # the boxes' heights are worked out again
         if hasattr(self, "studio_status"):
             self.version_btn.setVisible(w >= self.NARROW)
+            self.on_top_btn.setText("Stay on top" if w >= self.NARROW else "On top")
+            self.small_btn.setText("Small window" if w >= self.NARROW else "Small")
 
     def _smallest(self, screen=None):
         """The smallest the window goes: never bigger than the screen it is on (a small screen, big text)."""
@@ -4664,6 +4753,7 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, event):
         super().showEvent(event)
+        QTimer.singleShot(0, self._still_on_top)
         handle = self.windowHandle()
         if handle is not None and not getattr(self, "_follows_screen", False):
             self._follows_screen = True

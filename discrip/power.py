@@ -93,6 +93,20 @@ class RestartGuard:
         self.reason, self._hwnd = reason, hwnd
 
 
+def idle_seconds() -> float | None:
+    """How long nobody has touched the mouse or keyboard; None when it can't be told (not Windows)."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+
+    class LastInput(ctypes.Structure):
+        _fields_ = [("size", ctypes.c_uint), ("time", ctypes.c_uint)]
+    info = LastInput(ctypes.sizeof(LastInput), 0)
+    if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info)):
+        return None
+    return ((ctypes.windll.kernel32.GetTickCount() - info.time) & 0xFFFFFFFF) / 1000
+
+
 def restart_waiting() -> bool:
     """A Windows update has been installed and waits for a restart."""
     if sys.platform != "win32":
