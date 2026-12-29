@@ -19,8 +19,8 @@ change only takes effect after DiscRip is restarted.
     series" or an e-mail when something is done. A really big redesign of the program is big too.
 
   To choose, ask in this order: Will the owner use DiscRip differently from now on, or is its design
-  fundamentally changed? Yes: big. Is anything new? Yes: medium. Otherwise: small. If it is still a close call, take medium, and tell the owner which size you
-  chose and why.
+  fundamentally changed? Yes: big. Is anything new? Yes: medium. Otherwise: small. If it is still
+  a close call, take medium, and tell the owner which size you chose and why.
 
   The numbers after the raised one start over, and 9 is followed by 10 (0.12.9 → 0.12.10). Work done side by
   side: whoever is merged last takes the next free number. Changes only to notes, rules or tests don't count.
