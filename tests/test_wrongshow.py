@@ -90,6 +90,38 @@ class ListOfFiveTests(unittest.TestCase):
         self.assertIn("external_source=imdb_id", urls[0])
         self.assertEqual(series.tmdb_by_imdb("k", "tv", "Firefly"), [])
 
+    def test_tmdb_link(self):
+        for text, want in (("https://www.themoviedb.org/movie/348-alien?language=da", ("movie", 348)),
+                           ("themoviedb.org/tv/1437-firefly/season/1", ("tv", 1437)),
+                           ("https://www.themoviedb.org/person/10205", None), ("Firefly", None), ("", None)):
+            self.assertEqual(series.tmdb_link(text), want, text)
+        serenity = {"id": 16320, "title": "Serenity", "original_title": "Serenity", "release_date": "2005-08-25",
+                    "original_language": "en", "poster_path": "/s.jpg", "overview": "A film."}
+        urls = []
+
+        def fetch(url, *a):
+            urls.append(url)
+            if "/movie/16320" in url:
+                return json.dumps(serenity).encode()
+            if "/tv/1437" in url:
+                return json.dumps(FIREFLY).encode()
+            raise OSError("404")
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(series, "_urllib_fetch", fetch):
+            cfg = make_config(Path(tmp), tmdb={"api_key": "k"})
+            s = series.Session("Grace Under Fire", 1, tmdb_id=777, made=1999)
+            show, film = "https://www.themoviedb.org/tv/1437-firefly", "https://www.themoviedb.org/movie/16320-serenity"
+            s.made = 2003
+            self.assertEqual([(c["id"], c["name"], c["year"], c.get("mark")) for c in pipeline.other_shows(cfg, s, show)],
+                             [(1437, "Firefly", 2002, None)])
+            self.assertEqual([(c["id"], c["name"], c["year"], c["poster_path"]) for c in pipeline.film_candidates(cfg, film)],
+                             [(16320, "Serenity", 2005, "/s.jpg")])          # and not the link as a "typed" name
+            # the wrong kind of link is shown, never to be picked; also when it's newer than the disc
+            s.made = 1999
+            self.assertEqual([(c["id"], c["mark"]) for c in pipeline.other_shows(cfg, s, film)], [(None, "film")])
+            self.assertEqual([(c["id"], c["mark"]) for c in pipeline.film_candidates(cfg, show)], [(None, "tv")])
+            self.assertEqual(pipeline.film_candidates(cfg, "https://www.themoviedb.org/movie/99"), [])   # no such film
+            self.assertFalse([u for u in urls if "/search/" in u])
+
     def test_show_choice(self):
         c = pipeline.ShowChoice()
         self.assertIsNone(c.take())

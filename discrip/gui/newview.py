@@ -1334,8 +1334,9 @@ class WrongShowDialog(QDialog):
         lay.addWidget(intro)
         row = QHBoxLayout()
         self.search = QLineEdit(guessed.split(" (")[0])
-        self.search.setPlaceholderText("A name, an IMDb number (tt0303461) or the barcode on the case")
-        self.search.setToolTip(f"Type another name, or paste the {self.noun}'s IMDb number (tt0303461) or IMDb link")
+        self.search.setPlaceholderText("A name, a TMDB or IMDb link, or the barcode on the case")
+        self.search.setToolTip(f"Type another name, or paste a link to the {self.noun} from themoviedb.org or "
+                               "imdb.com (or its IMDb number, tt0303461)")
         self.search.returnPressed.connect(self.look)
         go = QPushButton("Search")
         go.setAutoDefault(False)
@@ -1415,20 +1416,24 @@ class WrongShowDialog(QDialog):
         others = sum(1 for c in self.found if not c.get("mark"))
         newer = sum(1 for c in self.found if c.get("mark") == "newer")
         tv = [c for c in self.found if c.get("mark") == "tv"]
+        film = [c for c in self.found if c.get("mark") == "film"]
         if self.noun == "film" and tv:
-            self.status.setText(f"That number is the TV series {tv[0]['name']}, not a film: rip the disc "
+            self.status.setText(f"That is the TV series {tv[0]['name']}, not a film: rip the disc "
                                 f"again and answer that it is a series")
         elif self.noun == "film":
             self.status.setText(f"{others} film(s) found. Click the right one (or the typed name), then Use this film."
-                                if others else "Nothing found: use the name as you typed it, or search another")
+                                if others else "Nothing found: use the name as you typed it, or search another"
+                                if self.found else "Nothing found for that: search the film's name instead")
         elif found is None:
             self.status.setText("TMDB didn't answer: try again")
         elif not self.found:
             self.status.setText("TMDB found nothing for that: try another name or the IMDb number")
+        elif film:
+            self.status.setText(f"That is the film {film[0]['name']}, not a series: rip the disc again and pick Movie")
         elif not others:
             self.status.setText("No other show of that name is as old as your disc"
                                 + (f" ({newer} newer one(s), greyed)" if newer else "")
-                                + ". Search another name, or paste the IMDb number (tt…).")
+                                + ". Search another name, or paste its TMDB or IMDb link.")
         else:
             self.status.setText(f"{others} other show(s) of that name. Click the right one, then Use this show.")
         self.list.setCurrentRow(-1)

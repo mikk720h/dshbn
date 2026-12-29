@@ -2360,18 +2360,22 @@ class ShowChoice:
 def other_shows(cfg: Config, session: series.Session, query: str = "", fetch=None) -> list[dict]:
     """The Wrong show list: DiscRip's guess now (marked "now", so you can go back to it), then up to
     five other shows of that name (most voted for first), then shows newer than the discs (marked
-    "newer": a show is never newer than its disc). `query`: a name, or an IMDb number / link."""
+    "newer": a show is never newer than its disc). `query`: a name, an IMDb number / link or a TMDB link."""
     query = (query or session.show).strip()
     from discrip.thediscdb import barcode_digits
     if barcode_digits(query):                    # the barcode on the box set's case
         found = barcode_candidates(cfg, query, "tv", fetch)
+    elif series.tmdb_link(query):
+        found = link_candidates(cfg, query, "tv", fetch)
     elif series.IMDB_ID_RE.search(query):
         found = series.tmdb_by_imdb(cfg.tmdb.api_key, "tv", query, fetch)
     else:
         found = series.tmdb_candidates(cfg.tmdb.api_key, "tv", query, fetch, limit=15)
     now, others, newer = [], [], []
     for c in found:
-        if session.tmdb_id and c["id"] == session.tmdb_id:
+        if c.get("mark"):                        # a film's barcode or link: shown, never to be picked
+            others.append(c)
+        elif session.tmdb_id and c["id"] == session.tmdb_id:
             now.append({**c, "mark": "now"})
         elif session.made and c["year"] and c["year"] > session.made + 1:
             newer.append({**c, "mark": "newer"})
@@ -2412,8 +2416,23 @@ def barcode_candidates(cfg: Config, barcode: str, kind: str, fetch=None, client=
     return found
 
 
+def link_candidates(cfg: Config, link: str, kind: str, fetch=None) -> list[dict]:
+    """Wrong film / Wrong show with a link from TMDB's website: just that film or show. A film's link in the
+    show list (or the other way round) is shown but marked, like a barcode of the wrong kind."""
+    from discrip.lookup import _langs
+    link_kind = series.tmdb_link(link)[0]
+    found = series.tmdb_by_link(cfg.tmdb.api_key, link, fetch, langs=_langs(cfg) if link_kind == "movie" else ())
+    if link_kind != kind:
+        for c in found:
+            c.update(id=None, mark="tv" if link_kind == "tv" else "film",
+                     overview=f"This link is {'a TV series' if link_kind == 'tv' else 'a film'}, not "
+                              f"{'a film' if kind == 'movie' else 'a series'}: rip the disc again and pick "
+                              f"{'Series' if link_kind == 'tv' else 'Movie'}")
+    return found
+
+
 def film_candidates(cfg: Config, query: str, fetch=None) -> list[dict]:
-    """The Wrong film list for a name (or an IMDb number / link): TMDB's films, else IMDb's (its data
+    """The Wrong film list for a name (or an IMDb number / link, or a TMDB link): TMDB's films, else IMDb's (its data
     files: no posters), and last the name just as you typed it (marked "typed"), so a film nobody
     lists can still be named. [{"id", "name", "year", "original", "poster_path", "overview", "imdb"?}]"""
     from discrip import imdb
@@ -2424,6 +2443,8 @@ def film_candidates(cfg: Config, query: str, fetch=None) -> list[dict]:
     from discrip.thediscdb import barcode_digits
     if barcode_digits(query):                    # the barcode on the case: TheDiscDB knows the release
         return barcode_candidates(cfg, query, "movie", fetch)
+    if series.tmdb_link(query):
+        return link_candidates(cfg, query, "movie", fetch)
     m = series.IMDB_ID_RE.search(query)
     if m:
         found = series.tmdb_by_imdb(cfg.tmdb.api_key, "movie", query, fetch, langs=_langs(cfg))

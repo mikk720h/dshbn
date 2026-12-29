@@ -668,7 +668,12 @@ eject_when_done = false
         dlg = WrongShowDialog("Firefly (2002)", lambda q: found, lambda p: b"")
         dlg.show_found(found)
         self.assertIn("No other show of that name is as old as your disc (1 newer", dlg.status.text())
-        self.assertIn("IMDb number", dlg.status.text())
+        self.assertIn("IMDb link", dlg.status.text())
+        dlg.show_found([{"id": None, "name": "Serenity", "year": 2005, "poster_path": "", "mark": "film"}])
+        self.assertIn("That is the film Serenity, not a series", dlg.status.text())
+        dlg.list.setCurrentRow(0)
+        from PySide6.QtWidgets import QDialogButtonBox
+        self.assertFalse(dlg.buttons.button(QDialogButtonBox.Ok).isEnabled())
 
     def test_poster_size(self):
         from PySide6.QtGui import QPixmap

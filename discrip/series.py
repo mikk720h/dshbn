@@ -1778,6 +1778,40 @@ def tmdb_by_imdb(api_key: str, kind: str, imdb_id: str, fetch: Callable | None =
     return out
 
 
+TMDB_LINK_RE = re.compile(r"(?:themoviedb|tmdb)\.org/(movie|tv)/(\d+)", re.I)
+
+
+def tmdb_link(text: str) -> tuple[str, int] | None:
+    """A link to TMDB's website: "https://www.themoviedb.org/movie/348-alien?language=da" -> ("movie", 348),
+    a show's (also one of its seasons or episodes) -> ("tv", its number). None when it isn't one."""
+    m = TMDB_LINK_RE.search(text or "")
+    return (m.group(1).lower(), int(m.group(2))) if m else None
+
+
+def tmdb_by_link(api_key: str, link: str, fetch: Callable | None = None, langs=()) -> list[dict]:
+    """The film or show a TMDB link points to, as tmdb_candidates gives it (tmdb_link tells which of the
+    two it is); [] when TMDB doesn't know it or doesn't answer. Never raises."""
+    hit = tmdb_link(link)
+    if not api_key or not hit:
+        return []
+    kind, tmdb_id = hit
+    fetch = fetch or _urllib_fetch
+    headers, key_param = _tmdb_auth(api_key)
+    names = ("name", "original_name", "first_air_date") if kind == "tv" else ("title", "original_title", "release_date")
+    try:
+        q = urllib.parse.urlencode({**key_param, "language": "en-US"})
+        r = json.loads(fetch(f"{TMDB_API}/{kind}/{tmdb_id}?{q}", None, headers, 10))
+        name = result_name(api_key, kind, r, langs, fetch)
+        y = (r.get(names[2]) or "")[:4]
+        title, original = r.get(names[0]) or r.get(names[1]) or "", r.get(names[1]) or ""
+        return [{"id": int(r["id"]), "name": name, "year": int(y) if y.isdigit() else None,
+                 "original": title if name == original else original,
+                 "poster_path": r.get("poster_path") or "", "overview": r.get("overview") or ""}]
+    except Exception as exc:  # noqa: BLE001 - the picker just shows nothing
+        log.info("TMDB lookup of %s %s failed: %s", kind, tmdb_id, exc)
+        return []
+
+
 def tmdb_imdb_id(api_key: str, kind: str, tmdb_id: int | None, fetch: Callable | None = None) -> str:
     """The IMDb number ("tt0078748") TMDB has for a film or show; "" when it has none. Never raises."""
     if not api_key or not tmdb_id:
