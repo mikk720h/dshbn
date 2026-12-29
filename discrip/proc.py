@@ -169,12 +169,12 @@ def stream(cmd: list[str], on_line: Callable[[str], None], *, split_cr: bool = F
     return rc
 
 
-def capture(cmd: list[str], timeout: float | None = None) -> subprocess.CompletedProcess:
+def capture(cmd: list[str], timeout: float | None = None, env: dict | None = None) -> subprocess.CompletedProcess:
     """Run to completion and capture output (used for short info/probe commands)."""
     log.debug("run: %s", subprocess.list2cmdline(cmd))
     try:
         return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              timeout=timeout, stdin=subprocess.DEVNULL, **child_flags())
+                              timeout=timeout, stdin=subprocess.DEVNULL, env=env, **child_flags())
     except OSError as exc:
         raise _why(exc, cmd) from exc
 

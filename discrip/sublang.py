@@ -170,6 +170,22 @@ def _ocr(subtitleedit: Tool, files: list[Path], out: Path, on_track=None) -> Non
         on_track(total, total)
 
 
+def _read(tess: Path, files: list[Path], out: Path, on_track=None) -> None:
+    """The same with Tesseract itself, which opens no windows (Subtitle Edit 5.5 opens its own and waits there)."""
+    from discrip import vobsub
+    for n, f in enumerate(files):
+        if on_track:
+            on_track(n, len(files))
+        try:
+            words = [w for _, _, w in vobsub.track_lines(f, tess=tess)]
+        except (OSError, ValueError, IndexError) as exc:        # one track must not stop the others
+            log.info("Couldn't read %s: %s", f.name, exc)
+            continue
+        (out / (f.stem + ".srt")).write_text("\n".join(words), encoding="utf-8")
+    if on_track:
+        on_track(len(files), len(files))
+
+
 _EXT = {"VOBSUB": ".sub", "HDMVPGS": ".sup", "PGS": ".sup", "SUBRIP": ".srt", "SUBRIP/SRT": ".srt"}
 
 
@@ -191,7 +207,7 @@ def check_tracks(mkvmerge: Tool, subtitleedit: Tool | None, src: Path, tracks: l
     with tempfile.TemporaryDirectory(prefix="discrip-sublang-") as tmp:
         tmp = Path(tmp)
         clip = tmp / "clip.mkv"
-        log.info("Reading a sample of %d subtitle track(s) of %s with Subtitle Edit, to check their languages",
+        log.info("Reading a sample of %d subtitle track(s) of %s as text, to check their languages",
                  len(only) if only is not None else len(tracks), src.name)
         r = proc.capture(mkvmerge.cmd("-o", clip, "-D", "-A", "--no-chapters", "--split",
                                       f"parts:{_ts(start)}-{_ts(start + SAMPLE_LENGTH)}", src))
@@ -216,7 +232,12 @@ def check_tracks(mkvmerge: Tool, subtitleedit: Tool | None, src: Path, tracks: l
         if pictures:
             out = tmp / "text"
             out.mkdir()
-            _ocr(subtitleedit, pictures, out, on_track)
+            from discrip.vobsub import find_tesseract
+            tess = find_tesseract()
+            if tess is not None:
+                _read(tess, pictures, out, on_track)
+            else:
+                _ocr(subtitleedit, pictures, out, on_track)
         for tid, f in files.items():
             srt = f if f.suffix == ".srt" else tmp / "text" / (f.stem + ".srt")
             if srt.exists():

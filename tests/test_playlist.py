@@ -450,6 +450,9 @@ class DvdSplitTests(SplitRipTests):
         info["titles"][0]["stream_text"] = text
         (self.dir / "disc.json").write_text(json.dumps(info))
         self.tools = replace(self.tools, subtitleedit=stub_tool("subtitleedit", "fake_subtitleedit.py"))
+        no_tess = mock.patch("discrip.vobsub.find_tesseract", return_value=None)     # the stub reads them
+        no_tess.start()
+        self.addCleanup(no_tess.stop)
 
     def _never_asked(self):
         test = self

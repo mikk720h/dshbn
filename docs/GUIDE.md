@@ -30,7 +30,7 @@ mkvmerge or ffprobe lets DiscRip **check every rip and encode**: the length must
 Danish/English audio must be present. Without them those checks are skipped, so install one. mkvmerge is
 also needed to cut play-all titles into episodes and to fix audio track names.
 
-**Subtitle Edit** reads DVD subtitle pictures as text, so DiscRip can tell what language a subtitle track
+**Subtitle Edit** brings Tesseract, which reads DVD subtitle pictures as text, so DiscRip can tell what language a subtitle track
 really is and fix a track tagged with the wrong language (see *Subtitles* below). Without it, the tags on
 the disc are trusted. **VLC** plays subtitle samples in the subtitle check, and lets `duplicate_subtitles =
 "dub"` find the subtitle written for the dub.
@@ -138,7 +138,7 @@ guessing.
 * **Never burned in.** Every subtitle stays a track you can switch on and off (see the preset section above).
 * **Forced subtitles** only translate signs and foreign-language lines. `keep_forced_subtitles = false` drops
   them when that language has a full track; a language with only a forced track keeps it.
-* **Wrong language tags (DVDs).** With [Subtitle Edit](https://www.nikse.dk/subtitleedit) installed (or set in
+* **Wrong language tags (DVDs).** With Tesseract and [Subtitle Edit](https://www.nikse.dk/subtitleedit) (which brings it) installed (or set in
   `[paths] subtitleedit`), DiscRip reads a few minutes of every DVD subtitle track as text and re-tags a track
   whose text is in another language than its tag. One Piece, for example, has its English subtitles on a
   track tagged Japanese. Up to 8 tracks are read at the same time (about 40 seconds a track one by one), and the
@@ -154,8 +154,7 @@ guessing.
   Translate subtitles in a file…**, or `discrip translate <file.mkv> --track N`) translates an English
   subtitle track to Danish, or a Danish one to English. The translation is added to the same file as a new
   track, "Danish (machine translated)", not switched on by itself; the other tracks and the picture are left
-  as they are. DVD and Blu-ray subtitles are pictures, so Subtitle Edit reads them as text first (a few
-  minutes). Only the subtitle text is sent to the translator: `[translate] engine = "google"` (no key) or
+  as they are. DVD and Blu-ray subtitles are pictures, so DiscRip reads them as text first, with Tesseract. Only the subtitle text is sent to the translator: `[translate] engine = "google"` (no key) or
   `"deepl"` with a free `deepl_key` from [deepl.com/pro-api](https://www.deepl.com/pro-api) (better Danish).
   A machine translation is a help, not a perfect one.
 * **Danish subtitles for the films you pick.** Press **Find Danish subtitles** on the disc, or right-click an
@@ -167,7 +166,7 @@ guessing.
   is taken. Where people talk for most of a minute or more and it has no Danish, those lines are translated from
   the English (songs aren't); a line that would flash by stays long enough to read. When none
   fits, the file's English subtitles are translated instead, with the translator above: always in time, but a
-  machine's Danish. Picture subtitles need Subtitle Edit for that. The result is a small file beside the film,
+  machine's Danish. Picture subtitles need Tesseract for that (Subtitle Edit brings it). The result is a small file beside the film,
   `Alien (1979).da.srt` or `Alien (1979).machine translated.da.srt`, which Jellyfin shows as Danish, for MKV and
   MP4 alike. The film isn't changed; delete the file to undo it. The Info column says how it went.
   OpenSubtitles.com needs a key (without one everything is translated): make a free account on

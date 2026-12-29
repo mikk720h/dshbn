@@ -526,7 +526,8 @@ def english_lines(tools, path: Path, work: Path, say) -> list:
         raise SubsError("the file has no English subtitles")
     for track in english:
         say("Reading the English subtitles…")
-        srt = tr.to_srt(tools.mkvmerge, getattr(tools, "subtitleedit", None), path, track, work)
+        srt = tr.to_srt(tools.mkvmerge, getattr(tools, "subtitleedit", None), path, track, work,
+                        lambda n, of: say(f"Reading the English subtitles: {n} of {of}"))
         cues = tr.parse_srt(decode(srt.read_bytes()))
         if len(cues) >= FEWEST:
             return cues

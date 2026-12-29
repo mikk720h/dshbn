@@ -4,8 +4,8 @@ File > Translate subtitles… (or right-click a finished file in the queue): pic
 translation is added to the same file as a new subtitle track, "Danish (machine translated)",
 never switched on by itself. The original tracks stay as they are; nothing is re-encoded.
 
-DVD and Blu-ray subtitles are pictures: Subtitle Edit reads them as text first (OCR, the same way
-DiscRip checks a subtitle's language), so picture subtitles need Subtitle Edit. Text subtitles
+DVD and Blu-ray subtitles are pictures: Tesseract reads them as text first (Subtitle Edit brings it,
+and does the reading only when there is no Tesseract). Text subtitles
 (SRT) are translated as they are. Only the subtitle text goes to the translator ([translate]
 engine): Google Translate (no key) or DeepL (a free key).
 """
@@ -191,8 +191,15 @@ def translatable(mkvmerge, path: Path) -> list[Track]:
     return [t for t in tracks(mkvmerge, path) if t.target]
 
 
-def to_srt(mkvmerge, subtitleedit, path: Path, track: Track, work: Path) -> Path:
-    """The track as an SRT file in `work`: extracted, and read by Subtitle Edit when it is pictures."""
+def _clock(t: float) -> str:
+    ms = round(t * 1000)
+    return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+
+def to_srt(mkvmerge, subtitleedit, path: Path, track: Track, work: Path, progress=None) -> Path:
+    """The track as an SRT file in `work`: extracted, and read with Tesseract when it is pictures. Subtitle Edit only
+    does it when there is no Tesseract: it can stop and wait for an answer in a window of its own."""
+    from discrip import vobsub
     from discrip.sublang import _EXT
     from discrip.tracknames import mkvtoolnix_tool
     ext = ".srt" if track.is_text else _EXT.get(track.codec.upper().replace(" ", ""), ".sup")
@@ -206,9 +213,18 @@ def to_srt(mkvmerge, subtitleedit, path: Path, track: Track, work: Path) -> Path
         raise TranslateError(f"couldn't take subtitle {track.number} out of {path.name}")
     if ext == ".srt":
         return raw
+    tess = vobsub.find_tesseract()
+    if tess is not None:
+        log.info("Reading subtitle %d of %s as text", track.number, path.name)
+        got = vobsub.track_lines(raw, track.lang, tess, progress)
+        if got:
+            srt = work / f"read{track.track_id}.srt"
+            srt.write_text(write_srt([Cue(_clock(a), _clock(b), words) for a, b, words in got]), encoding="utf-8")
+            return srt
+        raise TranslateError(f"no words could be read in subtitle {track.number}")
     if subtitleedit is None:
         raise TranslateError("this subtitle is pictures (as on every DVD and Blu-ray): reading it as text needs "
-                             "Subtitle Edit (Settings > Subtitle Edit)")
+                             "Tesseract, which Subtitle Edit brings (Settings > Subtitle Edit)")
     out = work / "text"
     out.mkdir(exist_ok=True)
     log.info("Reading subtitle %d of %s as text with Subtitle Edit (a few minutes)", track.number, path.name)
@@ -262,7 +278,8 @@ def translate_file(cfg, tools, path: Path, track_number: int, fetch=None,
     with tempfile.TemporaryDirectory(prefix="discrip-translate-") as work:
         work = Path(work)
         say(0.0, f"Reading subtitle {track.number} ({NAMES[src]})…")
-        srt = to_srt(mkvmerge, getattr(tools, "subtitleedit", None), path, track, work)
+        srt = to_srt(mkvmerge, getattr(tools, "subtitleedit", None), path, track, work,
+                     lambda n, of: say(0.1 * n / of, f"Reading subtitle {track.number}: {n} of {of}"))
         cues = parse_srt(srt.read_text(encoding="utf-8-sig", errors="replace"))
         if not cues:
             raise TranslateError(f"subtitle {track.number} has no text to translate")

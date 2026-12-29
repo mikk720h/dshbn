@@ -196,27 +196,42 @@ def pictures(idx: Path, sub: Path) -> list[Picture]:
     return out
 
 
-def sup_pictures(data: bytes) -> list[Picture]:
-    """The pictures of a Blu-ray subtitle track (.sup): its bright letters, not their dark edge."""
-    from discrip.subcheck import decode_rle, parse_sup
+def spu_seconds(spu: bytes) -> float:
+    """How long the picture stays on screen, as the disc says; 0 when it doesn't."""
+    ctrl = int.from_bytes(spu[2:4], "big") if len(spu) >= 4 else 0
+    seen = set()
+    while ctrl and ctrl not in seen and ctrl + 5 <= len(spu):
+        seen.add(ctrl)
+        if spu[ctrl + 4] == 0x02:                            # "stop showing it"
+            return int.from_bytes(spu[ctrl:ctrl + 2], "big") * 1024 / 90000
+        ctrl = int.from_bytes(spu[ctrl + 2:ctrl + 4], "big")
+    return 0.0
+
+
+def event_pictures(e) -> list[Picture]:
+    """The pictures of one Blu-ray subtitle (subcheck.SubEvent), from the top down: bright letters, not their dark edge."""
+    from discrip.subcheck import decode_rle
     out = []
-    for e in parse_sup(data):
-        for rle, w, h, _x, _y in e.placed:
-            if not 0 < w <= 4096 or not 0 < h <= 2160:
-                continue
-            light = {k: 0.299 * r + 0.587 * g + 0.114 * b for k, (r, g, b, a) in e.palette.items() if a >= 128}
-            if not light:
-                continue
-            least = max(light.values()) * 0.6
-            table = bytes(0 if light.get(k, -1) >= least else 255 for k in range(256))
-            pixels = bytes(decode_rle(rle, w, h)).translate(table)
-            rows = [pixels[y * w:(y + 1) * w] for y in range(h)]
-            used = [y for y, r in enumerate(rows) if 0 in r]
-            if not used:
-                continue
-            rows = rows[used[0]:used[-1] + 1]
-            out.append(Picture(e.start, w, len(rows), b"".join(rows)))
+    light = {k: 0.299 * r + 0.587 * g + 0.114 * b for k, (r, g, b, a) in e.palette.items() if a >= 128}
+    for rle, w, h, _x, _y in sorted(e.placed, key=lambda p: (p[4], p[3])):
+        if not light or not 0 < w <= 4096 or not 0 < h <= 2160:
+            continue
+        least = max(light.values()) * 0.6
+        table = bytes(0 if light.get(k, -1) >= least else 255 for k in range(256))
+        pixels = bytes(decode_rle(rle, w, h)).translate(table)
+        rows = [pixels[y * w:(y + 1) * w] for y in range(h)]
+        used = [y for y, r in enumerate(rows) if 0 in r]
+        if not used:
+            continue
+        rows = rows[used[0]:used[-1] + 1]
+        out.append(Picture(e.start, w, len(rows), b"".join(rows)))
     return out
+
+
+def sup_pictures(data: bytes) -> list[Picture]:
+    """The pictures of a Blu-ray subtitle track (.sup)."""
+    from discrip.subcheck import parse_sup
+    return [p for e in parse_sup(data) for p in event_pictures(e)]
 
 
 # --- reading them --------------------------------------------------------------------------------
@@ -280,6 +295,88 @@ def read_text(pics: list[Picture], lang: str = "dan", tess: Path | None = None, 
                 continue
             texts.append(r.stdout or "")
     return "\n".join(texts)
+
+
+AT_ONCE = 4                    # Tesseracts reading at the same time (each on one core: it is quicker that way)
+PER_RUN = 25                   # subtitles each of them reads before the next starts
+
+
+def _tidy(text: str, lang: str = "eng") -> str:
+    """One subtitle's words as Tesseract gave them, with the I it takes for | or l put right."""
+    text = re.sub(r"\bl(?=\b(?!'[a-zæøå]{3}))", "I", text.replace("|", "I"))
+    if lang == "eng":
+        text = re.sub(r"\blam\b", "I am", re.sub(r"\bl(?=[fnts]\b)", "I", text))
+    return "\n".join(" ".join(x.split()) for x in text.splitlines() if x.strip())
+
+
+def read_lines(groups: list[list[Picture]], lang: str = "eng", tess: Path | None = None, progress=None) -> list[str]:
+    """The words of each subtitle by itself ("" when nothing could be read), so that each keeps its own time.
+    groups: the pictures of each subtitle. progress(how many are read)."""
+    import threading
+    from concurrent.futures.thread import ThreadPoolExecutor
+    tess = tess or find_tesseract()
+    out = [""] * len(groups)
+    if tess is None or not groups:
+        return out
+    langs = _languages(tess)
+    use = lang if lang in langs or not langs else "eng"
+    heights = sorted(p.height for g in groups for p in g)
+    scale = 1 if heights and heights[len(heights) // 2] >= 38 else 2
+    env = {**os.environ, "OMP_THREAD_LIMIT": "1"}
+    read, lock = [0], threading.Lock()
+    with tempfile.TemporaryDirectory(prefix="discrip-ocr-") as tmp:
+        def run(first: int) -> None:
+            numbers = [n for n in range(first, min(first + PER_RUN, len(groups))) if groups[n]]
+            if numbers:
+                files = []
+                for n in numbers:
+                    files.append(Path(tmp) / f"s{n}.pgm")
+                    files[-1].write_bytes(_page(groups[n], scale))
+                listed = Path(tmp) / f"list{first}.txt"
+                listed.write_text("\n".join(map(str, files)), encoding="utf-8")
+                cmd = [str(tess), str(listed), "stdout", "-l", use, "--psm", "6"]
+                if (tess.parent / "tessdata").is_dir():
+                    cmd[1:1] = ["--tessdata-dir", str(tess.parent / "tessdata")]
+                try:
+                    pages = (proc.capture(cmd, timeout=300, env=env).stdout or "").split("\f")
+                except subprocess.TimeoutExpired:
+                    log.warning("Tesseract took more than 300 s on %d subtitles: skipped", len(files))
+                    pages = []
+                if len(pages) in (len(files), len(files) + 1):       # one page each, in order
+                    for n, text in zip(numbers, pages):
+                        out[n] = _tidy(text, lang)
+            with lock:
+                read[0] += min(PER_RUN, len(groups) - first)
+                if progress:
+                    progress(read[0])
+        with ThreadPoolExecutor(AT_ONCE) as pool:
+            list(pool.map(run, range(0, len(groups), PER_RUN)))
+    return out
+
+
+def track_lines(track: Path, lang: str = "eng", tess: Path | None = None, progress=None) -> list[tuple[float, float, str]]:
+    """[(start, end, words)] of a picture subtitle track on disk (.sup, or .sub with its .idx), read with Tesseract."""
+    times: list[tuple[float, float]] = []
+    groups: list[list[Picture]] = []
+    if track.suffix.lower() == ".sup":
+        from discrip.subcheck import parse_sup
+        for e in parse_sup(track.read_bytes()):
+            times.append((e.start, e.end or 0.0))
+            groups.append(event_pictures(e))
+    else:
+        palette, entries = parse_idx(track.with_suffix(".idx").read_text(encoding="utf-8", errors="replace"))
+        data = track.read_bytes()
+        for start, pos in entries:
+            spu = read_spu(data, pos)
+            pic = decode_spu(spu, palette) if spu else None
+            if pic:
+                stays = spu_seconds(spu)
+                times.append((start, start + stays if stays else 0.0))
+                groups.append([Picture(start, *pic)])
+    every = [a for a, _ in times[1:]] + [float("inf")]
+    count = (lambda n: progress(n, len(groups))) if progress else None
+    return [(a, min(b if b > a else a + 4.0, max(after, a + 0.1)), words)
+            for (a, b), after, words in zip(times, every, read_lines(groups, lang, tess, count)) if words]
 
 
 def extract_sup(mkvmerge, src: Path, track: dict, work: Path) -> bytes:
