@@ -12,6 +12,7 @@ import urllib.error
 import urllib.parse
 from pathlib import Path
 from types import SimpleNamespace as NS
+from unittest import mock
 
 from discrip import opensubs
 from discrip.config import OpenSubtitlesConfig, TranslateConfig
