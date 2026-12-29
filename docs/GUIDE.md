@@ -262,10 +262,11 @@ More in the window:
   of it is ripped already, it is finished first). The series ends by itself when every episode of every season
   (TMDB's list, without the specials) is in your library and nothing of it is left to encode. The button reads
   **Stop the series** while it is on; without it, a new disc is only scanned.
-  Tick **Next disc waits for the next update** (there while the series is on) when a new DiscRip is on its way: a disc
-  you put in is only scanned then. When the new version is ready and everything in the encode queue is done, DiscRip
-  updates, opens again and starts the disc by itself. It counts for one update; untick
-  it, or press **Rip disc**, to rip the disc now.
+* **Update when everything is done** (a tick box under **Stay on top of other windows**): as soon as a newer DiscRip is
+  ready and everything is ripped and encoded, DiscRip updates and opens again by itself. While **Start a series** is
+  on, a disc you put in meanwhile is only scanned, and starts by itself after the update; untick the box, or press
+  **Rip disc**, to rip it now. It counts for one update. With **Shut down the PC when done** ticked, the PC shuts down
+  instead.
 * **Rip later…** starts the rip at a clock time or after a wait (`--at` / `--in` on the command line).
 * **Add files…** (or drop files and folders on the window) encodes video files you already have. Drag
   entries in the queue to change the order; double-click a finished one to play it.

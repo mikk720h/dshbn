@@ -135,6 +135,7 @@ class SeriesEndTests(unittest.TestCase):
         self.begin([True])
         with self.jobs("done"), mock.patch.object(win, "look_for_update"):
             win.wait_box.setChecked(True)
+            win._disc_done = ""                            # a disc in the drive that waits for the update
             win._check_series_end()
             self.assertFalse(self.looked.called)
             with mock.patch.object(win, "start_rip"):

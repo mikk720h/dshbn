@@ -238,17 +238,11 @@ class SeriesButtonTests(unittest.TestCase):
     def test_the_next_disc_can_wait_for_the_update(self):
         from discrip import selfupdate
         win = self.win
-        self.assertTrue(win.wait_box.isHidden())
         with mock.patch.object(win, "start_rip") as start, mock.patch.object(win, "look_for_update") as look, \
                 mock.patch.object(win, "close") as close:
-            win.series_btn.setChecked(True)                       # (tests run as the built program: it can't wait)
-            self.assertTrue(win.wait_box.isHidden())
-            win.series_btn.setChecked(False)
-            with mock.patch.object(selfupdate, "source_dir", return_value=self.dir):
-                win.series_btn.setChecked(True)
+            win.series_btn.setChecked(True)
             win._disc_done = "ripped"
             start.reset_mock()
-            self.assertFalse(win.wait_box.isHidden())
             win.wait_box.setChecked(True)
             look.assert_called_once_with(asked=True)
             self.take_out()
@@ -304,7 +298,45 @@ class SeriesButtonTests(unittest.TestCase):
             start.reset_mock()
             win.series_btn.setChecked(False)
             start.assert_not_called()
-        self.assertFalse(win.wait_box.isChecked())
+            self.assertTrue(win.wait_box.isChecked())              # the box is there without a series too
+            win.series_btn.setChecked(True)                        # pressed with the disc in: that one doesn't wait
+            start.assert_called_once_with(series_only=True)
+
+    def test_the_box_is_there_without_a_series(self):
+        from discrip import selfupdate
+        win = self.win
+        self.assertTrue(win.wait_box.isHidden())                   # (tests run as the built program: it can't update)
+        with mock.patch.object(selfupdate, "source_dir", return_value=self.dir), \
+                mock.patch("discrip.gui.mainwindow.MainWindow.look_for_update"):
+            self.assertEqual(self.reopen(), [])
+        win = self.win
+        self.assertFalse(win.wait_box.isHidden())
+        with mock.patch.object(win, "close") as close, mock.patch.object(win, "look_for_update") as look:
+            win.wait_box.setChecked(True)
+            look.assert_called_once_with(asked=True)
+            win._self_update = selfupdate.Update("0.8.3", "0.8.4", 1)
+            with mock.patch.object(win, "queue", SimpleNamespace(jobs=[SimpleNamespace(status="pending")])):
+                win._wait_tick()
+            win.shutdown_box.setChecked(True)                      # the PC is to shut down: no restart before that
+            win._wait_tick()
+            self.app.processEvents()
+            close.assert_not_called()
+            win.shutdown_box.setChecked(False)
+            win._wait_tick()
+            self.app.processEvents()
+            close.assert_called_once()
+        win._quitting = False
+        with mock.patch.object(selfupdate, "apply", return_value=(True, "updated")):
+            self.assertEqual(self.reopen(), [])
+        self.assertFalse(self.win.series_on or self.win.wait_box.isChecked())
+
+    def test_the_tick_alone_is_kept_over_a_plain_restart(self):
+        with mock.patch("discrip.gui.mainwindow.MainWindow.look_for_update"):
+            self.win.wait_box.setChecked(True)
+            self.assertEqual(self.reopen(), [])
+            self.assertTrue(self.win.wait_box.isChecked())
+            self.assertFalse(self.win.series_on)
+            self.win.wait_box.setChecked(False)
 
     def click_on_question(self, button, series=True):
         """The Matador disc goes in; the first question is answered with `button`."""

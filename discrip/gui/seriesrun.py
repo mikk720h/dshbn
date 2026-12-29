@@ -69,11 +69,11 @@ class SeriesRun:
         self.series_btn.setCheckable(True)
         self.series_btn.setToolTip(TIP_OFF)
         self.series_btn.toggled.connect(self.series_toggled)
-        self.wait_box = QCheckBox("Next disc waits for the next update")
-        self.wait_box.setToolTip("A disc you put in isn't ripped until a newer DiscRip is ready. When the discs before it "
-                                 "are done encoding, DiscRip updates, opens again and starts the disc by itself.\n"
-                                 "Untick it to start the disc now")
-        self.wait_box.setVisible(False)
+        self.wait_box = QCheckBox("Update when everything is done")
+        self.wait_box.setToolTip("As soon as a newer DiscRip is ready and everything is ripped and encoded, DiscRip updates "
+                                 "and opens again by itself, once.\nWhile Start a series is on, the next disc you put in "
+                                 "waits for that update and then starts by itself. Untick it to start the disc now")
+        self.wait_box.setVisible(selfupdate.source_dir() is not None)     # the built program can't update itself
         self.wait_box.toggled.connect(self._wait_toggled)
         self._show_checked = None                  # (finished season, encodes done) when the whole show was looked at last
         self._show_check = None                    # ... that is being looked at now
@@ -91,9 +91,8 @@ class SeriesRun:
         self.series_btn.setText("Stop the series" if on else "Start a series")
         self.series_btn.setToolTip(TIP_ON if on else TIP_OFF)
         self._series_follows = self._show_checked = None
-        self.wait_box.setVisible(on and selfupdate.source_dir() is not None)     # the built program can't update itself
         if not on:
-            self.wait_box.setChecked(False)
+            self.rip_label.setText(self.rip_label.text().replace(self.WAITS, self.PRESS))      # a disc that waited
             log.info("Series: a new disc no longer starts by itself.")
             return
         log.info("Series: every disc of a series you put in now starts by itself, until you press Stop the series.")
@@ -102,35 +101,38 @@ class SeriesRun:
         disc = next((d for d in self.drives if d.source == self.source), None)
         if disc is not None and disc.has_disc and self._disc_done != "ripped":
             self._disc_done = ""                                # a disc you stopped before: now you ask for it
-            self.series_disc_in()
+            self.series_disc_in(asked=True)
         elif not self.busy():
             self.statusBar().showMessage("Put the next disc in: it starts by itself.", 8000)
 
     WAITS = "It starts by itself after the next update. Press Rip disc to rip it now."
+    PRESS = "Press Rip disc to rip it."
     LOOK_EVERY = 24                # ticks of 5 seconds: every 2 minutes GitHub is asked for a newer DiscRip
 
     @property
     def series_waits(self) -> bool:
-        """A disc that goes in waits for the next update."""
+        """Start a series: a disc that goes in waits for the next update."""
         return self.series_on and self.wait_box.isChecked()
 
     def _wait_toggled(self, on: bool):
         if on:
-            log.info("Series: the next disc waits until a newer DiscRip is ready; it is updated first.")
+            log.info("DiscRip updates itself once, when a newer one is ready and everything is done%s.",
+                     "; the next disc of the series waits for that" if self.series_on else "")
             self._wait_ticks = 0
             self.wait_timer.start(5000)
             self._wait_tick()
             return
         self.wait_timer.stop()
+        if not self._quitting:
+            log.info("DiscRip no longer waits for an update.")
         if self.series_on and not self._quitting:
-            log.info("Series: discs no longer wait for an update.")
             disc = next((d for d in self.drives if d.source == self.source), None)
             if disc is not None and disc.has_disc:
                 self.series_disc_in()
 
     def _wait_tick(self):
         """Look for a newer DiscRip, and get it as soon as nothing is ripped, encoded, checked, scanned or asked."""
-        if not self.series_waits or self._quitting:
+        if not self.wait_box.isChecked() or self._quitting:
             return
         if self._self_update is None and not self._newer_folder:
             if self._wait_ticks % self.LOOK_EVERY == 0:
@@ -140,9 +142,10 @@ class SeriesRun:
         if self._work_left() or any(t.name == "episode-check" for t in threading.enumerate()):
             return                                     # the discs so far are finished first
         if self.scanning() or getattr(self, "_finishing_rip", False) or self.rip_at is not None \
+                or self.shutdown_box.isChecked() \
                 or QApplication.activeModalWidget() is not None:
             return
-        log.info("A newer DiscRip is ready: it is updated now, and then the series goes on.")
+        log.info("A newer DiscRip is ready: it is updated now, and then it opens again.")
         self._update_on_quit = self._quitting = True
         QTimer.singleShot(0, self.close)
 
@@ -150,12 +153,15 @@ class SeriesRun:
 
     def _keep_series_on(self, restarting: bool):
         """DiscRip closes. When it opens again by itself (an update between two discs), Start a series is still
-        on: where the show is, is kept with its session; this keeps the rest."""
-        if not (restarting and self.series_on):
+        on: where the show is, is kept with its session; this keeps the rest. So is the tick that waits for an update,
+        until that update is in."""
+        waits = self.wait_box.isChecked() and not self._update_on_quit
+        if not (restarting and (self.series_on or waits)):
             return
         disc = next((d for d in self.drives if d.source == self.source), None)
-        keep = {"follows": self._series_follows, "done": (disc.disc_name if disc else "") if self._disc_done else None,
-                "waits": self.series_waits and not self._update_on_quit}          # the update it waited for is in
+        keep = {"on": self.series_on, "follows": self._series_follows,
+                "done": (disc.disc_name if disc else "") if self._disc_done else None,
+                "waits": waits}
         try:
             self.cfg.state_dir.mkdir(parents=True, exist_ok=True)
             (self.cfg.state_dir / self.SERIES_FILE).write_text(json.dumps(keep), encoding="utf-8")
@@ -169,8 +175,10 @@ class SeriesRun:
             file.unlink()
         except (OSError, ValueError):
             return
-        self.series_btn.setChecked(True)           # no drive is known yet, so nothing starts here
         self.wait_box.setChecked(bool(keep.get("waits")))
+        if not keep.get("on", True):
+            return
+        self.series_btn.setChecked(True)           # no drive is known yet, so nothing starts here
         self._series_follows = tuple(keep.get("follows") or ()) or None
         self._series_waking = keep
         log.info("Start a series is still on after the restart: put the next disc in.")
@@ -207,11 +215,16 @@ class SeriesRun:
         of_show = re.compile(re.escape(show) + r" S\d")
         return any(j.status not in (DONE, FAILED) and of_show.match(j.label or "") for j in list(self.queue.jobs))
 
+    def _disc_waits(self) -> bool:
+        """A disc is in the drive that starts after the next update."""
+        disc = next((d for d in self.drives if d.source == self.source), None)
+        return self.series_waits and disc is not None and disc.has_disc and not self._disc_done
+
     def _may_end_series(self, season) -> bool:
         """`season` (show, number) was the last one finished, and nothing goes on that still belongs to the series: no
         rip, no disc that waits for an update, no encode of the show."""
         return (self.series_on and season is not None and season == self._series_follows and not self._quitting
-                and not self.series_waits and not self.busy() and not getattr(self, "_finishing_rip", False)
+                and not self._disc_waits() and not self.busy() and not getattr(self, "_finishing_rip", False)
                 and not (self.worker and self.worker.busy) and not self._show_is_busy(season[0]))
 
     def _check_series_end(self):
@@ -256,9 +269,11 @@ class SeriesRun:
         self.statusBar().showMessage(f"{show} is complete: the series is done.", 15000)
         self.notify("Series complete", f"Every episode of {show} is in your library. The series is done.")
 
-    def series_disc_in(self) -> bool:
-        """A disc went in. True: its rip was started, as a press on Rip disc would."""
-        if not self.series_on or self.series_waits or self._disc_done or self.busy() or self.no_drive or self.rip_at is not None:
+    def series_disc_in(self, asked: bool = False) -> bool:
+        """A disc went in. True: its rip was started, as a press on Rip disc would. `asked`: you pressed Start a
+        series with the disc in the drive, so it doesn't wait for an update."""
+        if not self.series_on or (self.series_waits and not asked) or self._disc_done or self.busy() \
+                or self.no_drive or self.rip_at is not None:
             return False
         self.start_rip(series_only=True)
         return self.busy()

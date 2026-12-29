@@ -2479,7 +2479,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
                               "langs": self.cfg.languages}
         self._info = {"scanned": (name, self._disc_details["format"], [t.duration for t in titles])}
         self.rip_label.setText(f"{len(titles)} title{'s' if len(titles) != 1 else ''} on the disc. "
-                               + (self.WAITS if self.series_waits else "Press Rip disc to rip it.")
+                               + (self.WAITS if self.series_waits else self.PRESS)
                                + (" The drive couldn't read part of it: clean the disc and put it in again."
                                   if sc.lost else ""))
         if db and db.media_type.lower() in ("movie", "series"):
@@ -3338,7 +3338,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
             found, problem = selfupdate.look()
             if problem:
                 log.info("Update check: %s", problem)
-            newer = self.series_waits and self._folder_is_newer()
+            newer = self.wait_box.isChecked() and self._folder_is_newer()
             result.update(found=found, problem=problem, newer=newer)
         t = threading.Thread(target=work, name="selfupdate", daemon=True)
         t.start()
