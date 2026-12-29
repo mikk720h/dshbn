@@ -949,7 +949,8 @@ def _browse(edit: QLineEdit, parent, folder: bool, caption: str, filt: str = "")
 class NotesDialog(QDialog):
     """A little notepad for mistakes you spot while DiscRip works ("E04 is really Shindig"), to fix
     later. Saved by itself to notes.txt in DiscRip's data folder as you type; stays open beside the
-    window. **Note the disc** puts the time and the disc that's in on a new line."""
+    window. **Note the disc** puts the time and the disc that's in on a new line; **Copy all** copies
+    every line, to paste to Claude."""
 
     def __init__(self, path: Path, disc_text=None, parent=None):
         from PySide6.QtWidgets import QPlainTextEdit
@@ -976,6 +977,11 @@ class NotesDialog(QDialog):
         stamp.setToolTip("A new line with the time and the disc that's in the drive")
         stamp.clicked.connect(self.stamp)
         row.addWidget(stamp)
+        self.copy_btn = QPushButton("Copy all")
+        self.copy_btn.setToolTip("Copies everything written here, so you can paste it to Claude")
+        self.copy_btn.clicked.connect(self.copy_all)
+        self.copy_btn.setEnabled(bool(self.edit.toPlainText().strip()))
+        row.addWidget(self.copy_btn)
         self.saved = QLabel("")
         self.saved.setStyleSheet("color: palette(placeholder-text);")
         row.addWidget(self.saved, 1)
@@ -988,6 +994,16 @@ class NotesDialog(QDialog):
         self._timer.setInterval(800)                      # saved a moment after you stop typing
         self._timer.timeout.connect(self.save)
         self.edit.textChanged.connect(self._timer.start)
+        self.edit.textChanged.connect(self._text_changed)
+
+    def _text_changed(self):
+        self.copy_btn.setText("Copy all")                 # what was copied is no longer all of it
+        self.copy_btn.setEnabled(bool(self.edit.toPlainText().strip()))
+
+    def copy_all(self):
+        """All the notes on the clipboard, however long; the button says so until you type again."""
+        QApplication.clipboard().setText(self.edit.toPlainText())
+        self.copy_btn.setText("Copied")
 
     def stamp(self):
         """A new line: '2026-11-30 21:40 · Firefly, FIREFLYUS_D1: ' and the cursor after it."""

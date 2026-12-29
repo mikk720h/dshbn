@@ -284,7 +284,7 @@ be named, run `discrip series review` afterwards to name its episodes.
 - **Wrong film?** and **Add XXX warning** by the film's name on the disc card (the XXX button is also in the
   encode queue and its right-click menu).
 - **Notes…**: a little notepad for mistakes you spot, to fix later; **Note the disc** starts a line with the
-  time and the disc in the drive.
+  time and the disc in the drive, and **Copy all** copies everything, to paste to Claude.
 - **Make things bigger to read**: drag a column's edge, drag the gaps between the panes, or hold Ctrl and
   scroll (Ctrl + / Ctrl − / Ctrl 0) for bigger text. It goes back to normal when you change tab, unless
   **Settings → Behaviour → Keep my column widths, pane sizes and text size** is on (`keep_sizes`, off by

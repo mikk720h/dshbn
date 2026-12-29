@@ -313,6 +313,20 @@ poll_interval_seconds = 2
         win.notes_btn.click()
         self.assertIs(win._notes, notes)                                  # one notepad, brought back
 
+    def test_copy_all_copies_every_note(self):
+        from PySide6.QtWidgets import QApplication
+        self.win.notes_btn.click()
+        notes = self.win._notes
+        notes.edit.setPlainText("")
+        self.assertFalse(notes.copy_btn.isEnabled())                      # nothing to copy
+        text = "\n".join(f"Line {n}: æøå looks wrong" for n in range(5000))
+        notes.edit.setPlainText(text)
+        notes.copy_btn.click()
+        self.assertEqual(QApplication.clipboard().text(), text)
+        self.assertEqual(notes.copy_btn.text(), "Copied")
+        notes.edit.appendPlainText("one more")
+        self.assertEqual(notes.copy_btn.text(), "Copy all")
+
     def test_only_a_disc_being_read_can_be_stuck(self):
         from discrip.gui import mainwindow
         win = self.win

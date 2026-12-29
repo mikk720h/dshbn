@@ -331,7 +331,8 @@ Three panes, with the buttons along the top (**Rip disc**, **Pause**, **Cancel**
 
 **Notes…** (also File → Notes…) opens a little notepad for mistakes you spot while DiscRip works, to fix
 later. It saves as you type (`notes.txt` in DiscRip's data folder) and **Note the disc** starts a line with
-the time and the disc in the drive ("2026-11-30 21:14 · Firefly: ").
+the time and the disc in the drive ("2026-11-30 21:14 · Firefly: "). **Copy all** copies everything in it,
+however long, so you can paste it to Claude.
 
 **File → About DiscRip…:** DiscRip's version, who made it, links to the project page, new versions and
 reporting a problem, what it is built on, where your settings and data are kept, **Open the data folder**
