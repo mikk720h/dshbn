@@ -127,8 +127,8 @@ def other_angles(titles: list[Title]) -> dict[int, int]:
 
 
 def long_extras(titles: list[Title], langs: LanguagesConfig) -> dict[int, int]:
-    """{title id: the film's id} for a bonus feature that is longer than the film (Ernest & Celestine: the film's
-    storyboards, 5 minutes longer, French stereo only). It has none of your languages, while a film-length title
+    """{title id: the film's id} for a bonus feature that is longer than the film (Ernest & Celestine: an
+    extra 5 minutes longer, French stereo only). It has none of your languages, while a film-length title
     with other video has one, sound at least as good and a richer picture."""
     from discrip.tracks import _channels
 

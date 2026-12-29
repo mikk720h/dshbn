@@ -511,8 +511,8 @@ automatically.
 `discrip scan` shows the names it found and whether TMDB and IMDb agree.
 
 ### A bonus feature longer than the film, and films with two angles
-The film is usually the longest title, but not always: the American *Ernest & Celestine* Blu-ray has the film's
-storyboards as an 84-minute extra, with French stereo only, next to the 79-minute film in English and French 5.1.
+The film is usually the longest title, but not always: the American *Ernest & Celestine* Blu-ray has an
+84-minute extra with French stereo only, next to the 79-minute film in English and French 5.1.
 A longest title with none of your languages is left out when another film-length title (at least 75% as long, with
 other video) has one of them, sound at least as good and a richer picture. If that title turns out to be too short
 for the film, the longest one is taken after all (see below).
