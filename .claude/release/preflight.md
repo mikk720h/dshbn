@@ -39,11 +39,10 @@ git log origin/master..HEAD --oneline
 Every change already raises the version when it is made (the rule is in `CLAUDE.md`), so the release normally
 uses the number that is in the files. Don't raise it once more just because it is a release.
 
-- Read the commits since the last release. If a change didn't raise the number, raise it now by the rule:
-  small (nothing new, only better), the 4th number; medium (new, but DiscRip could do without it), the 3rd;
-  big (it changes how someone uses DiscRip from now on, or is a really big redesign), the 2nd.
+- Read the commits since the last release. If a change didn't raise the number, raise it now by the rules in
+  `CLAUDE.md`.
 - Numbers used only on a test branch are simply skipped in the list of releases. That is fine.
-- **The tag is `new-vX.Y.Z`**, for every release from 0.7.1.2 on. Versions were counted differently up to
+- **The tag is `new-vX.Y.Z`**, for every release from 0.8.1.2 on. Versions were counted differently up to
   0.12.2.1, so tags like `v0.7.2` and `v0.8.0` already belong to old releases. Those tags stay where they are:
   never move, delete or reuse one. The number itself has no `new-`: not in the program, the changelog, the zip
   or the release's title.

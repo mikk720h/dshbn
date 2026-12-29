@@ -9,26 +9,37 @@ change only takes effect after DiscRip is restarted.
 
 ### Git, pushing and releases
 - Commit or push only when the owner asks.
-- **Every change to DiscRip raises the version**, in the same commit, on test branches too (not only at a
-  release). Write it in both `pyproject.toml` and `discrip/__init__.py`. How much:
-  - **small**, the 4th number (0.7.1 → 0.7.1.1): nothing new, only better. A mistake fixed, wording,
-    something moved to another place, something that got faster (a much faster rip too);
-  - **medium**, the 3rd number (0.7.1.2 → 0.7.2): something new that DiscRip could do without. Quality of
-    life, or a very small addition;
-  - **big**, the 2nd number (0.7.2 → 0.8.0): it changes how someone uses DiscRip from now on, like "Start a
-    series" or an e-mail when something is done. A really big redesign of the program is big too.
-
-  To choose, ask in this order: Will the owner use DiscRip differently from now on, or is its design
-  fundamentally changed? Yes: big. Is anything new? Yes: medium. Otherwise: small. If it is still
-  a close call, take medium, and tell the owner which size you chose and why.
-
-  - **Several changes at once** (one piece of work, sent together) are one step, and the biggest decides. But 5
-    or more small ones count as one medium, and 5 or more medium ones as one big.
-  - **Removing something** has the size of the thing removed.
-  - **Version 1.0** is only for the owner to decide.
-
-  The numbers after the raised one start over, and 9 is followed by 10 (0.7.9 → 0.7.10). Work done side by
-  side: whoever is merged last takes the next free number. Changes only to notes, rules or tests don't count.
+- **Every update to DiscRip raises the version**, on test branches too: the owner must see
+  a new number every time there is something to update to. Write it in both `pyproject.toml` and
+  `discrip/__init__.py`. Only the owner can change these rules.
+  1. **Small, the 4th number** (0.7.0 → 0.7.0.1): a repaint. What is there gets better: a fix, wording, something
+     moved, faster, a new colour, icon or sound.
+  2. **Medium, the 3rd number** (0.7.0.4 → 0.7.1): quality of life. Something new that makes DiscRip nicer to use.
+  3. **Big, the 2nd number** (0.7.3.1 → 0.8.0): a room torn down and built anew, or a new front door: the owner
+     never uses DiscRip in the same way again. "Start a series", the e-mail when it's done and
+     taking out Watch were big.
+  4. **Unsure? Always the smaller one.** Tell the owner which size you chose and why.
+  5. **Removing something** has the size of the thing removed.
+  6. **A pile is one update.** When the owner says yes to several things (like 20 ideas from the ideas list), start
+     on the first at once, but leave the number alone until the whole pile is done. Then raise it once, by the
+     biggest thing in the pile: all small, 4th; one medium, 3rd; one big, 2nd. What the owner says yes to
+     meanwhile joins the pile: when everything is built, look at the list again, and only if nothing new is green
+     or added is the pile done. Keep the pile on its own branch and put it in the test version all at once, so
+     nothing new ever arrives under an old number. Anything outside a pile counts by itself.
+     If an idea needs the owner's answer, ask right away and build the others meanwhile; the whole pile waits for
+     it. An important fix doesn't wait for a pile: it goes out at once with its own number.
+  7. **99 small updates make a medium, 99 medium make a big:** after 0.7.0.99 comes 0.7.1, after 0.7.99 comes 0.8.0.
+     When a number goes up, the ones after it start again at 0.
+  8. **The number never goes down, and none is used twice.** Work done side by side: whoever is merged last takes
+     the next free number.
+  9. **Notes, rules and tests** don't count.
+  10. **1.0** is only for the owner to decide.
+  - **`check_version.py` stops an update that has the old number.** Turn it on once in each copy, before the first
+    push: `git config core.hooksPath .githooks`. Never go around it (`--no-verify`).
+  - A situation these rules don't cover: ask the owner, don't guess.
+- **Test first, then release.** A new version goes to the test version and is tried on a computer. Release it only
+  when the owner says so in Claude. A release uses the number DiscRip already has.
+  What comes after a release is a new update.
 - **Every push to `master`/`main` is a release.** Check the version (above), add the version's section to
   `CHANGELOG.md`, commit, `git tag -a new-vX.Y.Z`, then push `master`, `main` (kept equal to `master`) and
   the tag: `git push origin master:main master new-vX.Y.Z`. The tag starts with `new-` because versions were
