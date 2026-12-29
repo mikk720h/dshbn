@@ -557,6 +557,18 @@ class SessionStore:
         (self.dir / "active.json").unlink(missing_ok=True)
         return s
 
+    def back_to(self, session: Session | None) -> None:
+        """You cancelled a disc that had begun a series of its own: that empty one goes, and the series you were
+        ripping before it goes on."""
+        begun = self.active()
+        if begun is None or begun.discs or (session and begun.file_name == session.file_name):
+            return
+        self.end()
+        (self.dir / begun.file_name).unlink(missing_ok=True)
+        if session is not None:
+            self._write(self.dir / "active.json", {"file": session.file_name})
+            log.info("'%s' season %d goes on", session.show, session.season)
+
     def rename(self, session: Session, show: str, season: int) -> Session:
         """Give a session a new show name and/or season (moves its file, keeps it active)."""
         was_active = (a := self.active()) is not None and a.file_name == session.file_name
