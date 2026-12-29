@@ -32,14 +32,26 @@ change only takes effect after DiscRip is restarted.
      biggest thing in the pile: all small, 4th; one medium, 3rd; one big, 2nd. What the owner says yes to
      meanwhile joins the pile: when everything is built, look at the list again, and only if nothing new is green
      or added is the pile done. Keep the pile on its own branch and put it in the test version all at once, so
-     nothing new ever arrives under an old number. Anything outside a pile counts by itself.
+     nothing new ever arrives under an old number.
      If an idea needs the owner's answer, ask right away and build the others meanwhile; the whole pile waits for
-     it. An important fix doesn't wait for a pile: it goes out at once with its own number.
+     it. An important fix (DiscRip doesn't work, can't update, or could lose something) doesn't
+     wait: it goes out at once with its own number.
+     **Small fixes and other single changes are collected too:** those made around the same time wait until
+     everything being built is done, then go out together as one update with one new number, by the biggest thing
+     in it. How sessions working side by side do that:
+     - The waiting changes are on the branch `claude/next-update`. Start from it, and when your change passes its
+       tests, merge the branch's newest into yours and push there. Never force it. Leave the number alone.
+     - Is anybody else still building something for DiscRip? Then stop there; the last one to finish sends it.
+     - The last one raises the number once, runs the tests on everything together, and pushes the same commit to
+       the test version's branches and to `claude/next-update`.
+     - An important fix is made on the test version itself, and then merged into `claude/next-update`.
+     - Tell the owner that a change is ready and waiting, and tell them again when it can be updated to.
   7. **99 small updates make a medium, 99 medium make a big:** after 0.7.0.99 comes 0.7.1, after 0.7.99 comes 0.8.0.
      When a number goes up, the ones after it start again at 0.
   8. **The number never goes down, and none is used twice.** Work done side by side: whoever is merged last takes
      the next free number.
-  9. **Notes, rules and tests** don't count.
+  9. **Notes, rules and tests** don't count. They wait on `claude/next-update` and go along with the next update:
+     sent alone, DiscRip would offer an update with the same number.
   10. **1.0** is only for the owner to decide.
   - **`check_version.py` stops an update that has the old number.** Turn it on once in each copy, before the first
     push: `git config core.hooksPath .githooks`. Never go around it (`--no-verify`).

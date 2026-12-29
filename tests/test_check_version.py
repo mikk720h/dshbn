@@ -6,12 +6,12 @@ from unittest import mock
 import check_version
 
 
-def fake(old, new, changed="discrip/a.py\n", toml=None):
+def fake(old, new, toml=None, same=False):
     files = {"old:discrip/__init__.py": old, "new:discrip/__init__.py": new}
 
     def git(*args):
-        if args[0] == "diff":
-            return changed
+        if args[0] == "rev-parse":
+            return "same" if same else args[1]
         if args[1] == "new:pyproject.toml":
             return f'version = "{toml or check_version._version(new)}"\n'
         return files[args[1]]
@@ -35,8 +35,8 @@ class CheckVersionTests(unittest.TestCase):
         self.assertEqual(self.ask(init("0.7.9"), init("0.7.10")), "")
         self.assertEqual(self.ask(init("0.12.5.2", 1), init("0.7.1.2")), "")
 
-    def test_only_notes_changed(self):
-        self.assertEqual(self.ask(init("0.7.2"), init("0.7.2"), changed=""), "")
+    def test_nothing_to_send(self):
+        self.assertEqual(self.ask(init("0.7.2"), init("0.7.2"), same=True), "")
 
     def test_the_two_places_must_agree(self):
         self.assertIn("pyproject.toml says 0.7.2", self.ask(init("0.7.2"), init("0.7.3"), toml="0.7.2"))

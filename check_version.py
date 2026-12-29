@@ -11,8 +11,6 @@ import sys
 
 from discrip.zipupdate import _order, _version
 
-# What the owner gets on the PC. Notes, rules and tests don't raise the number.
-PROGRAM = ["discrip", "Start DiscRip.bat", "config.example.toml", "build.py", "pyproject.toml"]
 GUARDED = ("refs/heads/master", "refs/heads/main",
            "refs/heads/claude/project-thread-9rygca", "refs/heads/claude/project-thread-kv74g9")
 
@@ -31,10 +29,10 @@ def problem(old: str, new: str) -> str:
     m = re.search(r'^version = "([^"]+)"', git("show", f"{new}:pyproject.toml"), re.M)
     if not m or m.group(1) != here:
         return f"pyproject.toml says {m.group(1) if m else 'nothing'}, discrip/__init__.py says {here}"
-    if not git("diff", "--name-only", old, new, "--", *PROGRAM).strip():
-        return ""
-    if _order(after) <= _order(before):
-        return f"DiscRip has changed, but the version is still {here} (it was {there}): raise it"
+    if _order(after) <= _order(before) and git("rev-parse", old) != git("rev-parse", new):
+        # also for notes alone: DiscRip offers every new commit as an update
+        return (f"the version is still {here} (it was {there}): raise it, or let the change wait on "
+                "claude/next-update")
     return ""
 
 
