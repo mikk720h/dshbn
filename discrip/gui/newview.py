@@ -456,6 +456,37 @@ class RipSpeed:
         return (b1 - b0) / (t1 - t0)
 
 
+class SlowWatch:
+    """Notices that the drive reads much slower than it did a few minutes ago on the same title: a dirty disc
+    or a scratch, before MakeMKV has to give up on it. `feed(title, bytes per second)` -> how fast it reads
+    now as a part of before (0.2 = a fifth) when that is news, else None. Once for each title."""
+
+    BEFORE, NOW, SLOW = 300.0, 75.0, 0.35
+
+    def __init__(self, clock=None):
+        import time
+        self.clock = clock or time.monotonic
+        self.title, self.points, self.told = None, [], False
+
+    def feed(self, title, bps: float | None) -> float | None:
+        if title != self.title:
+            self.title, self.points, self.told = title, [], False
+        if title is None or bps is None or self.told:
+            return None
+        now = self.clock()
+        self.points = [(t, b) for t, b in self.points if now - t <= self.BEFORE + self.NOW] + [(now, bps)]
+        late = [b for t, b in self.points if now - t <= self.NOW]
+        early = [b for t, b in self.points if now - t > self.NOW]
+        if len(early) < 5 or len(late) < 5 or now - self.points[0][0] < 2 * self.NOW:
+            return None
+        was = sorted(early)[len(early) // 2]
+        part = sum(late) / len(late) / was if was > 0 else 1.0
+        if part >= self.SLOW:
+            return None
+        self.told = True
+        return part
+
+
 ONE_X = {"dvd": 1_385_000, "bluray": 4_500_000}    # bytes a second at the disc's 1x speed
 
 

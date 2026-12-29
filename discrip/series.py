@@ -557,6 +557,11 @@ def covered(plans: list["EpisodePlan"]) -> list[int]:
     return sorted(n for p in plans if p.include and p.kind == "episode" for n in p.numbers)
 
 
+def titled_discs(session) -> bool:
+    """Some disc of this season has been ripped."""
+    return any(d.get("episodes") for d in session.discs.values())
+
+
 def _playlist_order(t: Title):
     m = re.search(r"(\d+)", t.source_file or "")
     return (int(m.group(1)) if m else 10**9, t.id)
@@ -1158,10 +1163,13 @@ def included_episodes(plans: list[EpisodePlan]) -> list[EpisodePlan]:
 
 def renumber(plans: list[EpisodePlan], first_episode: int) -> None:
     """Number the ticked episodes in list order, starting at first_episode."""
-    n = first_episode
+    n, season = first_episode, None
     for p in plans:
         if p.kind == "episode":
             if p.include:
+                if season and p.season > season:          # the next season starts on this disc
+                    n = 1
+                season = p.season
                 span = (p.episode_last - p.episode) if p.episode is not None and p.episode_last else 0
                 p.episode = n
                 p.episode_last = n + span if span else None
@@ -1240,7 +1248,9 @@ def undo_split(plans: list[EpisodePlan], piece: EpisodePlan) -> EpisodePlan | No
 
 
 def first_number(plans: list[EpisodePlan], default: int) -> int:
-    nums = [p.episode for p in included_episodes(plans) if p.episode is not None]
+    eps = [p for p in included_episodes(plans) if p.episode is not None]
+    season = min((p.season for p in eps if p.season), default=0)      # two seasons on the disc: the first one's
+    nums = [p.episode for p in eps if p.season in (0, season)]
     return min(nums) if nums else default
 
 
@@ -2152,6 +2162,12 @@ def apply_known_titles(plans: list[EpisodePlan], session: Session | None) -> Non
     keep = ("user",) if source == "imdb" else ("thediscdb", "user")
     for p in plans:
         if p.kind != "episode" or p.title_from in keep:
+            continue
+        if p.season and session.season and p.season != session.season:       # the next season, on this disc too
+            nxt = getattr(session, "following", None)
+            if nxt is None or nxt.season != p.season:
+                continue
+            p.episode_title, p.title_from = nxt.episode_titles.get(str(p.episode), ""), source
             continue
         numbers = p.numbers or ([p.episode] if p.episode is not None else [])
         names = [session.episode_titles.get(str(n), "") for n in numbers]

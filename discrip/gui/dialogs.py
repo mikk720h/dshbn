@@ -275,7 +275,8 @@ class EpisodeReviewDialog(QDialog):
         super().__init__(parent)
         self.plans, self.show_name, self.naming, self.session = plans, show, naming, session
         self.setWindowTitle(f"Review episodes — {show}")
-        self.resize(1000, 480)
+        self.resize(1280 if getattr(session, "episode_titles", None) or getattr(session, "episode_runtimes", None)
+                    else 1000, 520)
         lay = QVBoxLayout(self)
         lay.addWidget(QLabel("Tick the titles to rip, drag rows into episode order, double-click a number or a "
                              "title to edit it: type <b>11</b> for one episode, <b>1-2</b> for a file holding two. "
@@ -287,7 +288,12 @@ class EpisodeReviewDialog(QDialog):
         self.tree.setDragDropMode(QAbstractItemView.InternalMove)
         self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.tree.itemChanged.connect(self._item_changed)
-        lay.addWidget(self.tree)
+        side = QHBoxLayout()
+        side.addWidget(self.tree, 3)
+        self.season_list = self._season_list()
+        if self.season_list is not None:
+            side.addWidget(self.season_list, 1)
+        lay.addLayout(side)
         row = QHBoxLayout()
         row.addWidget(QLabel("First episode:"))
         self.first = QSpinBox()
@@ -332,6 +338,47 @@ class EpisodeReviewDialog(QDialog):
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
         self._fill()
+
+    def _season_list(self):
+        """TMDB's (or IMDb's) list of the season, beside the disc's own: the names and lengths to compare
+        with. None when it isn't known."""
+        names = dict(getattr(self.session, "episode_titles", None) or {})
+        minutes = list(getattr(self.session, "episode_runtimes", None) or [])
+        count = max([len(minutes), *(int(n) for n in names if str(n).isdigit())], default=0)
+        if not count:
+            return None
+        box = QTreeWidget()
+        box.setHeaderLabels([f"Season {self.session.season}", "Episode", "Length"])
+        box.setToolTip("Every episode of the season. The ones in bold are on this disc, as numbered to the left")
+        box.setRootIsDecorated(False)
+        box.setSelectionMode(QAbstractItemView.NoSelection)
+        box.setFocusPolicy(Qt.NoFocus)
+        for n in range(1, count + 1):
+            m = minutes[n - 1] if n <= len(minutes) else 0
+            box.addTopLevelItem(QTreeWidgetItem([str(n), names.get(str(n), ""), f"{m} min" if m else ""]))
+        box.setMinimumWidth(240)
+        box.resizeColumnToContents(0)
+        box.setColumnWidth(1, 170)
+        return box
+
+    def _mark_season(self):
+        """Bold in the season's list: the episodes this disc's ticked titles are numbered as."""
+        if self.season_list is None:
+            return
+        here = {n for p in self.plans if p.include and p.kind == "episode" and p.season == self.session.season
+                for n in p.numbers}
+        first = None
+        for i in range(self.season_list.topLevelItemCount()):
+            it = self.season_list.topLevelItem(i)
+            font = it.font(0)
+            font.setBold(i + 1 in here)
+            for c in range(3):
+                it.setFont(c, font)
+            if first is None and i + 1 in here:
+                first = it
+        if first is not None and here != getattr(self, "_marked", None):
+            self.season_list.scrollToItem(first, QAbstractItemView.PositionAtTop)
+        self._marked = here
 
     def _fill(self):
         self._filling = True
@@ -444,6 +491,7 @@ class EpisodeReviewDialog(QDialog):
             else:
                 it.setText(self.COL_NAME, "")
         self._filling = False
+        self._mark_season()
         probs = series.validate_plan(self.plans)
         self.problems.setText("; ".join(probs))
 

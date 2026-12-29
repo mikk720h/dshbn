@@ -106,6 +106,7 @@ class TitlePart(Title):
     end: float | None = None    # None = to the end of the parent
     clip: str = ""
     by_chapters: bool = False   # start/end are estimates until the rip's chapters are read
+    by_theme: bool = False      # too few chapter marks: cut where the opening music says (theme.py)
     by_you: bool = False        # split in the episode review: cut at the marks nearest the even split, any length
 
 
@@ -383,6 +384,14 @@ def nearest_cuts(chapters: list[float], total: float, count: int) -> list[float]
     return cuts
 
 
+def set_bounds(pieces: list[TitlePart], cuts: list[float], total: float) -> None:
+    """Piece 1 starts at 0, the others at the cuts; the last one runs to the end."""
+    bounds = [0.0, *cuts, None]
+    for p, a, b in zip(pieces, bounds, bounds[1:]):
+        p.start, p.end = a, b
+        p.attrs[AP_DURATION] = _hms((b if b is not None else total) - a)
+
+
 def place_on_chapters(parts: list[TitlePart], mkvmerge: Tool | None, src: Path, total: float,
                       min_episode: int, max_episode: int) -> None:
     """Move chapter-based pieces onto the rip's real chapter marks (all pieces of one title)."""
@@ -398,10 +407,7 @@ def place_on_chapters(parts: list[TitlePart], mkvmerge: Tool | None, src: Path, 
     if cuts is None:
         raise SplitError(f"{src.name}: the chapters ({len(chapters)}) don't line up with {count} episodes, so "
                          f"nothing was cut. The rip is kept; cut it yourself or rip the title as one file.")
-    bounds = [0.0] + cuts + [None]
-    for p, a, b in zip(pieces, bounds, bounds[1:]):
-        p.start, p.end = a, b
-        p.attrs[AP_DURATION] = _hms((b if b is not None else total) - a)
+    set_bounds(pieces, cuts, total)
     log.info("%s: episodes start at %s", src.name, ", ".join(_ts(c)[:8] for c in [0.0] + cuts))
 
 
@@ -458,11 +464,13 @@ def split_title(mkvmerge: Tool | None, src: Path, parts: list[TitlePart],
         on_progress(0.0, status)
     rc = proc.stream(split_command(mkvmerge, src, parts, out, subtitles), on_line, split_cr=True, check=False)
     if rc != 0 and rc != 1:                     # mkvmerge: 1 = warnings, 2 = error; stopped = other
-        for f in src.parent.glob(f"{out.stem}-*.mkv"):
+        for f in [*src.parent.glob(f"{out.stem}-*.mkv"), out]:
             f.unlink(missing_ok=True)           # half-written pieces; the full rip stays
         detail = [x for x in lines if x.strip()][-3:]
         raise SplitError(f"mkvmerge couldn't cut {src.name} (exit code {rc}): " + " / ".join(detail))
     files = sorted(src.parent.glob(f"{out.stem}-*.mkv"))
+    if not files and len(parts) == 1 and out.is_file():
+        files = [out]                           # one piece that is the whole title: mkvmerge doesn't number it
     if len(files) != len(parts):
         raise SplitError(f"mkvmerge made {len(files)} file(s) from {src.name}, expected {len(parts)}")
     result = {}

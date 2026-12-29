@@ -2476,6 +2476,7 @@ class MainWindow(WindowHelpers, QMainWindow):
             self._rip_speed = RipSpeed(self.cfg.paths.rip_dir, progress=self._ripped_bytes)
         bps = self._rip_speed.sample() if (self._disc or {}).get("stage") == "rip" else None
         speed = fmt_speed(bps)
+        self._watch_speed(bps)
         times = times_speed(bps, getattr(self, "_disc_details", {}).get("format", ""))
         left = getattr(self, "_rip_left", None)
         since = (self._disc or {}).get("since", "")
@@ -3166,6 +3167,21 @@ class MainWindow(WindowHelpers, QMainWindow):
             return
         self._enc_poster_for = key
         self._load_poster(*key, self.enc_poster)
+
+    def _watch_speed(self, bps):
+        """The drive reads far slower than it did on this title: said once, the rip goes on."""
+        from discrip.gui.newview import SlowWatch
+        if getattr(self, "_slow_watch", None) is None:
+            self._slow_watch = SlowWatch()
+        now = self._ripped_bytes()
+        part = self._slow_watch.feed(now[0] if now else None, bps)
+        if part is None:
+            return
+        name = (self._disc or {}).get("name") or "This disc"
+        text = (f"{name}: the drive reads at {max(1, round(part * 100))} % of the speed it had a few minutes ago. "
+                "The disc may be dirty or scratched. The rip goes on.")
+        log.warning("%s", text)
+        self.notify("The drive got slow", text)
 
     def _note_reread(self, rereading: bool):
         """A minute on one hard-to-read spot: the rip bar turns red, with Skip this title / Stop ripping."""

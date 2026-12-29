@@ -114,6 +114,7 @@ def _download(url: str, data: bytes | None, headers: dict, timeout: float) -> by
 TMDB_CACHED = "https://api.themoviedb.org/3/"
 TMDB_FRESH_DAYS = 3
 TMDB_KEEP_DAYS = 60
+TMDB_SETTLED_DAYS = 30      # a season whose episodes have all been shown for two months doesn't change any more
 _tmdb_pruned = False
 
 
@@ -129,6 +130,17 @@ def _tmdb_cache_file(url: str) -> Path:
     return tmdb_cache_dir() / (hashlib.sha1(key.encode("utf-8")).hexdigest() + ".json")
 
 
+def _settled(body: bytes) -> bool:
+    """An episode list whose every episode was shown over 60 days ago."""
+    try:
+        data = json.loads(body)
+        eps = data.get("episodes") or [e for g in data.get("groups") or [] for e in g.get("episodes") or []]
+        dates = [e.get("air_date") or "" for e in eps]
+    except (ValueError, AttributeError):
+        return False
+    return bool(dates) and all(dates) and max(dates) < time.strftime("%Y-%m-%d", time.localtime(time.time() - 60 * 86400))
+
+
 def _tmdb_cached(url: str, headers: dict, timeout: float) -> bytes:
     global _tmdb_pruned
     path = _tmdb_cache_file(url)
@@ -136,9 +148,11 @@ def _tmdb_cached(url: str, headers: dict, timeout: float) -> bytes:
         age = time.time() - path.stat().st_mtime
     except OSError:
         age = None
-    if age is not None and age < TMDB_FRESH_DAYS * 86400:
+    if age is not None and age < TMDB_SETTLED_DAYS * 86400:
         try:
-            return path.read_bytes()
+            body = path.read_bytes()
+            if age < TMDB_FRESH_DAYS * 86400 or _settled(body):
+                return body
         except OSError:
             pass
     try:
