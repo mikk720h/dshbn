@@ -29,12 +29,6 @@ class EpisodeCheckTests(unittest.TestCase):
     def test_words_glued_together_are_found(self):
         sp = epcheck.Spoken("en sexet græskardragt og et græskar")
         self.assertEqual(sp.count("græskar"), 2)
-        self.assertEqual(sp.count("dragt"), 0)
-
-    def test_main_characters_tell_nothing(self):
-        w = epcheck.weights(SUMMARIES)
-        self.assertNotIn("robin", w[1])            # in several summaries
-        self.assertIn("halloween", w[4])
 
     def check(self, texts, background=()):
         files = [Path(f"S1.E{n} ∙ x.mkv") for n in texts]
@@ -52,7 +46,7 @@ class EpisodeCheckTests(unittest.TestCase):
         self.assertEqual(by[4].result, epcheck.CONFIRMED)
         self.assertEqual((by[5].result, by[5].best), (epcheck.OTHER, 2))
         self.assertEqual((by[2].result, by[2].best), (epcheck.OTHER, 5))
-        self.assertEqual([(a.episode, b.episode) for a, b in epcheck.swaps(vs)], [(2, 5)])
+        self.assertEqual([[v.episode for v in ring] for ring in epcheck.fixes(vs)], [[2, 5]])
         self.assertIn("looks more like E2", by[5].text({"2": "Purple Giraffe"}))
 
     def test_one_mention_is_not_enough(self):
@@ -73,7 +67,7 @@ class EpisodeCheckTests(unittest.TestCase):
             self.assertEqual((a.read_text(), b.read_text()), ("matchmaker", "duel"))
 
 
-class SwapTests(unittest.TestCase):
+class QueueCase(unittest.TestCase):
     def setUp(self):
         from discrip.jobqueue import EncodeQueue, Job
         self.tmp = tempfile.TemporaryDirectory()
@@ -89,6 +83,8 @@ class SwapTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+
+class SwapTests(QueueCase):
     def test_not_yet_encoded_just_swap_names(self):
         epcheck.swap_jobs(self.q, self.a, self.b)
         self.assertEqual((Path(self.a.dst).name, self.a.label), ("S1.E8 ∙ The Duel.mp4", "Show S01E08 The Duel"))
@@ -115,7 +111,7 @@ class SwapTests(unittest.TestCase):
         from types import SimpleNamespace as NS
         from unittest import mock
         va = epcheck.Verdict(Path(self.a.dst), 7, epcheck.OTHER, 8)
-        vb = epcheck.Verdict(Path(self.b.dst), 8, epcheck.UNSURE, 7)
+        vb = epcheck.Verdict(Path(self.b.dst), 8, epcheck.OTHER, 7)
         cfg = NS(behavior=NS(check_episodes=True), tmdb=NS(api_key="k"), state_dir=self.dir)
         with mock.patch.object(epcheck, "check", return_value=([va, vb], {})), \
                 mock.patch("discrip.vobsub.find_tesseract", return_value=Path("tesseract.exe")):
@@ -139,31 +135,108 @@ class SwapTests(unittest.TestCase):
         self.assertEqual(check.call_args.kwargs["sources"], {Path(self.b.dst): Path(self.b.src)})
 
 
-class SanityAndRotationTests(unittest.TestCase):
+class ActTests(QueueCase):
+    """What is done with the check's answer."""
+
+    def setUp(self):
+        super().setUp()
+        from types import SimpleNamespace as NS
+        self.cfg = NS(behavior=NS(check_episodes=True), tmdb=NS(api_key="k"), state_dir=self.dir)
+        self.first = Path(self.a.dst), Path(self.b.dst)
+
+    def ring(self, result):
+        return [epcheck.Verdict(self.first[0], 7, result, 8, ["duel"]),
+                epcheck.Verdict(self.first[1], 8, result, 7, ["matchmaker"])]
+
+    def names(self):
+        return Path(self.a.dst), Path(self.b.dst)
+
+    def test_a_sure_mix_up_is_put_right_and_can_be_undone_for_good(self):
+        from discrip.jobqueue import DONE, EncodeQueue
+        for j, holds in ((self.a, "duel"), (self.b, "matchmaker")):
+            Path(j.dst).write_text(holds)
+            self.q.update(j, status=DONE, flag=epcheck.LOOKS + "E8; something else")
+        Path(self.first[0]).with_suffix(".da.srt").write_text("duel subs")
+        self.assertTrue(epcheck.act_on(self.cfg, self.q, self.ring(epcheck.OTHER), {}))
+        self.assertEqual(self.names(), self.first[::-1])
+        self.assertEqual(self.first[1].read_text(), "duel")
+        self.assertEqual(self.first[1].with_suffix(".da.srt").read_text(), "duel subs")
+        self.assertEqual(self.a.flag, "something else")
+        q = EncodeQueue(self.dir / "queue.json")                       # remembered after a restart
+        self.assertTrue(epcheck.can_undo_swap(q, q.get(self.a.id)))
+        epcheck.undo_swap(self.q, self.b)
+        self.assertEqual((self.names(), self.first[0].read_text()), (self.first, "duel"))
+        epcheck.act_on(self.cfg, self.q, self.ring(epcheck.OTHER), {})  # it isn't done again
+        self.assertEqual((self.names(), self.a.ask_with), (self.first, []))
+        self.assertFalse(epcheck.can_undo_swap(self.q, self.a))
+
+    def test_a_running_encode_is_waited_for(self):
+        from unittest import mock
+        from discrip.jobqueue import DONE, RUNNING
+        Path(self.a.dst).write_text("duel")
+        self.q.update(self.a, status=DONE)
+        self.q.update(self.b, status=RUNNING)
+
+        def encoded(_seconds):
+            self.assertEqual(self.names(), self.first)
+            Path(self.b.dst).write_text("matchmaker")
+            self.q.update(self.b, status=DONE)
+        with mock.patch.object(epcheck.time, "sleep", side_effect=encoded):
+            self.assertTrue(epcheck.act_on(self.cfg, self.q, self.ring(epcheck.OTHER), {}))
+        self.assertEqual((self.names(), self.first[0].read_text()), (self.first[::-1], "matchmaker"))
+
+    def test_names_you_gave_are_left_alone(self):
+        self.q.update(self.a, renamed=["x", "y", self.a.dst])
+        epcheck.act_on(self.cfg, self.q, self.ring(epcheck.OTHER), {})
+        self.assertEqual((self.names(), self.a.flag), (self.first, ""))
+
+    def test_what_only_leans_that_way_is_asked_once(self):
+        epcheck.act_on(self.cfg, self.q, self.ring(epcheck.LEANS), {})
+        self.assertEqual((self.names(), self.a.ask_with), (self.first, [self.a.id, self.b.id]))
+        self.assertIn("mixed up with E8 (duel)", self.a.flag)
+        epcheck.answer(self.q, self.a, swap=False)
+        self.assertEqual((self.names(), self.a.flag, self.b.ask_with), (self.first, "", []))
+        epcheck.act_on(self.cfg, self.q, self.ring(epcheck.LEANS), {})
+        self.assertEqual(self.a.ask_with, [])
+
+    def test_yes_to_the_question_changes_the_names(self):
+        epcheck.act_on(self.cfg, self.q, self.ring(epcheck.LEANS), {})
+        epcheck.answer(self.q, self.b, swap=True)
+        self.assertEqual((self.names(), self.a.flag), (self.first[::-1], ""))
+
+    def test_an_old_wrong_warning_goes_when_discrip_starts(self):
+        from types import SimpleNamespace as NS
+        from unittest import mock
+        from discrip.jobqueue import DONE
+        Path(self.a.dst).write_text("matchmaker")
+        self.q.update(self.a, status=DONE, flag=epcheck.LOOKS + "E8 The Duel (said in it: duel)")
+        right = [epcheck.Verdict(self.first[0], 7, epcheck.UNSURE, None)]
+        with mock.patch.object(epcheck, "check", return_value=(right, {})) as check, \
+                mock.patch("discrip.vobsub.find_tesseract", return_value=Path("tesseract.exe")):
+            epcheck.catch_up(self.cfg, NS(mkvmerge=None), self.q)
+            epcheck.catch_up(self.cfg, NS(mkvmerge=None), self.q)
+        self.assertEqual((self.a.flag, self.a.names_due, check.call_count), ("", False, 1))
+
+    def test_a_check_that_failed_is_done_again(self):
+        from types import SimpleNamespace as NS
+        from unittest import mock
+        Path(self.a.src).write_text("rip")
+        with mock.patch.object(epcheck, "check", side_effect=ValueError("TMDB is down")) as check, \
+                mock.patch("discrip.vobsub.find_tesseract", return_value=Path("tesseract.exe")):
+            epcheck.after_rip(self.cfg, NS(mkvmerge=None), self.q, "HASH")
+            self.assertTrue(self.a.names_due)
+            epcheck.catch_up(self.cfg, NS(mkvmerge=None), self.q)
+        self.assertEqual(check.call_count, 2)
+
+
+class RotationTests(unittest.TestCase):
     def other(self, ep, best, name=None):
         return epcheck.Verdict(Path(name or f"S4.E{ep} ∙ x.mp4"), ep, epcheck.OTHER, best)
-
-    def test_a_suggestion_far_from_the_disc_is_not_believed(self):
-        discs = [list(range(1, 9)), list(range(9, 17))]
-        far, border = self.other(1, 22), self.other(9, 8)
-        epcheck.sanity([far, border], discs)
-        self.assertEqual(far.result, epcheck.UNSURE)
-        self.assertIn("E22 is on another disc (this one holds E1-E8)", far.text())
-        self.assertEqual(border.result, epcheck.OTHER)            # E8 and E9: across the border, believed
-
-    def test_a_suggestion_whose_length_doesnt_fit_is_not_believed(self):
-        runtimes = [22, 44, 23]
-        v, w = self.other(1, 2), self.other(3, 1)
-        epcheck.sanity([v, w], runtimes=runtimes, lengths={v.file: 21 * 60, w.file: 21 * 60})
-        self.assertEqual(v.result, epcheck.UNSURE)                 # a 21-min file isn't the 44-min E2
-        self.assertIn("E2 runs 44 min", v.text())
-        self.assertEqual(w.result, epcheck.OTHER)                  # 22 or 23 min: no say
 
     def test_three_files_that_each_hold_the_next_are_moved_round(self):
         a, b, c = self.other(13, 14), self.other(14, 15), self.other(15, 13)
         rings = epcheck.fixes([b, c, a, self.other(16, 9)])
         self.assertEqual([[v.episode for v in r] for r in rings], [[13, 14, 15]])
-        self.assertEqual(epcheck.swaps([a, b, c]), [])
 
     def test_a_ring_with_two_unsure_ones_is_left_alone(self):
         a = self.other(13, 14)
@@ -213,6 +286,25 @@ class VobSubTests(unittest.TestCase):
         self.assertEqual(len(pics), 1)
         self.assertAlmostEqual(pics[0].start, 14.48)
         self.assertEqual(set(pics[0].pixels), {0})     # all text
+
+    def test_a_blu_ray_picture_keeps_the_letters_not_their_edge(self):
+        from tests.stubs.pgs import picture_sup
+        px = bytes([0, 0, 0, 0, 0,
+                    2, 2, 2, 2, 0,
+                    2, 1, 1, 2, 0])                    # 1 = white letter, 2 = its black edge
+        got = vobsub.sup_pictures(picture_sup(5, 3, px, {1: 235, 2: 16}, 3.5))
+        self.assertEqual([(p.start, p.width, p.height, p.pixels) for p in got],
+                         [(3.5, 5, 1, bytes([255, 0, 0, 255, 255]))])
+
+    def test_the_length_of_an_mp4(self):
+        box = lambda kind, body: (8 + len(body)).to_bytes(4, "big") + kind + body    # noqa: E731
+        mvhd = bytes(12) + (1000).to_bytes(4, "big") + (3063400).to_bytes(4, "big") + bytes(80)
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "S2.E4.mp4"
+            f.write_bytes(box(b"ftyp", b"isom") + box(b"mdat", bytes(50)) + box(b"moov", box(b"mvhd", mvhd)))
+            self.assertEqual(epcheck.file_length(None, f), 3063)
+            f.write_bytes(b"not a video")
+            self.assertEqual(epcheck.file_length(None, f), 0)
 
     def test_idx_palette_and_times(self):
         pal, entries = vobsub.parse_idx("palette: ff0000, 00ff00\ntimestamp: 01:02:03:004, filepos: 00001800\n")

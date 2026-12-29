@@ -65,6 +65,11 @@ class Job:
     by_processor: bool = False    # the graphics card failed on this one: the processor encodes it
     unstuck: bool = False         # it got stuck once and was started again
     away: bool = False            # encoded, but the library drive is gone: moved when it is back
+    names_due: bool = False       # the episode check (epcheck.py) isn't done with it yet
+    names_ok: bool = False        # you said its episode name is right: the check leaves it alone
+    ask_with: list[str] = field(default_factory=list)  # the check wants to ask: are these jobs' names mixed up?
+    swapped: list[str] = field(default_factory=list)   # the check gave these jobs each other's names (can be undone)
+    swap_told: bool = False       # ... and the window has said so
     stage: str = ""               # "encoded" (the encode is done, its checks wait), "checking", "moving"
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     status: str = PENDING

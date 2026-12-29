@@ -449,18 +449,23 @@ complete v0.5.0 program is still the git tag `ui-classic-backup` and the v0.5.0 
   encode is marked failed and the ripped file is kept, so you can encode it again.
 * **Which episode is it really?** Right after a series disc is ripped (while the encodes run), the ripped
   episodes' subtitles are read as text (DVD and Blu-ray subtitles are pictures: Tesseract reads them; Subtitle Edit brings one) and held up
-  against TMDB's summary of every episode of the season, in Danish and English (`check_episodes`, Settings →
-  *Check which episode each file is*; about 10 seconds a file). A word counts when an episode's subtitles
-  say it at least twice and clearly more than the show's other episodes do: *Halloween* for *The Slutty
-  Pumpkin*, *Philadelphia* for *Sweet Taste of Liberty*. To be sure it needs two such words, or one said
-  three times or more, and a clear lead over every other episode. **Two titles that hold each other's
-  episodes get each other's names by themselves** (the DVD of *How I Met Your Mother* has *The Duel*
-  before *Matchmaker*): one still to be encoded simply comes out with the right name, one already
-  encoded is renamed, and the disc remembers it for next time; the log says so. An episode that fits
-  another one's summary better without a partner gets "Its subtitles look like E8 The Duel" in the
-  queue's Info. Right-click finished episodes → **Check episodes…** checks files you already have (the
-  whole season in that folder when you pick one) and offers to swap names. Without subtitles, or when
-  the summary is too vague (a pilot), the answer is "can't tell" and the name stays.
+  against TMDB's summary of every episode of the season (`check_episodes`, Settings → *Check which episode
+  each file is*; about half a minute a file). Three things are held together: the **Danish and English
+  subtitles** (*Halloween* for *The Slutty Pumpkin*, *Philadelphia* for *Sweet Taste of Liberty*), each
+  file's **length** against the episodes' lengths (TheDiscDB's to the second when it has them, else TMDB's
+  minutes; that European DVDs play 4% fast is reckoned with), and that **no two files hold the same episode**.
+  All files of the season are matched at once, so each new disc makes the earlier ones surer too.
+  - **Files that surely hold each other's episodes get each other's names by themselves** (the DVD of *How I
+    Met Your Mother* has *The Duel* before *Matchmaker*): one still to be encoded comes out with the right
+    name, one already encoded is renamed (one being encoded: when it's done), and the disc remembers it for
+    next time. DiscRip says so. Right-click one of them → **Undo name swap** takes it back, and the check
+    then leaves those names alone. Names you gave with Rename… are never changed.
+  - **It asks only when the evidence leans towards a mix-up without being solid**: a small window with the
+    telling words, the lengths and a button to play one. Your answer is remembered.
+  - A file that clearly is an episode no other file is named as gets "Its subtitles look like E8 The Duel" in
+    the queue's Info. A warning goes away by itself when a later check finds the name right.
+  - Right-click finished episodes → **Check episodes…** checks files you already have (the whole season in
+    that folder when you pick one) and offers to fix the names.
 * **The time left of encodes still waiting** is learned: DiscRip remembers how fast each preset encoded the
   last few times and uses that for the queue's finish time.
 * **When it's done:** a sound (`sound_when_done`; your own `.wav` in `done_sound`, blank for

@@ -748,6 +748,33 @@ poll_interval_seconds = 2
         self.win._mark_done(self.win.rip_bar, False)
         self.assertNotIn("#2e9d42", self.win.rip_bar.styleSheet())    # green only when done
 
+    def test_names_that_may_be_mixed_up_are_asked_without_red_bars(self):
+        from discrip import epcheck
+        from discrip.jobqueue import Job
+        a, b = (self.win.queue.add(Job(src="x", dst=f"/tv/Show/S1.E{n}.mp4", preset_file="p", preset_name="n",
+                                       kind="episode", label=f"Show S01E0{n}", status="done")) for n in (7, 8))
+        for j, word in ((a, "duel"), (b, "matchmaker")):
+            self.win.queue.update(j, ask_with=[a.id, b.id], flag=f"{epcheck.MAYBE}E8 ({word})")
+        self.win._disc = {"stage": "encode", "label": "Show", "jobs": [a.id, b.id]}
+        self.win._check_suspect_jobs([a, b])
+        self.assertEqual(self.win._enc_suspect, "")
+        press = lambda text: next(x for x in self.win._name_box.buttons() if text in x.text()).click()   # noqa: E731
+        self.win._tell_names([a, b])
+        self.assertIn("duel", self.win._name_box.text())
+        press("Later")
+        self.win._tell_names([a, b])                         # not again until DiscRip starts again
+        self.assertIsNone(self.win._name_box)
+        self.assertEqual(a.ask_with, [a.id, b.id])
+        self.win._names_later.clear()
+        self.win._tell_names([a, b])
+        press("names are right")
+        self.assertEqual((a.ask_with, a.flag, a.names_ok), ([], "", True))
+        self.win.queue.update(a, swapped=[a.id, b.id])
+        with mock.patch.object(self.win, "notify") as notify:
+            self.win._tell_names([a, b])
+            self.win._tell_names([a, b])
+        self.assertEqual(notify.call_count, 1)
+
     def test_bars_red_when_suspect(self):
         self.win._mark_done(self.win.rip_bar, True)
         self.win._rip_suspect = "Check this disc: 40 read errors"
@@ -756,7 +783,7 @@ poll_interval_seconds = 2
             self.assertIn("#d23f3f", bar.styleSheet())
             self.assertIn("read errors", bar.toolTip())
         self.win._rip_suspect = ""
-        job = SimpleNamespace(id="j1", label="Alien (1979)", status="failed", flag="")
+        job = SimpleNamespace(id="j1", label="Alien (1979)", status="failed", flag="", ask_with=[])
         self.win._disc = {"stage": "encode", "jobs": ["j1"]}
         self.win._check_suspect_jobs([job])
         self.assertIn("#d23f3f", self.win.enc_bar.styleSheet())

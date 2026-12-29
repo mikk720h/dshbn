@@ -1,4 +1,4 @@
-"""DVD (VobSub) subtitles read as text: the pictures are decoded here and read by Tesseract.
+"""DVD (VobSub) and Blu-ray (PGS) subtitles read as text: the pictures are decoded here and read by Tesseract.
 
 Subtitle Edit can do this too, but from the command line it may wait for a window nobody sees; this
 needs only Tesseract (Subtitle Edit brings one, with Danish and English)."""
@@ -196,6 +196,29 @@ def pictures(idx: Path, sub: Path) -> list[Picture]:
     return out
 
 
+def sup_pictures(data: bytes) -> list[Picture]:
+    """The pictures of a Blu-ray subtitle track (.sup): its bright letters, not their dark edge."""
+    from discrip.subcheck import decode_rle, parse_sup
+    out = []
+    for e in parse_sup(data):
+        for rle, w, h, _x, _y in e.placed:
+            if not 0 < w <= 4096 or not 0 < h <= 2160:
+                continue
+            light = {k: 0.299 * r + 0.587 * g + 0.114 * b for k, (r, g, b, a) in e.palette.items() if a >= 128}
+            if not light:
+                continue
+            least = max(light.values()) * 0.6
+            table = bytes(0 if light.get(k, -1) >= least else 255 for k in range(256))
+            pixels = bytes(decode_rle(rle, w, h)).translate(table)
+            rows = [pixels[y * w:(y + 1) * w] for y in range(h)]
+            used = [y for y, r in enumerate(rows) if 0 in r]
+            if not used:
+                continue
+            rows = rows[used[0]:used[-1] + 1]
+            out.append(Picture(e.start, w, len(rows), b"".join(rows)))
+    return out
+
+
 # --- reading them --------------------------------------------------------------------------------
 
 def find_tesseract() -> Path | None:
@@ -242,10 +265,11 @@ def read_text(pics: list[Picture], lang: str = "dan", tess: Path | None = None, 
     langs = _languages(tess)
     use = lang if lang in langs or not langs else ("eng" if "eng" in langs else next(iter(langs)))
     texts = []
+    scale = 1 if sorted(p.height for p in pics)[len(pics) // 2] >= 38 else 2     # Blu-ray letters are big enough
     with tempfile.TemporaryDirectory(prefix="discrip-ocr-") as tmp:
         for n in range(0, len(pics), per_page):
             page = Path(tmp) / f"p{n}.pgm"
-            page.write_bytes(_page(pics[n:n + per_page]))
+            page.write_bytes(_page(pics[n:n + per_page], scale))
             cmd = [str(tess), str(page), "stdout", "-l", use, "--psm", "6"]
             if (tess.parent / "tessdata").is_dir():
                 cmd[1:1] = ["--tessdata-dir", str(tess.parent / "tessdata")]
@@ -256,6 +280,19 @@ def read_text(pics: list[Picture], lang: str = "dan", tess: Path | None = None, 
                 continue
             texts.append(r.stdout or "")
     return "\n".join(texts)
+
+
+def extract_sup(mkvmerge, src: Path, track: dict, work: Path) -> bytes:
+    """A Blu-ray subtitle track of an .mkv, as mkvmerge lists it (b"" when it can't be taken out)."""
+    from discrip import mkvsubs
+    number = track.get("properties", {}).get("number")
+    quick = mkvsubs.pgs_track(src, number) if number else None
+    if quick:
+        return quick
+    from discrip.tracknames import mkvtoolnix_tool
+    out = work / "track.sup"
+    r = proc.capture(mkvtoolnix_tool(mkvmerge, "mkvextract").cmd(src, "tracks", f"{track['id']}:{out}"))
+    return out.read_bytes() if r.returncode < 2 and out.exists() else b""
 
 
 def extract(mkvmerge, src: Path, track_id: int, work: Path) -> tuple[Path, Path] | None:

@@ -285,6 +285,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         self.self_update_timer.start(3 * 3600 * 1000)          # and every 3 hours
         QTimer.singleShot(4000, self._put_shows_away)
         QTimer.singleShot(3000, self._prune_posters)            # posters older than a day go
+        QTimer.singleShot(30000, self._names_catch_up)          # episode checks that were cut off, old warnings
         if cfg.imdb.enabled:                                    # IMDb data files, in the background
             QTimer.singleShot(20000, lambda: __import__("discrip.imdb").imdb.ensure_index(self.cfg.cache_dir))
         self.refresh_queue()
@@ -3422,6 +3423,10 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         top.setEnabled(bool(waiting))
         ren = menu.addAction("Rename…")
         undo = menu.addAction("Undo rename") if can_undo_rename(job) else None
+        from discrip import epcheck
+        unswap = menu.addAction("Undo name swap") if epcheck.can_undo_swap(self.queue, job) else None
+        if unswap is not None:
+            unswap.setToolTip("Give these episodes back the names they had before DiscRip's episode check changed them")
         rem = menu.addAction("Remove from list")
         retry = menu.addAction("Retry") if job.status == FAILED else None
         play = menu.addAction("Play")
@@ -3449,6 +3454,8 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
             self.move_to_top(waiting)
         elif undo is not None and chosen is undo:
             self.undo_rename(job)
+        elif unswap is not None and chosen is unswap:
+            self.undo_name_swap(job)
         elif chosen is rem:
             self.remove_job(job)
         elif chosen is subs:
@@ -3696,7 +3703,9 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         """A failed or flagged encode of the current disc (any failed one when there is no disc yet)."""
         ids = set((self._disc or {}).get("jobs") or [])
         if ids:
-            bad = [j for j in jobs if j.id in ids and (j.status == FAILED or j.flag)]
+            from discrip.epcheck import _without_flag           # a question about a name isn't an error
+            bad = [j for j in jobs if j.id in ids and (
+                j.status == FAILED or (_without_flag(j.flag) if j.ask_with else j.flag))]
         else:
             bad = [j for j in jobs if j.status == FAILED]
         self._enc_suspect = "; ".join(f"{j.label}: {'encode failed' if j.status == FAILED else j.flag}"
@@ -4306,6 +4315,83 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
             QMessageBox.warning(self, "Rename not undone", str(exc))
         self.refresh_queue()
 
+    def undo_name_swap(self, job) -> None:
+        from discrip import epcheck
+        try:
+            log.info("%s", epcheck.undo_swap(self.queue, job, self.cfg.state_dir))
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "Names not changed back", str(exc))
+        self.refresh_queue()
+
+    def _names_catch_up(self) -> None:
+        from discrip import epcheck
+        threading.Thread(target=epcheck.catch_up, args=(self.cfg, self.tools, self.queue), daemon=True,
+                         name="episode-check").start()
+
+    def _tell_names(self, jobs) -> None:
+        """What the episode check did, or can't settle by itself (it runs in the background)."""
+        from discrip import epcheck
+        new = [j for j in jobs if j.swapped and not j.swap_told]
+        if new:
+            for j in new:
+                self.queue.update(j, swap_told=True)
+            self.notify("Episode names put right", ", ".join(j.label for j in new) + " held each other's episodes. "
+                        "Right-click one in the queue to undo it.")
+        if self.__dict__.get("_name_box") is not None or QApplication.activeModalWidget() is not None:
+            return
+        later = self.__dict__.setdefault("_names_later", set())
+        job = next((j for j in jobs if j.ask_with and j.id not in later
+                    and not any(k.id in j.ask_with and k.status == RUNNING for k in jobs)), None)
+        ring = [self.queue.get(i) for i in job.ask_with] if job else []
+        if not ring:
+            return
+        if None in ring or any(j.status == FAILED for j in ring):       # one is gone: nothing left to ask
+            epcheck.answer(self.queue, job, False)
+            return
+        self._ask_names(job, ring)
+
+    def _ask_names(self, job, ring) -> None:
+        """The subtitles and lengths lean towards another name, not surely enough to change it: you say.
+        Not a window you must answer now: it comes again the next time DiscRip starts."""
+        from html import escape
+        from discrip import epcheck
+        lines = []
+        for j, other in zip(ring, ring[1:] + ring[:1]):
+            words = j.flag.rpartition("(")[2].rstrip(")") if epcheck.MAYBE in j.flag and "(" in j.flag else ""
+            lines.append(f"<p>The file named <b>{escape(j.label)}</b> may be <b>{escape(other.label)}</b>."
+                         + (f"<br>Often said in it, and in that episode's summary: <i>{escape(words)}</i>." if words else "")
+                         + (f"<br>It runs {fmt_duration(j.expected_duration)}." if j.expected_duration else "") + "</p>")
+        box = self._name_box = QMessageBox(self)
+        box.setWindowTitle("Are these episodes mixed up?")
+        box.setIcon(QMessageBox.Question)
+        box.setTextFormat(Qt.RichText)
+        box.setText("".join(lines) + "<p>DiscRip can't tell for sure. Play a minute of one to see which it is.</p>")
+        change = box.addButton("They are mixed up: change the names", QMessageBox.ActionRole)
+        keep = box.addButton("The names are right", QMessageBox.ActionRole)
+        box.addButton("Later", QMessageBox.RejectRole)
+        play = box.addButton(f"Play {ring[0].label}", QMessageBox.HelpRole)
+        play.setVisible(ring[0].status == DONE and Path(ring[0].dst).is_file())
+        play.clicked.disconnect()                               # plays without closing the question
+        play.clicked.connect(lambda: self.play_file(Path(ring[0].dst)))
+
+        def done(_code):
+            chosen = box.clickedButton()
+            self._name_box = None
+            box.deleteLater()
+            if chosen is not change and chosen is not keep:
+                self._names_later.update(j.id for j in ring)
+            if chosen is change or chosen is keep:
+                try:
+                    epcheck.answer(self.queue, job, chosen is change, self.cfg.state_dir)
+                    log.info("%s: %s", ", ".join(j.label for j in ring), "names changed, as you said"
+                             if chosen is change else "the names are right, you said")
+                except OSError as exc:
+                    QMessageBox.warning(self, "Names not changed", f"The names couldn't be changed: {exc}")
+                self.refresh_queue()
+        box.finished.connect(done)
+        box.setModal(False)
+        box.show()
+
     def remove_job(self, job=None):
         job = job or self.selected_job()
         if job is not None and self.queue.remove(job):
@@ -4414,11 +4500,12 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         log.info("Checking which episodes %d file(s) are, by their subtitles (about 10 seconds a file)…", len(files))
         self.statusBar().showMessage(f"Checking episodes: reading the subtitles of {len(files)} file(s)…")
         result: dict = {}
-        cfg, tools = self.cfg, self.tools
+        cfg, tools, queue = self.cfg, self.tools, self.queue
 
         def work():
             try:
-                result["out"] = epcheck.check(cfg, tools, files)
+                result["out"] = epcheck.check(cfg, tools, files, sources=epcheck.queue_sources(queue),
+                                              lengths=epcheck.queue_lengths(queue))
             except Exception as exc:  # noqa: BLE001 - shown to you
                 result["error"] = str(exc)
         t = threading.Thread(target=work, daemon=True, name="episode-check")
@@ -4437,18 +4524,18 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
 
     def _show_episode_check(self, verdicts, titles) -> None:
         from discrip import epcheck
-        marks = {epcheck.CONFIRMED: "✔", epcheck.OTHER: "✖", epcheck.UNSURE: "?", epcheck.UNREAD: "–"}
+        marks = {epcheck.CONFIRMED: "✔", epcheck.OTHER: "✖", epcheck.LEANS: "?", epcheck.UNSURE: "·", epcheck.UNREAD: "–"}
         lines = [f"{marks[v.result]}  {v.text(titles)}" for v in verdicts]
         for v in verdicts:
             log.info("Episode check: %s", v.text(titles))
-        rings = epcheck.fixes(verdicts)
+        rings = epcheck.fixes(verdicts) + epcheck.fixes(verdicts, epcheck.LEANS)
         text = "\n".join(lines)
         if rings:
             text += "\n\nTo fix:\n" + "\n".join(
                 "  " + ", ".join(f"{v.file.name} → E{v.best}" for v in ring) for ring in rings)
         box = QMessageBox(self)
         box.setWindowTitle("Check episodes")
-        box.setText("What the subtitles say, held up against TMDB's episode summaries:")
+        box.setText("What the subtitles and the lengths say, held up against TMDB's episode summaries:")
         box.setInformativeText(text)
         fix = box.addButton("Fix the names", QMessageBox.AcceptRole) if rings else None
         box.addButton(QMessageBox.Close)
@@ -4773,6 +4860,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
                 self.enc_poster.clear()
         self._stuck = self._stuck_why()
         self._check_suspect_jobs(jobs)
+        self._tell_names(jobs)
         self._check_shutdown(jobs)
         self._show_total(jobs)
         self._show_timeline(jobs)
