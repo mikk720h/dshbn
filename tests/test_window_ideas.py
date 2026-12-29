@@ -86,6 +86,7 @@ class WindowIdeasTests(_Base):
         from discrip import __version__
         from discrip.selfupdate import Update
         win = self.open()
+        win.resize(1400, 900)                                # room for all the words
         self.assertEqual(win.version_btn.text(), f"v{__version__}")
         win._version_checked = True
         win._show_version()
@@ -97,6 +98,27 @@ class WindowIdeasTests(_Base):
                 mock.patch.object(win, "install_new_things") as install:
             win._version_clicked()
         install.assert_not_called()
+        win._self_update = None
+
+    def test_version_stays_in_a_narrow_window(self):
+        from discrip import __version__
+        from discrip.selfupdate import Update
+        win = self.open()
+        win.series_btn.setChecked(True)                      # the most buttons a narrow window can have
+        for width in (1400, 1250, 950, 900, 1400):
+            for update in (None, Update(__version__, "9.9", 3)):
+                win._self_update = update
+                win.resize(width, 900)
+                win._show_version()
+                win._show_need_drive()
+                for _ in range(5):                           # a box in a box settles in a few rounds
+                    self.app.processEvents()
+                btn = win.version_btn
+                with self.subTest(width=width, update=update):
+                    self.assertTrue(btn.isVisible())
+                    self.assertIn(f"v{__version__}", btn.text())
+                    self.assertEqual("new version" in btn.text(), update is not None)
+                    self.assertGreaterEqual(btn.width(), btn.fontMetrics().horizontalAdvance(btn.text()))
         win._self_update = None
 
     def test_what_is_left_of_the_disc(self):

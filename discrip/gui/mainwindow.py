@@ -691,7 +691,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         self._drive_actions = [a for a in bar.actions()[1].menu().actions()
                                if a.text().startswith(("&Rip disc", "&Start / stop", "Rip &later", "Check &subtitles"))]
         self.studio_menu_buttons = []
-        at = self._studio_header.indexOf(self.version_btn) + 1
+        at = self._studio_header.indexOf(self._title_box) + 1
         for i, a in enumerate(bar.actions()):
             b = QToolButton()
             b.setText(a.text())
@@ -1159,21 +1159,26 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         h = self._studio_header
         icon = QLabel()
         icon.setPixmap(disc_icon().pixmap(24, 24))
+        icon.setFixedWidth(24)
         h.addWidget(icon)
         name = QLabel("DiscRip")
         f = name.font()
         f.setPointSizeF(f.pointSizeF() * 1.35)
         f.setBold(True)
         name.setFont(f)
-        h.addWidget(name)
         self._studio_name = name
         self.version_btn = QPushButton("")               # which DiscRip this is; the menus go right after it
         self.version_btn.setFlat(True)
         self.version_btn.setCursor(Qt.PointingHandCursor)
-        self.version_btn.setStyleSheet("QPushButton { border: none; padding: 2px 4px; "
-                                       "color: palette(placeholder-text); }")
+        self.version_btn.setStyleSheet(self.VERSION_STYLE % "2px 4px")
         self.version_btn.clicked.connect(self._version_clicked)
-        h.addWidget(self.version_btn)
+        self._title_box = QWidget()                       # in a narrow window the version goes under the name
+        self._title_lay = QHBoxLayout(self._title_box)
+        self._title_lay.setContentsMargins(0, 0, 0, 0)
+        self._title_lay.setSpacing(h.spacing())
+        self._title_lay.addWidget(name)
+        self._title_lay.addWidget(self.version_btn)
+        h.addWidget(self._title_box)
         h.addStretch()
         self.studio_status = QLabel("")                  # Ripping from E: / Encoding / Idle
         self.studio_status.setObjectName("chip")
@@ -3352,20 +3357,44 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
             self._show_version()
         QTimer.singleShot(500, poll)
 
+    VERSION_STYLE = ("QPushButton { border: none; padding: %s; text-align: left; "
+                     "color: palette(placeholder-text); }")
+
     def _show_version(self):
         """Beside the name: which DiscRip this is, and whether GitHub has a newer one. It only says
         "newest" when GitHub was really asked."""
         from discrip import __version__
         if self._update_waits():
             text, tip = f"updates when {self._update_waits()}", "Click to change that."
+            short = "update waits"
         elif self._self_update is not None:
             text, tip = "new version ready", f"{self._self_update.text()}\nClick to close DiscRip and install it."
+            short = "new version"
         elif self._version_checked:
-            text, tip = "newest", "This is the newest DiscRip on GitHub. Click to look again."
+            text = short = "newest"
+            tip = "This is the newest DiscRip on GitHub. Click to look again."
         else:
-            text, tip = "", "Click to see whether GitHub has a newer DiscRip."
+            text = short = ""
+            tip = "Click to see whether GitHub has a newer DiscRip."
+        if self.width() < self.NARROW:                   # it stands under the name there: no room for all of it
+            text, tip = short, f"{text[:1].upper()}{text[1:]}.\n{tip}" if short != text else tip
         self.version_btn.setText(f"v{__version__}" + (f" · {text}" if text else ""))
         self.version_btn.setToolTip(tip)
+
+    def _place_version(self):
+        """The version is always in sight: beside the name, or under it (with fewer words) in a narrow window."""
+        from PySide6.QtWidgets import QBoxLayout
+        under = self.width() < self.NARROW
+        want = QBoxLayout.TopToBottom if under else QBoxLayout.LeftToRight
+        if self._title_lay.direction() != want:
+            self._title_lay.setDirection(want)
+            self._title_lay.setSpacing(0 if under else self._studio_header.spacing())
+            self.version_btn.setStyleSheet(self.VERSION_STYLE % ("0px" if under else "2px 4px"))
+            self._show_version()
+        tight = "QToolButton#menu { padding: 4px 2px; }" if self.width() < self.STACK else ""
+        for b in getattr(self, "studio_menu_buttons", []):   # the menus closer together, so nothing is squeezed
+            if b.styleSheet() != tight:
+                b.setStyleSheet(tight)
 
     def _version_clicked(self):
         from discrip import __version__, selfupdate
@@ -5498,7 +5527,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
                 sides.setDirection(want)
                 self.set_poster_size(self.rip_poster.width())      # the boxes' heights are worked out again
         if hasattr(self, "studio_status"):
-            self.version_btn.setVisible(w >= self.NARROW)
+            self._place_version()
             self.small_btn.setText("Small window" if w >= self.NARROW else "Small")
 
     def _smallest(self, screen=None):

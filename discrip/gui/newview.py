@@ -1046,24 +1046,36 @@ class BoxSquares(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.squares: list[tuple[int, str]] = []
-        self.columns = 0                    # 0 = one row; more: wrap onto rows of that many
+        self.columns = 0                    # 0 = one row; more: at most that many in a row, fewer when there's no room
         self.cell = 16                      # the size of one square with its gap
         self.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
         self.setFixedHeight(16)
 
     def set_squares(self, squares) -> None:
         self.squares = list(squares)
-        per_row = self.columns or max(1, len(self.squares))
-        self.setMinimumWidth(min(len(self.squares), per_row) * self.cell)
-        self.setFixedHeight(max(1, -(-len(self.squares) // per_row)) * self.cell)
+        self.setMinimumWidth((1 if self.columns else len(self.squares)) * self.cell)
+        self._fit_rows()
         self.setToolTip("  ".join(f"E{n:02d}: {'in library' if s == 'done' else 'working on it' if s == 'now' else 'failed' if s == 'failed' else 'not ripped yet'}"
                                   for n, s in self.squares[:40]))
         self.update()
 
+    def _per_row(self) -> int:
+        """How many squares go in one row: never more than there is room for."""
+        if not self.columns:
+            return max(1, len(self.squares))
+        return max(1, min(self.columns, (self.width() + 2) // self.cell))     # the last one needs no gap
+
+    def _fit_rows(self):
+        self.setFixedHeight(max(1, -(-len(self.squares) // self._per_row())) * self.cell)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_rows()
+
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        per_row = self.columns or max(1, len(self.squares))
+        per_row = self._per_row()
         for i, (_, state) in enumerate(self.squares):
             c = self.cell
             x, y = (i % per_row) * c, (i // per_row) * c

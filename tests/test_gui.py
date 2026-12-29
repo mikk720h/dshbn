@@ -1077,6 +1077,7 @@ poll_interval_seconds = 2
     def test_update_can_wait_for_the_rip(self):
         from discrip import selfupdate
         win = self.win
+        win.resize(1400, 900)                                      # room for all the words
         win._self_update = selfupdate.Update("0.12.1", "0.12.2", 1)
         waiting = SimpleNamespace(status="pending")
         busy = mock.patch.object(type(win), "busy", return_value=True)

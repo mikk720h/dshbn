@@ -235,10 +235,13 @@ class NewViewHelperTests(unittest.TestCase):
         self.app = QApplication.instance() or QApplication([])
         sq = newview.BoxSquares()
         sq.columns = 14
+        sq.resize(300, 16)
         sq.set_squares([(n, "todo") for n in range(1, 23)])             # 22 episodes: two rows
         self.assertEqual(sq.height(), 32)
-        self.assertEqual(sq.minimumWidth(), 14 * 16)
         sq.grab()
+        sq.resize(10 * 16, sq.height())                                  # a narrow pane: fewer in a row, none cut
+        sq.grab()
+        self.assertEqual(sq.height(), 48)
 
     def test_box_squares(self):
         from discrip.gui import newview
