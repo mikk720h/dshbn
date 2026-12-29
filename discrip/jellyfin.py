@@ -1,7 +1,7 @@
-"""The films in Jellyfin, asked from Jellyfin itself: DiscRip never opens the folder they are in.
+"""The films and shows in Jellyfin, asked from Jellyfin itself: DiscRip never opens the folder they are in.
 
-DiscRip logs in as a user you make for it in Jellyfin, one that isn't an administrator and only sees your films. It
-sends two kinds of request: the login, and "which films are there". Nothing here can change the server. The
+DiscRip logs in as a user you make for it in Jellyfin, one that isn't an administrator and only sees your films and
+shows. It sends two kinds of request: the login, and "what is there". Nothing here can change the server. The
 password is typed in Settings and saved encrypted (jellyfin-password.bin), never in config.toml."""
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from discrip.logsetup import log
 
 PASSWORD_FILE = "jellyfin-password.bin"
 PAGE = 300                       # films asked for at a time
+EPISODES = 1000                  # episodes: less is asked about each
 TIMEOUT = 20.0
 
 
@@ -133,60 +134,106 @@ def _kind(source: dict, item: dict) -> str:
     return ".mkv" if "mkv" in box or "matroska" in box else ".mp4" if "mp4" in box else ""
 
 
-def fetch(base: str, username: str, password: str, stop=lambda: False) -> tuple[list[dict], dict]:
-    """(every film as serverfilms.films_in gives them, the user's rights in Jellyfin). Raises JellyfinError."""
+def _name(path: str) -> str:
+    return path.replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def _items(base: str, token: str, user_id: str, kind: str, fields: str, stop, page: int):
+    """Everything of a kind the user may see, a page at a time."""
+    start = 0
+    while not stop():
+        got = _ask(base, "/Items?" + urllib.parse.urlencode({
+            "userId": user_id, "Recursive": "true", "IncludeItemTypes": kind, "CollapseBoxSetItems": "false",
+            "Fields": fields, "EnableImages": "false", "EnableUserData": "false", "SortBy": "SortName",
+            "StartIndex": start, "Limit": page}), token)
+        yield from got["Items"]
+        start += len(got["Items"])
+        if not got["Items"] or start >= got.get("TotalRecordCount", 0):
+            return
+
+
+def _about(item: dict) -> dict:
+    """{"name", "year", "tmdb"} of a film or show, and "original" when it was made under another name."""
     from discrip.library import _name_year
+    name, year = _name_year(item.get("Name") or "")
+    tmdb = str((item.get("ProviderIds") or {}).get("Tmdb") or "")
+    out = {"name": name, "year": item.get("ProductionYear") or year, "tmdb": int(tmdb) if tmdb.isdigit() else None}
+    if item.get("OriginalTitle") and item["OriginalTitle"] != name:
+        out["original"] = item["OriginalTitle"]
+    return out
+
+
+def _by_name(found) -> list[dict]:
+    return sorted(found, key=lambda f: (f["name"].casefold(), f["year"] or 0))
+
+
+def _films(items) -> list[dict]:
+    from discrip.serverfilms import FROM
+    found: dict[str, dict] = {}
+    others = 0
+    for i in items:
+        about, files = _about(i), []
+        for s in i.get("MediaSources") or [{}]:
+            ext = _kind(s, i)
+            if ext:
+                path = _name(str(s.get("Path") or i.get("Path") or ""))
+                files.append((path if path.lower().endswith(ext) else f"{path or about['name']}{ext}", ext))
+        if not files:
+            others += 1
+            continue
+        key = str(about["tmdb"]) if about["tmdb"] else f"{about['name'].casefold()}|{about['year']}"
+        film = found.setdefault(key, {**about, "kinds": [], "files": []})
+        film["kinds"] = sorted({FROM[ext] for _, ext in files} | set(film["kinds"]))
+        film["files"] += [f for f, _ in files if f not in film["files"]]
+    if others:
+        log.info("%d films in Jellyfin are neither MKV nor MP4 and aren't in the list", others)
+    return _by_name(found.values())
+
+
+def _shows(shows, episodes) -> list[dict]:
+    """[{"name", "year", "tmdb", "seasons": {"1": {"4": ["DVD"]}}}]. The numbers are those in your file names, as you
+    count them; Jellyfin's own only when a name has none."""
+    from discrip.series import file_episodes
+    from discrip.serverfilms import FROM
+    found = {i["Id"]: {**_about(i), "seasons": {}} for i in shows}
+    for e in episodes:
+        show, ext = found.get(e.get("SeriesId")), _kind({}, e)
+        if show is None or not ext:                  # one that hasn't been made or bought has no file
+            continue
+        code = file_episodes(_name(str(e["Path"])))
+        if not code:
+            season, first = e.get("ParentIndexNumber"), e.get("IndexNumber")
+            if season is None or first is None:
+                continue
+            code = season, list(range(first, max(first, e.get("IndexNumberEnd") or first) + 1))
+        for n in code[1]:
+            kinds = show["seasons"].setdefault(str(code[0]), {}).setdefault(str(n), [])
+            if FROM[ext] not in kinds:
+                kinds.append(FROM[ext])
+                kinds.sort()
+    return _by_name(s for s in found.values() if s["seasons"])
+
+
+def fetch(base: str, username: str, password: str, stop=lambda: False) -> tuple[list[dict], list[dict], dict]:
+    """(every film as serverfilms.films_in gives them, every show with its episodes, the user's rights in Jellyfin).
+    Raises JellyfinError."""
     base = address(base)
     try:
         who = _ask(base, "/Users/AuthenticateByName", login={"Username": username, "Pw": password})
-        token, user = who["AccessToken"], who["User"]
-        found: dict[str, dict] = {}
-        start, others = 0, 0
-        while not stop():
-            page = _ask(base, "/Items?" + urllib.parse.urlencode({
-                "userId": user["Id"], "Recursive": "true", "IncludeItemTypes": "Movie",
-                "CollapseBoxSetItems": "false", "Fields": "MediaSources,ProviderIds,Path,OriginalTitle",
-                "EnableImages": "false", "EnableUserData": "false", "SortBy": "SortName",
-                "StartIndex": start, "Limit": PAGE}), token)
-            items = page["Items"]
-            for i in items:
-                name, year = _name_year(i.get("Name") or "")
-                year = i.get("ProductionYear") or year
-                tmdb = str((i.get("ProviderIds") or {}).get("Tmdb") or "")
-                tmdb = int(tmdb) if tmdb.isdigit() else None
-                files = []
-                for s in i.get("MediaSources") or [{}]:
-                    ext = _kind(s, i)
-                    if ext:
-                        path = str(s.get("Path") or i.get("Path") or "").replace("\\", "/").rsplit("/", 1)[-1]
-                        files.append((path if path.lower().endswith(ext) else f"{path or name}{ext}", ext))
-                if not files:
-                    others += 1
-                    continue
-                film = found.setdefault(str(tmdb) if tmdb else f"{name.casefold()}|{year}", {
-                    "name": name, "year": year, "tmdb": tmdb, "kinds": [], "files": []})
-                original = i.get("OriginalTitle") or ""
-                if original and original != name:
-                    film["original"] = original
-                from discrip.serverfilms import FROM
-                film["kinds"] = sorted({FROM[ext] for _, ext in files} | set(film["kinds"]))
-                film["files"] += [f for f, _ in files if f not in film["files"]]
-            start += len(items)
-            if not items or start >= page.get("TotalRecordCount", 0):
-                break
+        me = who["AccessToken"], who["User"]["Id"]
+        films = _films(_items(base, *me, "Movie", "MediaSources,ProviderIds,Path,OriginalTitle", stop, PAGE))
+        shows = _shows(_items(base, *me, "Series", "ProviderIds,OriginalTitle", stop, PAGE),
+                       _items(base, *me, "Episode", "Path", stop, EPISODES))
+        return films, shows, who["User"].get("Policy") or {}
     except (KeyError, TypeError, AttributeError) as exc:
         raise JellyfinError(f"{base} answers, but not like Jellyfin does. Is the address right?") from exc
-    if others:
-        log.info("%d films in Jellyfin are neither MKV nor MP4 and aren't in the list", others)
-    return (sorted(found.values(), key=lambda f: (f["name"].casefold(), f["year"] or 0)),
-            user.get("Policy") or {})
 
 
 _refused: set[str] = set()       # logins Jellyfin said no to: not tried again by itself
 
 
-def films(cfg, stop=lambda: False, asked: bool = False) -> list[dict]:
-    """The films with the login from Settings. One that was refused is only tried again when you ask for it."""
+def everything(cfg, stop=lambda: False, asked: bool = False) -> tuple[list[dict], list[dict]]:
+    """(films, shows) with the login from Settings. One that was refused is only tried again when you ask for it."""
     from discrip import mailer
     jf = cfg.jellyfin
     try:
@@ -197,7 +244,7 @@ def films(cfg, stop=lambda: False, asked: bool = False) -> list[dict]:
     if login in _refused and not asked:
         raise LoginRefused("Jellyfin doesn't accept the username or password.")
     try:
-        got = fetch(jf.address, jf.username, password, stop)[0]
+        got = fetch(jf.address, jf.username, password, stop)[:2]
     except LoginRefused:
         _refused.add(login)
         raise
@@ -209,11 +256,17 @@ def try_it(base: str, username: str, password: str) -> str:
     """What the "Try it" button says when the login works. Raises JellyfinError."""
     if not address(base) or not username:
         raise JellyfinError("Fill in the address and the username first.")
-    got, may = fetch(base, username, password)
+    got, shows, may = fetch(base, username, password)
     text = (f"It works. DiscRip sees {len(got)} films: {sum('Blu-ray' in f['kinds'] for f in got)} on Blu-ray (MKV) "
             f"and {sum('Blu-ray' not in f['kinds'] for f in got)} only from DVD (MP4).")
-    if not got:
-        text = "The login works, but this user sees no films. Give it your film library in Jellyfin."
+    if shows:
+        count = sum(len(s) for show in shows for s in show["seasons"].values())
+        text += f" It also sees {len(shows)} TV shows with {count} episodes."
+    missing = " and ".join(w for w, there in (("films", got), ("TV shows", shows)) if not there)
+    if missing:
+        text = (text if got or shows else "The login works.") + (
+            f"\n\nThis user sees no {missing}. To give it more: in Jellyfin, Dashboard, Users, DiscRip, the Access tab, "
+            "tick the libraries and press Save.")
     if may.get("IsAdministrator"):
         text += "\n\nThis user is an administrator in Jellyfin. DiscRip only reads, but a user that isn't one is safer."
     elif may.get("EnableContentDeletion") or may.get("EnableContentDeletionFromFolders"):

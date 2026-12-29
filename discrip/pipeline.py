@@ -2177,6 +2177,32 @@ def _fill_gaps(ui, sc, session, plans, gaps, had_eps, result) -> bool:
     return True
 
 
+def _in_jellyfin(cfg, ui, sc, session, plans, result) -> list:
+    """The disc's episodes that Jellyfin has already: asked once. Returns those that aren't ripped (unticked); all of
+    them, with result.skipped set, when the disc isn't ripped."""
+    from discrip import serverfilms
+    there = serverfilms.episodes(cfg, session.show, session.year, session.tmdb_id)
+    good = serverfilms.worth_keeping(there, sc.kind)
+    todo = [p for p in plans if p.include and p.kind == "episode" and p.numbers]
+    mine = [p for p in todo if all((p.season, n) in good for n in p.numbers)]
+    if not mine:
+        return []
+    whole = len(mine) == len([p for p in plans if p.include])
+    question = serverfilms.episodes_question(session.show, {(p.season, n) for p in mine for n in p.numbers}, there,
+                                             whole, sc.kind)
+    said = ui.confirm(question, default=not whole)
+    if said is None or said is whole:                # nobody to ask, "again", or not only the others
+        return []
+    if whole:
+        result.skipped = "you already have these episodes in Jellyfin"
+        log.info("'%s' not ripped: %s", sc.label, result.skipped)
+        return mine
+    for p in mine:
+        p.include, p.note = False, "you have it in Jellyfin"
+    log.info("'%s': %s not ripped, you have them in Jellyfin", sc.label, ", ".join(p.code for p in mine))
+    return mine
+
+
 def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_client=None) -> RipResult:
     session, provisional = _series_session(cfg, ui, sc, store, session, opts.same_series, opts.follows)
     if opts.language_answer is not None:            # the rest of the show's discs aren't asked again
@@ -2191,6 +2217,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
         threading.Thread(target=seasonhelp.fetch_show, args=(cfg, replace(session)), name="all-seasons",
                          daemon=True).start()
     key = _disc_key(sc)
+    from discrip import serverfilms
     going_on = opts.resume if opts.resume and opts.resume.get("plans") else None     # the disc came out and is back
     if going_on and going_on["key"] != key:
         raise makemkv.MakeMKVError(f"'{sc.label}' isn't the disc that came out ('{going_on['label']}'): nothing more "
@@ -2202,11 +2229,16 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
         log.info("'%s': ripping what you skipped for now last time: %s", sc.label,
                  ", ".join(p.code if p.kind == "episode" else (p.episode_title or f"title {p.title.id}")
                            for p in again_plans))
+    if serverfilms.source(cfg) and not going_on:
+        ui.rip_step("Looking at the shows on your server")
+    elsewhere = {n for s, n in serverfilms.worth_keeping(     # a season you have moved to your server isn't missing
+        serverfilms.episodes(cfg, session.show, session.year, session.tmdb_id), sc.kind) if s == session.season}
+    seen_before = session.has_disc(key)
     had_eps: list[int] = []
     gaps: set[int] = set()                  # episodes missing from your library: this disc may hold them
     if not again_plans and session.has_disc(key):
         had_eps = session.discs[key].get("episodes", [])
-        gaps = set(series.missing_episodes(cfg, session, _on_the_way(queue, session)))
+        gaps = set(series.missing_episodes(cfg, session, _on_the_way(queue, session) | elsewhere))
         if gaps:
             log.info("'%s' was ripped before; %s season %d is missing %s in your library: looking for %s "
                      "on this disc", sc.label, session.show, session.season,
@@ -2373,6 +2405,18 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
     problems = series.validate_plan(plans)
     if problems and not hold:
         raise series_error(problems)
+    begun = any(not p.include for p in resumed)         # the rest of a disc that was stopped halfway
+    if not (hold or going_on or again_plans or seen_before or begun):
+        in_jellyfin = _in_jellyfin(cfg, ui, sc, session, plans, result)
+        if result.skipped:                   # its numbers are remembered, and the next disc goes on after them
+            KnownDiscs(cfg.state_dir / "known_discs.json").put(sc.content_hash, sc.label, {
+                "name": session.show, "season": session.season,
+                "episodes": [_plan_entry(p) for p in plans if p.include]})
+            numbers = series.covered([p for p in in_jellyfin if not _of_next_season(session, p)])
+            session.next_episode = max([session.next_episode, *(n + 1 for n in numbers)])
+            store.save(session)
+            return result
+        resumed = [p for p in resumed if not any(p is q for q in in_jellyfin)] + in_jellyfin    # on this disc, but not ripped now
     if hold:
         log.warning("Episode numbers for '%s' are a guess (%s); ripping everything, final names wait for "
                     "'discrip series review'.", sc.label, "no TheDiscDB match" if source == "heuristic" else source)
@@ -2514,7 +2558,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
     session.record_disc(key, sc.label, sorted(set(before) | earlier | set(series.covered(
         [p for p in mine if any(p is q for q in ripped)]))), sc.db.disc_index if sc.db else 0)
     if series.covered(mine) and not gaps:           # the next disc starts after the skipped ones too
-        session.next_episode = max(session.next_episode, max(series.covered(mine)) + 1)
+        session.next_episode = max(session.next_episode, max([*series.covered(mine), *earlier]) + 1)
     result.warning = _lacking_languages(cfg, queue, session, key, sc, [p for p in mine if p in ripped], result) \
         or result.warning
     following = _record_next_season(store, session, key, sc.label, ripped + resumed)
@@ -2563,7 +2607,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
                 log.info("The episode check failed: %s", exc)
         threading.Thread(target=check_episodes, daemon=True, name="episode-check").start()
     if not skipped_plans and not session.pending_review \
-            and series.season_complete(cfg, session, _on_the_way(queue, session)):
+            and series.season_complete(cfg, session, _on_the_way(queue, session) | elsewhere):
         store.end()                    # the next disc is detected afresh, not taken for this season
         result.season_done = f"{session.show} season {session.season}"
         log.info("%s season %d: all %d episodes are collected; the series session is ended", session.show,

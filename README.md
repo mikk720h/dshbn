@@ -110,7 +110,7 @@ it rips, ejects and encodes in the background while you put in the next one.
   (`[series] season_folders = true` brings them back).
 - **The show's folder has its year and TMDB id** (`TV/Matador (1978) [tmdbid-1234]/`), so Jellyfin never
   mixes up a show with a remake. A show you already have keeps its folder.
-- **Tells you when you already have a film**: DiscRip can ask Jellyfin which films you have, and asks before one is
+- **Tells you when you already have a film or episode**: DiscRip can ask Jellyfin what you have, and asks before one is
   ripped again. A Blu-ray of a film you only have from DVD goes straight on. It only reads the list; the guide says
   how to set it up.
 - **Rename what you already have**: `discrip retitle` gives the episodes in your TV folder the same names

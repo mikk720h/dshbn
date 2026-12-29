@@ -92,7 +92,8 @@ def refresh(cfg, stop=lambda: False, asked: bool = False) -> dict:
     with _lock:
         old = load(cfg.state_dir)
         try:
-            films = jellyfin.films(cfg, stop, asked) if jellyfin.is_on(cfg) else films_in(Path(folder), stop)
+            films, shows = jellyfin.everything(cfg, stop, asked) if jellyfin.is_on(cfg) else \
+                (films_in(Path(folder), stop), [])
         except (OSError, jellyfin.JellyfinError) as exc:
             log.info("The films on your server can't be looked at now (%s); using the last list", exc)
             problem = str(exc) if isinstance(exc, jellyfin.JellyfinError) else \
@@ -100,7 +101,8 @@ def refresh(cfg, stop=lambda: False, asked: bool = False) -> dict:
             return {**(old if old.get("folder") == folder else {}), "problem": problem}
         if stop():
             return old
-        data = {"when": time.strftime("%Y-%m-%d %H:%M"), "at": time.time(), "folder": folder, "films": films}
+        data = {"when": time.strftime("%Y-%m-%d %H:%M"), "at": time.time(), "folder": folder, "films": films,
+                "shows": shows}
         try:
             path = Path(cfg.state_dir) / FILE
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -109,26 +111,82 @@ def refresh(cfg, stop=lambda: False, asked: bool = False) -> dict:
             os.replace(tmp, path)
         except OSError as exc:
             log.debug("the server's film list wasn't kept: %s", exc)
-    log.info("Your server has %d films (%d from Blu-ray, %d from DVD)", len(films),
-             sum("Blu-ray" in f["kinds"] for f in films), sum("Blu-ray" not in f["kinds"] for f in films))
+    log.info("Your server has %d films (%d from Blu-ray, %d from DVD) and %d shows", len(films),
+             sum("Blu-ray" in f["kinds"] for f in films), sum("Blu-ray" not in f["kinds"] for f in films), len(shows))
     return data
 
 
 def films(cfg, wait: float = LOOK) -> list[dict]:
+    """The films on your server."""
+    return _listed(cfg, wait).get("films", [])
+
+
+def _listed(cfg, wait: float = LOOK) -> dict:
     """The list, looked up again when it is old; a server that takes longer than `wait` gives the last one."""
     folder = source(cfg)
     if not folder:
-        return []
+        return {}
     data = load(cfg.state_dir)
     if data.get("folder") != folder:
         data = {}
-    if data and 0 <= time.time() - data.get("at", 0) < FRESH:
-        return data["films"]
+    if "shows" in data and 0 <= time.time() - data.get("at", 0) < FRESH:
+        return data
     out: dict = {}
     t = threading.Thread(target=lambda: out.update(refresh(cfg)), name="server-films", daemon=True)
     t.start()
     t.join(wait)
-    return (out or data).get("films", [])
+    return out or data
+
+
+def episodes(cfg, show: str, year: int | None, tmdb_id: int | None = None) -> dict[tuple[int, int], set[str]]:
+    """{(season, episode): {"DVD", "Blu-ray"}} of a show in Jellyfin ({} when it isn't there)."""
+    from discrip import jellyfin
+    from discrip.series import same_show
+    if not jellyfin.is_on(cfg):
+        return {}
+    every = _listed(cfg).get("shows", [])
+    mine = [s for s in every if tmdb_id and s.get("tmdb") == tmdb_id] or [
+        s for s in every if not (tmdb_id and s.get("tmdb")) and not (year and s.get("year") and s["year"] != year)
+        and (same_show(s["name"], show) or same_show(s.get("original") or s["name"], show))]
+    out: dict[tuple[int, int], set[str]] = {}
+    for s in mine:
+        for season, numbers in s["seasons"].items():
+            for n, kinds in numbers.items():
+                out.setdefault((int(season), int(n)), set()).update(kinds)
+    return out
+
+
+def worth_keeping(there: dict[tuple[int, int], set[str]], disc_kind: str | None) -> set[tuple[int, int]]:
+    """Those a disc of this kind has nothing better than: a Blu-ray is better than an episode from DVD."""
+    return {e for e, kinds in there.items() if disc_kind != "bluray" or "Blu-ray" in kinds}
+
+
+def codes(numbers) -> str:
+    """{(1, 1), (1, 2), (1, 3), (1, 5)} -> 'S01 E01-E03, E05'."""
+    out = []
+    for season in sorted({s for s, _ in numbers}):
+        runs: list[list[int]] = []
+        for n in sorted(n for s, n in numbers if s == season):
+            if runs and n == runs[-1][1] + 1:
+                runs[-1][1] = n
+            else:
+                runs.append([n, n])
+        out.append(f"S{season:02d} " + ", ".join(f"E{a:02d}" + (f"-E{b:02d}" if b > a else "") for a, b in runs))
+    return " and ".join(out)
+
+
+def episodes_question(show: str, have: set[tuple[int, int]], there: dict, whole: bool, disc_kind: str | None) -> str:
+    """What to ask before a disc with episodes you have is ripped. `whole`: you have all of its episodes."""
+    kinds = set().union(*(there[e] for e in have))
+    one = len(have) == 1
+    better = all("Blu-ray" in there[e] for e in have)
+    source = "on Blu-ray" if better else "from DVD" if kinds == {"DVD"} else "from DVD and Blu-ray"
+    text = f"You already have {show} {codes(have)} {source}, in Jellyfin."
+    if disc_kind == "dvd" and better:
+        text += " This disc is the DVD, with a poorer picture."
+    if whole:
+        return f"{text} Rip {'it' if one else 'them'} again?"
+    return f"{text} Rip only the rest of the disc?"
 
 
 def find(films: list[dict], name: str, year: int | None, tmdb_id: int | None = None) -> dict | None:

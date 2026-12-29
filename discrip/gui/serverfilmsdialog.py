@@ -1,4 +1,4 @@
-"""Films on my server: a list to read, with what each film is from. Nothing here can change the server."""
+"""Films and shows on my server: a list to read, with what each is from. Nothing here can change the server."""
 
 from __future__ import annotations
 
@@ -10,18 +10,29 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDial
 
 from discrip import serverfilms
 
-SHOW = ("All films", "Only from DVD", "From Blu-ray", "Both DVD and Blu-ray", "More than one file")
+SHOW = ("All films", "Only from DVD", "From Blu-ray", "Both DVD and Blu-ray", "More than one file", "TV shows")
+SHOWS = len(SHOW) - 1
 
 
 def kind_text(film: dict) -> str:
     return " and ".join({"DVD": "DVD (MP4)", "Blu-ray": "Blu-ray (MKV)"}[k] for k in film["kinds"])
 
 
+def show_row(show: dict) -> dict:
+    """A show as a row of the list: its seasons are what the row's tip tells."""
+    lines, every = [], set()
+    for season, numbers in sorted(show["seasons"].items(), key=lambda s: int(s[0])):
+        kinds = sorted(set().union(*numbers.values()))
+        every |= set(kinds)
+        lines.append(f"{serverfilms.codes({(int(season), int(n)) for n in numbers})}: {kind_text({'kinds': kinds})}")
+    return {**show, "kinds": sorted(every), "files": lines}
+
+
 class ServerFilmsDialog(QDialog):
     def __init__(self, cfg, parent=None):
         super().__init__(parent)
         self.cfg = cfg
-        self.setWindowTitle("Films on my server")
+        self.setWindowTitle("Films and shows on my server")
         self.resize(620, 560)
         lay = QVBoxLayout(self)
         hint = QLabel(f"DiscRip only reads the list from {serverfilms.source(cfg)}. It never changes, moves or "
@@ -72,6 +83,8 @@ class ServerFilmsDialog(QDialog):
 
     def shown(self) -> list[dict]:
         text, which = self.search.text().strip().casefold(), self.which.currentIndex()
+        if which == SHOWS:
+            return [show_row(s) for s in self.data.get("shows", []) if text in f"{s['name']} {s['year'] or ''}".casefold()]
         fits = (lambda f: True, lambda f: f["kinds"] == ["DVD"], lambda f: "Blu-ray" in f["kinds"],
                 lambda f: len(f["kinds"]) == 2, lambda f: len(f["files"]) > 1)[which]
         return [f for f in self.data.get("films", [])
@@ -91,7 +104,8 @@ class ServerFilmsDialog(QDialog):
         if self._thread is None:
             every = self.data.get("films", [])
             better = sum("Blu-ray" in f["kinds"] for f in every)
-            self.said.setText(f"{len(every)} films: {better} from Blu-ray, {len(every) - better} only from DVD. "
+            shows = f"{len(self.data['shows'])} TV shows. " if self.data.get("shows") else ""
+            self.said.setText(f"{len(every)} films: {better} from Blu-ray, {len(every) - better} only from DVD. {shows}"
                               f"Looked {self.data['when']}." if self.data.get("when") else "")
             if self.data.get("problem"):
                 self.said.setText(f"{self.data['problem']} {self.said.text()}".strip())
@@ -100,7 +114,7 @@ class ServerFilmsDialog(QDialog):
         if self._thread is not None:
             return
         self.look_btn.setEnabled(False)
-        self.said.setText("Looking at the films on your server…")
+        self.said.setText("Looking at what is on your server…")
         out: list[dict] = []
         self._out = out
         self._thread = threading.Thread(target=lambda: out.append(serverfilms.refresh(self.cfg, asked=True)), name="server-films",

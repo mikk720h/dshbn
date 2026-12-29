@@ -657,7 +657,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
                       ("&Pause / Resume\tCtrl+P", self.pause_btn.click),
                       ("Rip &later…", self.rip_later_btn.click),
                       (None, None), ("&Continue a show…", self.continue_show),
-                      (None, None), ("Films on my &server…", self.show_server_films),
+                      (None, None), ("Films and shows on my &server…", self.show_server_films),
                       (None, None), ("&Extra language…", self.extra_lang_btn.click),
                       ("Check &subtitles on disc…", self.disc_subs_btn.click),
                       ("Copy disc &info for help", self.copy_disc_info)))
@@ -798,11 +798,11 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
             QTimer.singleShot(0, self._discrip_notes.fill)       # not while one of its boxes is being ticked
 
     def show_server_films(self):
-        """The films on your server and what each is from. A list to read: nothing on the server is changed."""
+        """The films and shows on your server and what each is from. A list to read: nothing on the server is changed."""
         from discrip.gui.serverfilmsdialog import ServerFilmsDialog
         from discrip import serverfilms
         if not serverfilms.source(self.cfg):
-            QMessageBox.information(self, "Films on my server", "DiscRip doesn't know which films are on your server. "
+            QMessageBox.information(self, "Films and shows on my server", "DiscRip doesn't know what is on your server. "
                                     "Fill in Jellyfin's address and login in Settings, Behaviour, or choose the "
                                     "folder they are in. DiscRip only reads the list. It never changes, moves or "
                                     "deletes anything.")

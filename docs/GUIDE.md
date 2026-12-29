@@ -570,13 +570,17 @@ know it):
 A disc whose own film is short (*Batman: Death in the Family*, 31 minutes) works too: when no title is
 film-length but TMDB knows the disc's name as a film as long as its longest title, that title is the film.
 
-### Films you already have (Jellyfin)
-DiscRip can ask Jellyfin which films you have, and then asks you before a film is ripped again. An MKV counts as
+### Films and episodes you already have (Jellyfin)
+DiscRip can ask Jellyfin which films and shows you have, and then asks you before one is ripped again. An MKV counts as
 Blu-ray and an MP4 as DVD, so a Blu-ray of a film you only have from DVD is ripped without a question.
-**Disc → Films on my server…** shows the whole list. DiscRip never opens the films' folder on the server.
+**Disc → Films and shows on my server…** shows the whole list. DiscRip never opens the folders on the server.
+
+For a disc of a show you're asked once, after the episode review. When you have all its episodes: rip them again? No
+leaves the disc, and the next disc's numbers go on after it. When you have some: rip only the others? Episodes are
+compared by the season and episode numbers in your own file names.
 
 1. In Jellyfin, open **Dashboard → Users → + (Add User)**. Call it `DiscRip`, give it a password, untick **Enable
-   access to all libraries**, tick only your film library, and press **Save**.
+   access to all libraries**, tick only your film and TV libraries, and press **Save**.
 2. A new user isn't an administrator and can't delete anything. Leave **Allow this user to manage the server** and
    everything under **Allow media deletion from** unticked. **Hide this user from login screens** keeps it out of sight.
 3. In DiscRip, open **File → Settings → Behaviour** and fill in Jellyfin's address (what you open in the browser,

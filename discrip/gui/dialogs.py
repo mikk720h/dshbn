@@ -1320,7 +1320,7 @@ class SettingsDialog(QDialog):
             ("Quiet at night until (for example 8:00)", line("behavior", "quiet_to")),
             ("Window look", combo("behavior", "theme", "auto", ["auto", "light", "dark"])),
             ("Link to my server on the main page (blank = none)", line("behavior", "server_link")),
-            ("Films I already have: DiscRip asks Jellyfin and tells you before a film is ripped again", None),
+            ("Films and shows I already have: DiscRip asks Jellyfin and tells you before one is ripped again", None),
             ("Jellyfin's address (blank = don't ask)", line("jellyfin", "address")),
             ("Jellyfin user made for DiscRip (not an administrator)", line("jellyfin", "username")),
             ("That user's password", self._jellyfin_password()),
