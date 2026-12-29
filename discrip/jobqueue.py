@@ -580,14 +580,17 @@ def finish_job(job: Job, cfg: Config, tools: Toolset, shared: Callable[[Job], bo
             stage("")
             raise verify.VerifyError(f"{Path(job.dst).name} shows no picture at {', '.join(bad_at)} (kept as "
                                      f"{broken}; the raw rip is kept: Retry encodes it again)")
-    tracknames.name_audio_tracks(tools.mkvmerge, work, job.original_language)   # "English AAC 5.1 (dub)"
+    danish = cfg.behavior.danish_track_names
+    tracknames.name_audio_tracks(tools.mkvmerge, work, job.original_language, danish)   # "English AAC 5.1 (dub)"
     if job.title_tag:
         tracknames.set_file_title(tools.mkvmerge, work, job.title_tag)
     if cfg.languages.drop_warning_line and job.kind in ("movie", "episode"):    # "This film contains violence"
         from discrip import warnline
         warnline.drop_warnings(tools.mkvmerge, work)
+    counts = _subtitle_lines(tools, work, job)
     if job.subtitle_tracks:                                # a subtitle picked on purpose: make sure it has lines
-        _check_subtitles_not_empty(job, tools, work, Path(job.dst).name)
+        _check_subtitles_not_empty(job, counts, work, Path(job.dst).name)
+    tracknames.name_subtitles(tools.mkvmerge, work, counts, danish)
     stage("moving")
     dst = Path(job.move_to or job.dst)
     target = into_library(work, dst, stopping)
@@ -660,9 +663,21 @@ def _black_and_white(job: Job, cfg: Config, src: Path) -> bool:
     return bool(_bw_by_disc[key])
 
 
-def _check_subtitles_not_empty(job: Job, tools: Toolset, out: Path, name: str = "") -> None:
+def _subtitle_lines(tools: Toolset, out: Path, job: Job) -> dict[int, int]:
+    """{subtitle number: lines} of the finished file, when they are needed: a subtitle picked on purpose, or
+    more than one (is one of them only the signs?)."""
     from discrip import subcheck
-    counts = subcheck.line_counts(tools.mkvmerge, out)
+    probed = verify.probe(out, tools.mkvmerge, tools.ffprobe)
+    n = sum(1 for t in probed.tracks if t.type == "subtitle") if probed else 0
+    if out.suffix.lower() != ".mkv" or not (job.subtitle_tracks or n > 1):
+        return {}
+    counts = dict(subcheck.line_counts(tools.mkvmerge, out) or {})
+    if n > 1 and len(counts) < n:                         # a DVD's subtitles are counted another way
+        counts.update(subcheck.vobsub_counts(tools.mkvmerge, out) or {})
+    return counts
+
+
+def _check_subtitles_not_empty(job: Job, counts: dict[int, int], out: Path, name: str = "") -> None:
     empty = [n for n, c in (counts or {}).items() if c == 0]
     if empty:
         note = f"subtitle {', '.join(map(str, empty))} is empty in the finished file"

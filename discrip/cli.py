@@ -727,7 +727,7 @@ def cmd_names(cfg, args) -> int:
         return 1
     failed = 0
     for f in files:
-        names = tracknames.name_audio_tracks(tools.mkvmerge, f)
+        names = tracknames.name_audio_tracks(tools.mkvmerge, f, danish=cfg.behavior.danish_track_names)
         if names is None:
             failed += 1
         else:

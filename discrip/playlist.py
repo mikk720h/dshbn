@@ -473,4 +473,34 @@ def split_title(mkvmerge: Tool | None, src: Path, parts: list[TitlePart],
         if side.exists():
             side.replace(Path(str(named) + ".tracks.json"))
         result[p.id] = named
+    own_chapters(mkvmerge, src, [(p, result[p.id]) for p in parts])
     return result
+
+
+FIRST_MARK, LAST_MARK = 5.0, 10.0         # seconds: a mark this close to a piece's start or end isn't a chapter of it
+
+
+def piece_chapters(marks: list[float], start: float, end: float | None) -> list[float]:
+    """The chapter marks of one piece, counted from its own start; the first is always at 0."""
+    return [0.0, *(m - start for m in sorted(marks)
+                   if m > start + FIRST_MARK and (end is None or m < end - LAST_MARK))]
+
+
+def own_chapters(mkvmerge: Tool, src: Path, pieces: list[tuple[TitlePart, Path]]) -> None:
+    """Each piece starts at chapter 1, with its own marks: mkvmerge leaves the whole title's numbers in
+    ("Chapter 07") and drops the mark at a piece's start. Never stops a rip."""
+    from discrip.tracknames import mkvtoolnix_tool
+    try:
+        marks = read_chapters(mkvmerge, src)
+        if not marks:
+            return
+        with tempfile.TemporaryDirectory(prefix="discrip-chapters-") as tmp:
+            for p, path in pieces:
+                listed = Path(tmp) / f"{p.index}.txt"
+                listed.write_text("".join(f"CHAPTER{n:02d}={_ts(at)}\nCHAPTER{n:02d}NAME=Chapter {n}\n" for n, at in
+                                          enumerate(piece_chapters(marks, p.start, p.end), 1)), encoding="utf-8")
+                r = proc.capture(mkvtoolnix_tool(mkvmerge, "mkvpropedit").cmd(path, "--chapters", listed))
+                if r.returncode >= 2:
+                    log.info("The chapters of %s stay as they are: %s", path.name, (r.stdout or "").strip()[-200:])
+    except (SplitError, OSError, ValueError) as exc:
+        log.info("The chapters of the pieces stay as they are: %s", exc)

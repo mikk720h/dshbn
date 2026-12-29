@@ -52,11 +52,11 @@ class DvdSubtitleTests(unittest.TestCase):
         with mock.patch.object(subcheck, "check_file", return_value=reports):
             self.assertEqual(subcheck.line_counts(None, Path("x.mp4")), {3: 0})
             job = SimpleNamespace(flag="")
-            jobqueue._check_subtitles_not_empty(job, SimpleNamespace(mkvmerge=None), Path("x.mp4"))
+            jobqueue._check_subtitles_not_empty(job, subcheck.line_counts(None, Path("x.mp4")), Path("x.mp4"))
             self.assertEqual(job.flag, "subtitle 3 is empty in the finished file")
             reports.pop()
             job.flag = ""
-            jobqueue._check_subtitles_not_empty(job, SimpleNamespace(mkvmerge=None), Path("x.mp4"))
+            jobqueue._check_subtitles_not_empty(job, subcheck.line_counts(None, Path("x.mp4")), Path("x.mp4"))
             self.assertEqual(job.flag, "")                     # DVD subtitles only: nothing to flag
 
 

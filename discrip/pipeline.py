@@ -14,7 +14,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from discrip import discinfo, dvdifo, handbrake, identify, makemkv, playlist, proc, rawdir, series, subcheck, tracks
+from discrip import discinfo, dvdifo, handbrake, identify, makemkv, playlist, proc, rawdir, series, subcheck, tracknames, tracks
 from discrip.config import Config, describe_extra
 from discrip.jobqueue import DONE, FAILED, HELD, PENDING, EncodeQueue, Job, move_output, move_output_later
 from discrip.logsetup import log
@@ -120,6 +120,7 @@ class RipOptions:
     episodes: int = 0               # "this disc has N episodes": cut the play-all title into N (0 = find out)
     show_choice: "ShowChoice | None" = None   # Wrong show picked in the window while this disc rips
     skip_title: "SkipTitle | None" = None     # Skip this title, pressed in the window on a bad disc
+    read_tested: bool = False       # this disc passed the read test (the rip starts over with another language)
     film_only: bool = False         # Film only: no bonus film, short or extra from this disc
     language_answer: list[str] | None = None  # your answer to "other languages?" (kept with a show's session)
 
@@ -783,6 +784,7 @@ def _rip_and_verify(cfg: Config, tools: Toolset, sc, title, raw_dir: Path, extra
     if sc.kind == "dvd":
         check_cancel(ui)
         choice = tracks.drop_empty_subtitles(choice, subcheck.vobsub_counts(tools.mkvmerge, raw))
+    tracknames.mark_commentary(tools.mkvmerge, raw, tracks.kept_streams(title, cfg.languages))
     return raw, choice
 
 
@@ -905,6 +907,7 @@ def _rip_piece(cfg: Config, tools: Toolset, sc, part, todo, raw_dir: Path, extra
     if choice and choice.by_lines:
         choice = tracks.apply_line_counts(choice, *cut.get(("lines", part.parent_id), (None, None)))
     choice = tracks.drop_empty_subtitles(choice, cut.get(("pictures", part.parent_id)))
+    tracknames.mark_commentary(tools.mkvmerge, piece, tracks.kept_streams(part, cfg.languages))
     return piece, choice
 
 
@@ -1024,6 +1027,32 @@ def _track_fields(choice: tracks.TrackChoice | None) -> dict:
     return {"audio_tracks": choice.audio, "subtitle_tracks": choice.subtitles}
 
 
+def _read_test(cfg: Config, sc, ui: UI) -> bool:
+    """A disc in a drive is read here and there before it is ripped (readtest.py). False: it has bad spots
+    and you want to clean it first."""
+    if not cfg.behavior.read_test or not str(sc.source).startswith(("disc:", "dev:")) or sc.mount is None:
+        return True
+    from discrip import readtest
+    ui.rip_eta(None)
+    test = readtest.run(sc.mount, on_progress=ui.rip_progress, cancelled=ui.cancelled)
+    check_cancel(ui)
+    if not test.told:
+        log.info("Read test: it can't tell anything about this disc")
+        return True
+    log.info("Read test: %d places read in %.0f s, %s", test.spots, test.seconds,
+             f"{len(test.bad)} of them badly" if test.bad else "all fine")
+    if test.ok:
+        return True
+    answer = ui.confirm(f"The drive had trouble reading '{sc.label}' at {len(test.bad)} of {test.spots} places, near "
+                        f"{readtest.where(test.bad)}. Wiping it with a soft cloth, from the middle outwards, often "
+                        "helps. Rip it anyway? (No = clean it first)", default=True)
+    if answer is False:
+        log.info("'%s' not ripped: clean it, put it back in and press Rip disc", sc.label)
+        return False
+    log.warning("'%s' has places the drive reads badly: the rip may be slow or stop", sc.label)
+    return True
+
+
 def lost_question(sc) -> str:
     """The question when a scan lost titles to a spot the drive couldn't read (see makemkv.lost_titles)."""
     long = [d for d in sc.lost if d >= 10 * 60]
@@ -1067,6 +1096,9 @@ def _rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipO
             log.info("'%s' wasn't read fully: nothing ripped. Clean the disc and scan it again.", sc.label)
             return RipResult(sc.label, flagged="the disc couldn't be read fully",
                              skipped="the drive couldn't read part of the disc: clean it and scan it again")
+        if not opts.read_tested and not _read_test(cfg, sc, ui):
+            return RipResult(sc.label, skipped="the disc needs cleaning first")
+        opts = replace(opts, read_tested=True)
         if opts.skip_title is not None:
             opts.skip_title.take()                     # a Skip pressed while the disc was scanned: not for a title
             sc.stats["skip"] = opts.skip_title

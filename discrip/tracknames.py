@@ -26,6 +26,15 @@ LANGUAGES = {
     "ara": "Arabic", "hin": "Hindi", "tha": "Thai",
 }
 
+DANISH = {"Danish": "Dansk", "English": "Engelsk", "Japanese": "Japansk", "Swedish": "Svensk", "Norwegian": "Norsk",
+          "German": "Tysk", "French": "Fransk", "Spanish": "Spansk", "Italian": "Italiensk", "Dutch": "Hollandsk",
+          "Finnish": "Finsk", "Polish": "Polsk", "Portuguese": "Portugisisk", "Russian": "Russisk", "Korean": "Koreansk",
+          "Chinese": "Kinesisk", "Icelandic": "Islandsk", "Turkish": "Tyrkisk", "Hungarian": "Ungarsk", "Czech": "Tjekkisk",
+          "Greek": "Græsk", "Hebrew": "Hebraisk", "Arabic": "Arabisk", "Hindi": "Hindi", "Thai": "Thailandsk"}
+COMMENTARY = "Commentary"
+COMMENTARY_RE = re.compile(r"comment(ary|ator|aries)|kommentar", re.I)
+SIGNS = "Signs"
+
 # mkvmerge's codec text -> what to show (checked in order: the first match wins)
 FORMATS = [
     ("TRUEHD", "TrueHD"), ("DTS-HD MASTER", "DTS-HD MA"), ("DTS-HD HIGH", "DTS-HD HR"), ("DTS:X", "DTS:X"),
@@ -68,7 +77,8 @@ def disc_name_worth_keeping(old: str, new: str) -> bool:
     """The disc's own name tells something the new name doesn't ("Commentary with the director")."""
     old = (old or "").strip()
     words = old.lower()
-    for word in sorted(set(LANGUAGES.values()) | {"dubbed", "dub", "original"}, key=len, reverse=True):
+    for word in sorted(set(LANGUAGES.values()) | set(DANISH.values()) | {
+            "dubbed", "dub", "original", "synkroniseret", "tale", "kommentarspor", "ukendt sprog"}, key=len, reverse=True):
         words = words.replace(word.lower(), " ")          # a plain language name tells nothing new
     return bool(old) and old != new and " — " not in old and not GENERIC_NAME.match(words) \
         and old.lower() not in new.lower()
@@ -87,8 +97,118 @@ def set_file_title(mkvmerge: Tool | None, path: Path, title: str) -> bool:
     return r.returncode < 2
 
 
-def name_audio_tracks(mkvmerge: Tool | None, path: Path, original_language: str = "") -> list[str] | None:
-    """Set every audio track's name to its real language/format/channels. Returns the names, or
+def _tracks(mkvmerge: Tool, path: Path) -> list[dict]:
+    r = proc.capture(mkvmerge.cmd("-J", path))
+    return json.loads(r.stdout).get("tracks", [])
+
+
+def _edit(mkvmerge: Tool, path: Path, args: list[str]) -> bool:
+    if not args:
+        return True
+    try:
+        r = proc.capture(mkvtoolnix_tool(mkvmerge, "mkvpropedit").cmd(path, *args))
+    except OSError as exc:
+        log.info("The tracks of %s weren't changed: %s", path.name, exc)
+        return False
+    if r.returncode >= 2:
+        log.info("The tracks of %s weren't changed: %s", path.name, (r.stdout or r.stderr or "").strip()[-200:])
+    return r.returncode < 2
+
+
+def danish_language(code: str) -> str:
+    name = LANGUAGES.get((code or "").lower(), "")
+    return DANISH.get(name, name)
+
+
+def danish_audio_name(language: str, commentary: bool = False) -> str:
+    """'eng' -> 'Engelsk tale', a commentary -> 'Engelsk kommentarspor'."""
+    lang = danish_language(language)
+    word = "kommentarspor" if commentary else "tale"
+    return f"{lang} {word}" if lang else ("Kommentarspor" if commentary else "Tale (ukendt sprog)")
+
+
+def danish_subtitle_name(language: str, signs: bool = False, forced: bool = False) -> str:
+    """'dan' -> 'Danske undertekster'; one with only the signs says so."""
+    lang = danish_language(language)
+    name = (f"{lang}e undertekster" if lang not in ("", "Hindi") else f"{lang} undertekster".strip().capitalize())
+    return name + (" (kun skilte)" if signs else " (tvungne)" if forced else "")
+
+
+def mark_commentary(mkvmerge: Tool | None, path: Path, kept: dict[str, list]) -> None:
+    """The commentaries MakeMKV told of (`kept`: tracks.kept_streams of the title) are called "Commentary" in
+    the rip, unless the disc named them; HandBrake carries the name over. Nothing is done when the rip's
+    tracks aren't the scan's. Never raises."""
+    path = Path(path)
+    if mkvmerge is None or path.suffix.lower() != ".mkv" or not any(s.commentary for v in kept.values() for s in v):
+        return
+    try:
+        found = _tracks(mkvmerge, path)
+    except (OSError, ValueError) as exc:
+        log.info("Couldn't look for the commentary in %s: %s", path.name, exc)
+        return
+    args = []
+    for kind, letter, name in (("audio", "a", "audio"), ("subtitle", "s", "subtitles")):
+        here, scan = [t for t in found if t.get("type") == name], kept.get(kind) or []
+        if len(here) != len(scan):
+            continue
+        for n, (t, s) in enumerate(zip(here, scan), 1):
+            old = (t.get("properties", {}).get("track_name") or "").strip()
+            if s.commentary and not COMMENTARY_RE.search(old):
+                worth = old if disc_name_worth_keeping(old, "") else ""
+                args += ["--edit", f"track:{letter}{n}", "--set", f"name={f'{COMMENTARY}: {worth}' if worth else COMMENTARY}"]
+    if args and _edit(mkvmerge, path, args):
+        log.info("%s: commentary found, and named so", path.name)
+
+
+SIGNS_SHARE = 0.3            # fewer lines than this share of the file's fullest subtitle: only signs, foreign lines
+SIGNS_LEAST, FULL_LEAST = 4, 100          # lines: less is a logo; the fullest has to be a real subtitle
+
+
+def signs_only(counts: dict[int, int] | None) -> list[int]:
+    """The subtitle numbers with only the signs, by their lines: {number: lines} of the whole file."""
+    most = max((counts or {}).values(), default=0)
+    if most < FULL_LEAST:
+        return []
+    return [n for n, c in sorted(counts.items()) if SIGNS_LEAST <= c < SIGNS_SHARE * most]
+
+
+def name_subtitles(mkvmerge: Tool | None, path: Path, counts: dict[int, int] | None = None,
+                   danish: bool = False) -> list[int]:
+    """The subtitles with only signs are marked as forced (the player shows them by itself) and called
+    "Signs". `danish`: every subtitle gets a Danish name. Returns the numbers marked. Never raises."""
+    path = Path(path)
+    signs = signs_only(counts)
+    if mkvmerge is None or path.suffix.lower() != ".mkv" or not (signs or danish):
+        return []
+    try:
+        subs = [t.get("properties", {}) for t in _tracks(mkvmerge, path) if t.get("type") == "subtitles"]
+    except (OSError, ValueError) as exc:
+        log.info("Couldn't read the subtitles of %s: %s", path.name, exc)
+        return []
+    names, marked = [], []
+    for n, p in enumerate(subs, 1):
+        old, few = (p.get("track_name") or "").strip(), n in signs and not COMMENTARY_RE.search(p.get("track_name") or "")
+        if few and not p.get("forced_track"):
+            marked.append(n)
+        if danish:
+            name = danish_subtitle_name(p.get("language", ""), few, bool(p.get("forced_track")))
+            if COMMENTARY_RE.search(old):
+                name += " (kommentarer)"
+        else:
+            name = old or (SIGNS if few else "")
+        if name and name != old:
+            names += ["--edit", f"track:s{n}", "--set", f"name={name}"]
+    _edit(mkvmerge, path, names)
+    if marked and _edit(mkvmerge, path, [x for n in marked for x in ("--edit", f"track:s{n}", "--set", "flag-forced=1")]):
+        log.info("%s: subtitle %s has only signs and a few lines: marked as forced", path.name,
+                 ", ".join(map(str, marked)))
+    return marked
+
+
+def name_audio_tracks(mkvmerge: Tool | None, path: Path, original_language: str = "",
+                      danish: bool = False) -> list[str] | None:
+    """Set every audio track's name to its real language/format/channels (`danish`: "Dansk tale"). A
+    commentary says so, and is marked as one for the player. Returns the names, or
     None when nothing could be done (not an MKV, no MKVToolNix, unreadable). Never raises."""
     path = Path(path)
     if mkvmerge is None or path.suffix.lower() != ".mkv":
@@ -102,22 +222,33 @@ def name_audio_tracks(mkvmerge: Tool | None, path: Path, original_language: str 
     audio = [t for t in info.get("tracks", []) if t.get("type") == "audio"]
     if not audio:
         return []
-    names, args = [], []
+    names, args, comments = [], [], []
     languages = {t.get("properties", {}).get("language", "und") for t in audio} - {"und", ""}
     for n, t in enumerate(audio, 1):
         p = t.get("properties", {})
-        name = audio_name(p.get("language", ""), t.get("codec", ""), p.get("audio_channels"))
         lang = p.get("language", "")
-        if original_language and len(languages) > 1 and lang not in ("", "und"):
-            name += " (original)" if lang == original_language else " (dub)"
         disc_name = (p.get("track_name") or "").strip()
         if " — " in disc_name:                       # named before: keep the disc's part
             disc_name = disc_name.split(" — ", 1)[1].strip()
+        comment = bool(p.get("flag_commentary") or COMMENTARY_RE.search(disc_name))
+        name = audio_name(lang, t.get("codec", ""), p.get("audio_channels"))
+        if danish:
+            same = sum(1 for o in audio if o.get("properties", {}).get("language", "") == lang)
+            detail = " ".join(name.split(" ")[1:]) if lang in LANGUAGES else name
+            name = danish_audio_name(lang, comment) + (f" ({detail})" if same > 1 and not comment and detail else "")
+        if comment:
+            comments.append(n)
+            if disc_name in ("", "Kommentarspor") or (danish and disc_name == COMMENTARY):
+                disc_name = "" if danish else COMMENTARY
+        if not (danish and comment) and original_language and len(languages) > 1 and lang not in ("", "und"):
+            name += " (original)" if lang == original_language else " (synkroniseret)" if danish else " (dub)"
         if disc_name_worth_keeping(disc_name, name):
             name = f"{name} — {disc_name}"
         names.append(name)
         if p.get("track_name") != name:
             args += ["--edit", f"track:a{n}", "--set", f"name={name}"]
+    if comments and any(not audio[n - 1].get("properties", {}).get("flag_commentary") for n in comments):
+        _edit(mkvmerge, path, [x for n in comments for x in ("--edit", f"track:a{n}", "--set", "flag-commentary=1")])
     if not args:
         return names
     try:

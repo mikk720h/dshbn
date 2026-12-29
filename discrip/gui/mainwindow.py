@@ -1975,6 +1975,7 @@ class MainWindow(QMainWindow):
         self.undo_rename_btn.clicked.connect(lambda: self.undo_rename())
         self.remove_job_btn.clicked.connect(lambda: self.remove_job())
         self.queue_table.customContextMenuRequested.connect(self.queue_menu)
+        self.queue_table.cellClicked.connect(self._season_clicked)
         self.queue_table.cellDoubleClicked.connect(lambda row, col: self._play_row(row))
         self.queue_table.itemSelectionChanged.connect(self._update_queue_buttons)
         self.rename_session_btn.clicked.connect(self.rename_session)
@@ -2130,7 +2131,7 @@ class MainWindow(QMainWindow):
             self.drive_status.setText("No optical drive found")
         elif d and d.has_disc:
             self.drive_status.setText(f"<b>Disc inserted:</b> {d.disc_name or '(no label)'}")
-        elif d and d.state == DRIVE_LOADING:             # just put in: look again in a moment
+        elif d and getattr(d, "state", None) == DRIVE_LOADING:             # just put in: look again in a moment
             self.drive_status.setText("The disc is loading…")
             QTimer.singleShot(2000, self.poll_drives)
         else:
@@ -2641,15 +2642,16 @@ class MainWindow(QMainWindow):
 
     def selected_job(self):
         rows = {i.row() for i in self.queue_table.selectedIndexes()}
-        if len(rows) != 1:
+        if len(rows) != 1 or rows & set(self._folded):       # a season on one line isn't one encode
             return None
         item = self.queue_table.item(rows.pop(), 0)
         return self.queue.get(item.data(Qt.UserRole)) if item else None
 
     def selected_jobs(self) -> list:
-        """Every job selected in the Encode queue list."""
+        """Every job selected in the Encode queue list; a season on one line counts with all its episodes."""
         out = []
-        for r in sorted({i.row() for i in self.queue_table.selectedIndexes()}):
+        picked = {i.row() for i in self.queue_table.selectedIndexes()}
+        for r in sorted(picked | {m for p in picked for m in self._folded.get(p, ())}):
             item = self.queue_table.item(r, 0)
             job = self.queue.get(item.data(Qt.UserRole)) if item else None
             if job is not None:
@@ -2657,7 +2659,13 @@ class MainWindow(QMainWindow):
         return out
 
     def _move_jobs(self, job_ids, row):
-        """Dragged in the list: that's the new encode order."""
+        """Dragged in the list: that's the new encode order. A season on one line moves as a whole."""
+        ids = [j.id for j in self.queue.jobs]
+        for first, rows in self._folded.items():
+            if first < len(ids) and ids[first] in job_ids:
+                job_ids = job_ids + [ids[m] for m in rows if m < len(ids) and ids[m] not in job_ids]
+            elif row == first + 1:                            # dropped under the line: after all of it
+                row = rows[-1] + 1
         if self.queue.move(job_ids, row):
             self.refresh_queue()
             self.queue_table.clearSelection()
@@ -2850,21 +2858,30 @@ class MainWindow(QMainWindow):
 
     def set_shortest_first(self, on: bool):
         """Queue menu: encode the shortest first. Kept in the settings; the encode running now goes on."""
-        self.cfg.behavior.shortest_first = on           # the worker shares this config
+        self._keep_setting("shortest_first", on)        # the worker shares this config
+        log.info("The queue encodes %s", "the shortest first" if on else "in the order it is listed")
+        self.refresh_queue()
+
+    def set_season_on_one_line(self, on: bool):
+        self._keep_setting("season_on_one_line", on)
+        self._open_seasons.clear()
+        self._fill_queue_table(list(self.queue.jobs))
+
+    def _keep_setting(self, name: str, on: bool):
+        """A [behavior] switch outside the Settings window: used now, and kept."""
+        setattr(self.cfg.behavior, name, on)
         if self.cfg.source is not None:
             from discrip.tomledit import update_toml
             try:
                 path = self.cfg.source
-                path.write_text(update_toml(path.read_text(encoding="utf-8"), {"behavior": {"shortest_first": on}}),
+                path.write_text(update_toml(path.read_text(encoding="utf-8"), {"behavior": {name: on}}),
                                 encoding="utf-8")
             except OSError as exc:
-                log.warning("Could not save the queue's order: %s", exc)
-        log.info("The queue encodes %s", "the shortest first" if on else "in the order it is listed")
-        self.refresh_queue()
+                log.warning("Could not save %s: %s", name, exc)
 
     def _update_queue_buttons(self):
         job = self.selected_job()
-        ok = job is not None and job.status != RUNNING
+        ok = job is not None and job.status != RUNNING        # a season on one line: open it first
         self.rename_job_btn.setEnabled(ok)
         from discrip.jobqueue import can_undo_rename
         self.undo_rename_btn.setVisible(ok and can_undo_rename(job))
@@ -2875,6 +2892,9 @@ class MainWindow(QMainWindow):
     def queue_menu(self, pos):
         job = self.selected_job()
         if job is None:
+            rows = {i.row() for i in self.queue_table.selectedIndexes()}
+            if len(rows) == 1 and rows & set(self._folded):
+                self._season_menu(rows.pop(), pos)
             return
         menu = QMenu(self)
         from discrip.jobqueue import can_undo_rename, find_moved
@@ -2933,6 +2953,41 @@ class MainWindow(QMainWindow):
         elif retry is not None and chosen is retry:
             self.queue.update(job, status=PENDING, error="")
             self.refresh_queue()
+
+    def _season_menu(self, row: int, pos):
+        """Right-click on a season that is on one line."""
+        jobs = self.selected_jobs()
+        waiting = [j.id for j in jobs if j.status == PENDING]
+        menu = QMenu(self)
+        show = menu.addAction("Show the episodes")
+        top = menu.addAction("Move to top")
+        top.setEnabled(bool(waiting))
+        failed = [j for j in jobs if j.status == FAILED]
+        retry = menu.addAction(f"Retry the {len(failed)} that failed") if failed else None
+        chosen = menu.exec(self.queue_table.viewport().mapToGlobal(pos))
+        if chosen is show:
+            self._season_clicked(row, 1)
+        elif chosen is top:
+            self.move_to_top(waiting)
+        elif retry is not None and chosen is retry:
+            for j in failed:
+                self.queue.update(j, status=PENDING, error="")
+            self.refresh_queue()
+
+    def _season_clicked(self, row: int, col: int):
+        """A click on a season's line opens it; a click on the ▾ name of its first episode closes it."""
+        key = self._season_rows.get(row)
+        if key is None or (row not in self._folded and col != 1):
+            return
+        if row in self._folded:
+            self._open_seasons.add(key)
+            self._season_opened = time.monotonic()
+        elif time.monotonic() - self._season_opened < 0.6:
+            return                                            # the second half of a double click
+        else:
+            self._open_seasons.discard(key)
+        self.queue_table.clearSelection()
+        self._fill_queue_table(list(self.queue.jobs))
 
     # ------------------------------------------------------------------ progress view
     def _on_disc_ripped(self, result):
@@ -3024,8 +3079,6 @@ class MainWindow(QMainWindow):
         if hasattr(self, "wrong_btn"):
             self.wrong_btn.setVisible(kind in ("tv", "movie"))
             self.rip_poster.setCursor(Qt.PointingHandCursor if kind in ("tv", "movie") else Qt.ArrowCursor)
-            self.rip_poster.setToolTip(f"Wrong {'film' if kind == 'movie' else 'show'}? Click to pick the right one"
-                                       if kind in ("tv", "movie") else "")
         self._show_timeline()
         self._load_poster(name, year, kind, self.rip_poster)
         if kind == "movie":
@@ -3119,8 +3172,52 @@ class MainWindow(QMainWindow):
                                       for j in bad[:3])
         self._paint_bars()
 
+    def _poster_plot(self, target, name, year, kind):
+        """Hover a poster: the name, the year and what it is about (TMDB, looked up in the background)."""
+        from html import escape
+        plots = self.__dict__.setdefault("_plots", {})           # (kind, name, year) -> (year, plot)
+        key = (kind, name, year)
+        target.setProperty("shows", "|".join(map(str, key)))
+
+        def show():
+            if target.property("shows") != "|".join(map(str, key)):
+                return                                           # another poster by now
+            made, plot = plots.get(key) or (year, "")
+            tip = f"<b>{escape(name or '')}</b>{f' ({made})' if made else ''}"
+            tip += f"<br>{escape(plot)}" if plot else ""
+            if target is self.rip_poster and kind in ("tv", "movie"):
+                tip += f"<br><i>Wrong {'film' if kind == 'movie' else 'show'}? Click to pick the right one</i>"
+            target.setToolTip(f"<qt>{tip}</qt>" if name else "")
+        show()
+        api = self.cfg.tmdb.api_key
+        if key in plots or not api or not name or kind not in ("tv", "movie"):
+            return
+        plots[key] = None                                        # being looked up
+        box = {}
+
+        def work():
+            try:
+                r = series.tmdb_search(api, kind, name, year) or {}
+                made = (r.get("first_air_date" if kind == "tv" else "release_date") or "")[:4]
+                box["r"] = (int(made) if made.isdigit() else year, r.get("overview") or "")
+            except Exception:  # noqa: BLE001 - only a tooltip
+                log.debug("poster plot", exc_info=True)
+        t = threading.Thread(target=work, name="poster-plot", daemon=True)
+        t.start()
+
+        def poll():
+            if t.is_alive():
+                QTimer.singleShot(200, poll)
+            elif box.get("r"):
+                plots[key] = box["r"]
+                show()
+            else:
+                plots.pop(key, None)                             # tried again the next time
+        QTimer.singleShot(200, poll)
+
     def _load_poster(self, name, year, kind, target=None):
         target = target if target is not None else self.rip_poster
+        self._poster_plot(target, name, year, kind)
         from discrip import series
         from discrip.naming import safe_name
         key = self.cfg.tmdb.api_key
@@ -3332,6 +3429,8 @@ class MainWindow(QMainWindow):
                 return
 
     def _play_row(self, row: int):
+        if row in self._folded or time.monotonic() - self._season_opened < 0.6:
+            return                                            # a double click on a season only opens it
         item = self.queue_table.item(row, 0)
         job = self.queue.get(item.data(Qt.UserRole)) if item else None
         from discrip.jobqueue import find_moved
@@ -3868,6 +3967,18 @@ class MainWindow(QMainWindow):
         self.queue_older_btn.toggled.connect(lambda _on: self._filter_queue())
         self.queue_older_btn.setVisible(False)
         bar.addWidget(self.queue_older_btn)
+        self.queue_seasons_btn = QPushButton("Season on one line")
+        self.queue_seasons_btn.setCheckable(True)
+        self.queue_seasons_btn.setChecked(self.cfg.behavior.season_on_one_line)
+        self.queue_seasons_btn.setToolTip("Show a season's encodes as one line, like \"Firefly season 1: 9 of 14 "
+                                          "done\". Click the line to see its episodes, and the first one's name to "
+                                          "close it again.")
+        self.queue_seasons_btn.toggled.connect(self.set_season_on_one_line)
+        bar.addWidget(self.queue_seasons_btn)
+        self._folded: dict = {}          # row of a season on one line -> all its rows
+        self._season_rows: dict = {}     # the first row of each season -> which season
+        self._open_seasons: set = set()  # opened by you
+        self._season_opened = 0.0
         self._queue_rows: list = []      # what each row shows now: (job id, cells, colour, tips)
         self._queue_hidden: list = []
         self._raw_sizes: dict = {}       # job id -> size of a rip that can't change any more
@@ -3896,8 +4007,46 @@ class MainWindow(QMainWindow):
         tips[1] += sure_tip(j)
         return cells, STATUS_COLORS.get(j.status, "#000"), tuple(tips)
 
+    def _season_cells(self, jobs):
+        """The cells of a season on one line: everything added up."""
+        from discrip.gui import newview, seasonrows
+        state = seasonrows.status_of(jobs)
+        sizes = [self._job_sizes(j) for j in jobs]
+        raw, enc = (sum(s[i] or 0 for s in sizes) for i in (0, 1))
+        length = sum(j.expected_duration or 0 for j in jobs)
+        look = [j for j in jobs if j.status != FAILED and (j.flag or j.review)]
+        info = "; ".join([f"{j.label}: {j.error}" for j in jobs if j.status == FAILED][:1]
+                         + ([f"{len(look)} need{'s' if len(look) == 1 else ''} a look"] if look else []))
+        cells = (state, seasonrows.SHUT + seasonrows.line(jobs), newview.fmt_length(length) if length else "",
+                 newview.fmt_size(raw), newview.fmt_size(enc) + ("…" if enc and state == RUNNING else ""),
+                 str(Path(jobs[0].dst).parent), info)
+        tips = ["", "Click to see the episodes", "", "", "", cells[5], cells[6]]
+        return cells, STATUS_COLORS.get(state, "#000"), tuple(tips)
+
+    def _fold_seasons(self, jobs, hidden):
+        """Which rows stand for a whole season now; the other rows of those seasons become hidden."""
+        from discrip.gui import seasonrows
+        self._folded, self._season_rows = {}, {}
+        if not self.cfg.behavior.season_on_one_line or self.queue_search.text().strip() \
+                or self.queue_filter.currentIndex() > 0:
+            return                                            # you're looking for certain encodes: show them
+        every: dict = {}
+        for r, j in enumerate(jobs):
+            key = seasonrows.season_of(j)
+            if key:
+                every.setdefault((key[0].lower(), key[1]), []).append(r)
+        for first, (key, rows) in seasonrows.seasons(jobs, hidden).items():
+            self._season_rows[first] = key
+            if key not in self._open_seasons:
+                self._folded[first] = every[key]
+                for r in rows[1:]:
+                    hidden[r] = True
+
     def _fill_queue_table(self, jobs):
+        from discrip.gui import seasonrows
         table = self.queue_table
+        hide = self._queue_hides(jobs)
+        self._fold_seasons(jobs, hide)
         if table.rowCount() != len(jobs):
             table.setRowCount(len(jobs))
         rows = self._queue_rows
@@ -3917,6 +4066,10 @@ class MainWindow(QMainWindow):
             else:
                 cache.pop(j.id, None)
                 cells, colour, tips = self._queue_cells(j, running + turn.get(j.id, 0))    # encoded before it
+            if r in self._folded:
+                cells, colour, tips = self._season_cells([jobs[m] for m in self._folded[r]])
+            elif r in self._season_rows:
+                cells = (cells[0], seasonrows.OPEN + cells[1], *cells[2:])
             now = (j.id, cells, colour, tips)
             if rows[r] == now:
                 continue                         # nothing changed in this row
@@ -3937,21 +4090,29 @@ class MainWindow(QMainWindow):
                 if c == 0:
                     it.setForeground(QColor(colour))
                     it.setData(Qt.UserRole, j.id)
-                elif j.status == FAILED:         # the whole row, so it stands out in a long list
+                elif cells[0] == FAILED:         # the whole row, so it stands out in a long list
                     it.setForeground(QColor(colour))
                 else:
                     it.setData(Qt.ForegroundRole, None)
             rows[r] = now
-        self._filter_queue(jobs)
+        hidden = self._queue_hidden
+        del hidden[len(jobs):]
+        hidden.extend([False] * (len(jobs) - len(hidden)))
+        for r, h in enumerate(hide):
+            if h != hidden[r] or table.isRowHidden(r) != h:
+                table.setRowHidden(r, h)
+                hidden[r] = h
 
     def _fold_before(self) -> str:
         """Finished before this time ('YYYY-MM-DD HH:MM:SS', like Job.finished) = folded away."""
         return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - self.FOLD_DAYS * 86400))
 
-    def _filter_queue(self, jobs=None):
-        """Hide the rows the search box, the status menu or the folding leaves out."""
-        jobs = list(self.queue.jobs) if jobs is None else jobs
-        table = self.queue_table
+    def _filter_queue(self):
+        """The search box, the status menu or the folding changed."""
+        self._fill_queue_table(list(self.queue.jobs))
+
+    def _queue_hides(self, jobs) -> list[bool]:
+        """For each row: do the search box, the status menu or the folding leave it out?"""
         text = self.queue_search.text().strip().lower()
         wanted = self.QUEUE_FILTERS[max(0, self.queue_filter.currentIndex())][1]
         before = self._fold_before()
@@ -3961,9 +4122,7 @@ class MainWindow(QMainWindow):
         self.queue_older_btn.setText(f"Show {n_old} older" if not self.queue_older_btn.isChecked()
                                      else f"Hide {n_old} older")
         fold = not self.queue_older_btn.isChecked() and not text
-        hidden = self._queue_hidden
-        del hidden[len(jobs):]
-        hidden.extend([False] * (len(jobs) - len(hidden)))
+        out = []
         for r, j in enumerate(jobs):
             hide = fold and old[r]
             if not hide and wanted == "look":
@@ -3972,9 +4131,8 @@ class MainWindow(QMainWindow):
                 hide = j.status not in wanted
             if not hide and text:
                 hide = all(text not in (v or "").lower() for v in (j.label, j.dst, j.src))
-            if hide != hidden[r] or table.isRowHidden(r) != hide:
-                table.setRowHidden(r, hide)
-                hidden[r] = hide
+            out.append(bool(hide))
+        return out
 
     def _hold_windows(self):
         """While something rips or encodes, ask Windows to wait with a restart (Settings: keep the PC awake)."""
