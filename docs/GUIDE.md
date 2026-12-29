@@ -338,8 +338,10 @@ Three panes, with the buttons along the top (**Rip disc**, **Pause**, **Cancel**
   1× being the disc's normal playing speed), **Time left**, **Re-reads** (episodes where the drive had to
   re-read a bad spot) and **Started**; for the encode **Speed** (frames per second), **Time left**,
   **Size** (*312 → ~820 MB*: written so far and the size it is heading for) and **Started**. Both bars also say
-  how long is left, when it is done and what is happening now; when an encode is finished its bar says that
-  the file is being checked and moved into your library. The status chip at the top
+  how long is left, when it is done and what is happening now. When an encode is finished, its bar starts
+  again from nothing: it names each check with the time it has taken so far, and then fills up while the file
+  is copied into your library (how far, speed, time left). If nothing is copied for 10 seconds it says so, and
+  after 2 minutes it turns red. It is only full, and green, when the file is there. The status chip at the top
   also shows the rip speed. Then the tabs. **Skip for now** and **Stop ripping** only show when the rip bar
   turns red.
 * **This disc** tab: a table of the disc's titles: **Rip** (ticked = ripped), **Title** (*t01*), **Becomes**

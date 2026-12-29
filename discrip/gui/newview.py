@@ -105,7 +105,8 @@ def job_status(job, fraction: float | None = None) -> tuple[str, str]:
     if job.status == RUNNING and getattr(job, "stage", "") in ("encoded", "checking"):
         return "Checking the file", "now"
     if job.status == RUNNING and getattr(job, "stage", "") == "moving":
-        return "Moving to the library", "now"
+        at = job.step.fraction if getattr(job, "step", None) else None
+        return "Moving to the library" + (f" {at * 100:.0f}%" if at is not None else ""), "now"
     if job.status == RUNNING:
         return (f"Encoding {fraction * 100:.0f}%" if fraction is not None else "Encoding"), "now"
     if job.status == "held":

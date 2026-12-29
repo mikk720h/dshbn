@@ -22,6 +22,7 @@ from discrip import handbrake, proc, tracknames, verify
 from discrip.config import Config
 from discrip.logsetup import log
 from discrip.naming import long_path, unique_path
+from discrip.step import Step, copy
 from discrip.tools import Toolset
 
 PENDING, RUNNING, DONE, FAILED, HELD = "pending", "running", "done", "failed", "held"
@@ -81,6 +82,7 @@ class Job:
     started: str = ""             # when the encode began (for "encoded in 18 min")
     finished: str = ""
     progress: float = 0.0         # not persisted meaningfully; for UIs
+    step = None                   # step.Step: what is done with the encoded file right now (not a field: never saved)
 
 
 class EncodeQueue:
@@ -586,14 +588,20 @@ MOVE_WAIT = 30.0               # seconds before the 2nd try; doubled each time
 
 
 def into_library(work: Path, dst: Path, stopping: Callable[[], bool] = lambda: False,
-                 wait: float = MOVE_WAIT) -> Path:
+                 wait: float = MOVE_WAIT, *, job: Job | None = None) -> Path:
     """Move the checked encode to its place in the library. On the same drive it is a rename; to another
     drive it is copied as '<name>.part' first (a file Jellyfin ignores) and renamed when complete, so
     the library only ever has whole files. Tried again a few times if the library can't be reached.
-    Returns the file's place (' - 2' added if the name was taken)."""
+    Returns the file's place (' - 2' added if the name was taken). `job.step` tells how far the copy is."""
+    def told(size: int = 0) -> Step:
+        step = Step("Copying to library" if size else "Moving it into your library", size)
+        if job is not None:
+            job.step = step
+        return step
     for attempt in range(1, MOVE_TRIES + 1):
         target = unique_path(long_path(dst))
         part = target.with_name(target.name + ".part")
+        step = told()
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             try:
@@ -602,7 +610,8 @@ def into_library(work: Path, dst: Path, stopping: Callable[[], bool] = lambda: F
             except OSError:
                 pass                                   # another drive: copy it over
             try:
-                shutil.copyfile(work, part)
+                step = told(work.stat().st_size)
+                copy(work, part, step)
                 os.replace(part, target)
             except BaseException:
                 part.unlink(missing_ok=True)
@@ -622,6 +631,7 @@ def into_library(work: Path, dst: Path, stopping: Callable[[], bool] = lambda: F
                               f"in {work} and Retry puts it there without encoding it again") from exc
             pause = wait * 2 ** (attempt - 1)
             log.warning("Could not reach %s (%s); trying again in %.0f s", dst.parent, exc, pause)
+            step.text, step.retry_at = "The library doesn't answer", time.time() + pause
             end = time.monotonic() + pause
             while time.monotonic() < end and not stopping():
                 time.sleep(min(1.0, pause))
@@ -638,10 +648,14 @@ def finish_job(job: Job, cfg: Config, tools: Toolset, shared: Callable[[Job], bo
             queue.update(job, stage=name)
         else:
             job.stage = name
+
+    def doing(text: str) -> None:
+        job.step = Step(text)
     src, work = Path(job.src), Path(job.work)
     if not work.is_file():
         raise handbrake.HandBrakeError(f"the encoded file is gone: {work}")
     langs = cfg.languages.with_extra(job.extra_languages)
+    doing("Checking its length and tracks")
     stage("checking")
     tolerance = max(5.0, (job.expected_duration or 0) * 0.005)
     try:
@@ -653,6 +667,7 @@ def finish_job(job: Job, cfg: Config, tools: Toolset, shared: Callable[[Job], bo
         raise verify.VerifyError(f"{exc} (kept as {bad})") from exc
     if cfg.behavior.check_playback:                    # plays at the start, middle and end?
         from discrip import playcheck
+        doing("Checking that it plays")
         probed = verify.probe(work, tools.mkvmerge, tools.ffprobe)    # the file's own length, not the disc's
         bad_at = playcheck.check_plays(work, (probed.duration if probed else None) or job.expected_duration)
         if bad_at:
@@ -661,19 +676,21 @@ def finish_job(job: Job, cfg: Config, tools: Toolset, shared: Callable[[Job], bo
             raise verify.VerifyError(f"{Path(job.dst).name} shows no picture at {', '.join(bad_at)} (kept as "
                                      f"{broken}; the raw rip is kept: Retry encodes it again)")
     danish = cfg.behavior.danish_track_names
+    doing("Naming its tracks")
     tracknames.name_audio_tracks(tools.mkvmerge, work, job.original_language, danish)   # "English AAC 5.1 (dub)"
     if job.title_tag:
         tracknames.set_file_title(tools.mkvmerge, work, job.title_tag)
     if cfg.languages.drop_warning_line and job.kind in ("movie", "episode"):    # "This film contains violence"
         from discrip import warnline
         warnline.drop_warnings(tools.mkvmerge, work)
+    doing("Checking its subtitles")
     counts = _subtitle_lines(tools, work, job)
     if job.subtitle_tracks:                                # a subtitle picked on purpose: make sure it has lines
         _check_subtitles_not_empty(job, counts, work, Path(job.dst).name)
     tracknames.name_subtitles(tools.mkvmerge, work, counts, danish)
     stage("moving")
     dst = Path(job.move_to or job.dst)
-    target = into_library(work, dst, stopping)
+    target = into_library(work, dst, stopping, job=job)
     if target != dst:
         log.warning("%s already exists; wrote %s instead", dst.name, target.name)
     if queue is not None:
@@ -885,6 +902,7 @@ class EncodeWorker(threading.Thread):
             try:
                 self._finish(job)
             finally:
+                job.step = None
                 self.checking = None
                 self._to_check.task_done()
                 with self.queue._changed:

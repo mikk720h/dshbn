@@ -237,8 +237,54 @@ poll_interval_seconds = 2
             self.win.queue.update(job, stage=stage)
             self.win.refresh_queue()
             self.assertEqual(bar.format(), f"Encoded  —  now: {said}")
+            self.assertEqual(bar.value(), 0)                             # a full bar would look finished
         self.assertEqual(stats["Speed"].text(), "–")
         self.assertNotIn("#2e9d42", bar.styleSheet())                    # not green before it is in the library
+
+    def test_the_copy_into_the_library_is_shown(self):
+        from discrip.jobqueue import DONE, RUNNING, Job
+        from discrip.step import Step
+        self.win.worker.stop()
+        self.win.worker.join(5)
+        bar, stats, now = self.win.enc_bar, self.win.enc_stats.values, [0.0]
+        job = self.win.queue.add(Job("a.mkv", "A.mkv", "p.json", "P", label="A film"))
+        self.win.queue.update(job, status=RUNNING, stage="checking", started="2026-12-29 21:16:09")
+        self.win._enc_moved = (job.id, 1.0, -10_000.0)                   # the encode's last sign of life
+        self.win.worker.checking = job
+        job.step = Step("Checking that it plays", clock=lambda: now[0])
+        now[0] = 42
+        self.win.refresh_queue()
+        self.assertEqual((bar.format(), bar.value()),
+                         ("Encoded  —  now: Checking that it plays (00:42 so far)", 0))
+        self.assertEqual(self.win._stuck_why(), "")                      # HandBrake is done, not stuck
+        self.win.queue.update(job, stage="moving")
+        job.step = step = Step("Copying to library", 10_000_000_000, clock=lambda: now[0])
+        for _ in range(40):
+            now[0] += 1
+            step.add(100_000_000)
+        self.win._tick_step()
+        self.assertRegex(bar.format(), r"^40\.0%  —  about 0?1:00 left \(done around \d\d:\d\d\)  Copying to library$")
+        self.assertEqual(bar.value(), 400)
+        self.assertEqual([stats[k].text() for k in ("Speed", "Size")], ["100 MB/s", "4.0 of 10.0 GB"])
+        now[0] += 35
+        self.win._tick_step()
+        self.assertEqual(bar.format(), "40.0%  —  waiting for the library, nothing copied for 00:35")
+        self.assertEqual(self.win._stuck_why(), "")
+        now[0] += 100
+        self.assertIn("Copying into your library looks stuck", self.win._stuck_why())
+        step.add(6_000_000_000)
+        self.win.refresh_queue()
+        self.assertTrue(bar.format().startswith("99.9%"))
+        self.assertLess(bar.value(), 1000)
+        self.assertNotIn("#2e9d42", bar.styleSheet())
+        step.text, step.retry_at = "The library doesn't answer", 0
+        self.win._tick_step()
+        self.assertIn("The library doesn't answer, trying again at", bar.format())
+        job.step = self.win.worker.checking = None
+        self.win.queue.update(job, status=DONE, stage="")
+        self.win.refresh_queue()
+        self.assertEqual((bar.format(), bar.value()), ("Done", 1000))
+        self.assertIn("#2e9d42", bar.styleSheet())
 
     def test_queue_buttons(self):
         from discrip.jobqueue import FAILED, Job

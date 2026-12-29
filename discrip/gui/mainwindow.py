@@ -261,6 +261,9 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         self.queue_timer = QTimer(self)
         self.queue_timer.timeout.connect(self.refresh_queue)
         self.queue_timer.start(2000)
+        self.step_timer = QTimer(self)                          # the copy into the library, twice a second
+        self.step_timer.timeout.connect(self._tick_step)
+        self.step_timer.start(500)
         QTimer.singleShot(0, self.poll_drives)
         QTimer.singleShot(8000, self.check_updates)             # at most once a week, quietly
         self._self_update = None                                # a newer DiscRip on GitHub (selfupdate.Update)
@@ -3157,7 +3160,31 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         step = f"Encoding, pass {m.group(1)} of {m.group(2)}" if m else "Encoding"
         return f"{fraction * 100:.1f}%{left}  {step}"
 
-    def _show_encode_step(self, jobs):
+    @staticmethod
+    def _step_text(step) -> str:
+        """The encode bar's text while the finished file is checked or copied: always something that moves."""
+        from discrip.step import QUIET_SECONDS
+        if step.retry_at is not None:
+            return f"{step.text}, trying again at {time.strftime('%H:%M:%S', time.localtime(step.retry_at))}"
+        if step.fraction is None:
+            return f"Encoded  —  now: {step.text} ({fmt_duration(step.so_far())} so far)"
+        pct = f"{min(step.fraction * 100, 99.9):.1f}%"              # 100% only once it is really there
+        if step.quiet() >= QUIET_SECONDS:
+            return (f"{pct}  —  waiting for the library, nothing " +
+                    ("heard" if step.done >= step.total else "copied") + f" for {fmt_duration(step.quiet())}")
+        left = step.left()
+        if left is None or step.done >= step.total:
+            return f"{pct}  —  {step.text}"
+        from datetime import datetime, timedelta
+        end = datetime.now() + timedelta(seconds=left)
+        return f"{pct}  —  about {fmt_duration(left)} left (done around {end:%H:%M})  {step.text}"
+
+    def _tick_step(self):
+        """Between two looks at the queue: only the bar and the numbers under it."""
+        if self.worker and self.worker.current is None and getattr(self.worker.checking, "step", None):
+            self._show_encode_step([self.worker.checking], label=False)
+
+    def _show_encode_step(self, jobs, label=True):
         """The encode bar while HandBrake reports nothing: a new encode starts, it is paused, or the finished
         file is checked and moved. Without this the last encode's 100% stayed there."""
         current = self.worker.current if self.worker else None
@@ -3176,20 +3203,33 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
             job = current
         else:
             self._enc_fraction = ("", None)                      # the next encode starts from nothing
-            job = next((j for j in jobs if j.status == RUNNING and j.stage), None)
+            staged = [j for j in jobs if j.status == RUNNING and j.stage]
+            job = next((j for j in staged if j.step), staged[0] if staged else None)      # the one being worked on
             if job is None:
                 return
-            fraction = 1.0
-            text = "Encoded  —  now: " + {"checking": "Checking the finished file",
-                                          "moving": "Moving it into your library"}.get(job.stage, "Waiting to be checked")
+            self._enc_moved = None                               # HandBrake is done: it can't be stuck
+            step = job.step
+            fraction = (step.fraction or 0.0) if step else 0.0   # never a full bar: that looks finished
+            fraction = min(fraction, 0.999)
+            text = self._step_text(step) if step else "Encoded  —  now: " + {
+                "checking": "Checking the finished file",
+                "moving": "Moving it into your library"}.get(job.stage, "Waiting to be checked")
+            self._enc_stepped = True
         self._mark_done(self.enc_bar, False)
         self.enc_bar.setRange(0, 1000)
         self.enc_bar.setValue(int(fraction * 1000))
         self.enc_bar.setFormat(text)
-        self.enc_label.setText(f"Encoding {job.label}")
+        if label:
+            self.enc_label.setText({"": "Encoding", "moving": "Moving"}.get(job.stage, "Checking") + f" {job.label}")
         self._show_encode_poster(job)
         if hasattr(self, "enc_stats"):
             values = {"Speed": "", "Time left": "", "Started": job.started[11:]}
+            if current is None and step and step.total:
+                from discrip.gui.newview import fmt_speed
+                left = step.left()
+                values |= {"Speed": fmt_speed(step.speed()) if left is not None else "",
+                           "Time left": fmt_duration(left) if left is not None else "",
+                           "Size": f"{step.done / 1e9:.1f} of {step.total / 1e9:.1f} GB"}
             if text == "Starting the encode":
                 values["Size"] = ""
             self.enc_stats.show_values(values)
@@ -3890,6 +3930,11 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
             why.append(f"Ripping looks stuck: no progress for {fmt_duration(now - self._rip_moved[1])}")
         if self._enc_moved and now - self._enc_moved[2] > ENC_STUCK_SECONDS:
             why.append(f"Encoding looks stuck: no progress for {fmt_duration(now - self._enc_moved[2])}")
+        from discrip.step import STUCK_SECONDS
+        step = getattr(self.worker.checking, "step", None) if self.worker else None
+        if step and step.quiet() > STUCK_SECONDS:
+            why.append(f"Copying into your library looks stuck: nothing copied for {fmt_duration(step.quiet())}. "
+                       "Is the library drive on and connected?")
         return "\n".join(why)
 
     def _check_suspect_jobs(self, jobs):
@@ -5100,13 +5145,14 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
             self._enc_moved = None
             pending = sum(j.status == PENDING for j in jobs)
             self.enc_label.setText(f"Encoding: idle" + (f" ({pending} waiting)" if pending else ""))
-            all_done = not pending and self.enc_bar.value() > 0 and any(j.status == DONE for j in jobs)
+            stepped, self._enc_stepped = getattr(self, "_enc_stepped", False), False
+            all_done = not pending and (self.enc_bar.value() > 0 or stepped) and any(j.status == DONE for j in jobs)
             if all_done:                    # everything encoded: a full, green bar
                 self.enc_bar.setRange(0, 1000)
                 self.enc_bar.setValue(1000)
                 self.enc_bar.setFormat("Done")
                 self._mark_done(self.enc_bar, True)
-            elif self.enc_bar.value() >= 1000 or not pending:
+            elif self.enc_bar.value() >= 1000 or stepped or not pending:
                 self._mark_done(self.enc_bar, False)
                 self.enc_bar.setValue(0)
                 self.enc_bar.setFormat("")

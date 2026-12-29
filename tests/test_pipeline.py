@@ -4,6 +4,7 @@ import tempfile
 import threading
 import time
 import unittest
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -338,7 +339,9 @@ class WorkerTests(Base):
             parts.append(Path(a).name)
             return real(a, b)
         with mock.patch.object(jobqueue.os, "replace", side_effect=other_drive):
-            out = jobqueue.into_library(work, dst)
+            out = jobqueue.into_library(work, dst, job=(job := Job("a", str(dst), "p", "n")))
+        self.assertEqual((job.step.done, job.step.total), (3, 3))              # the window can show how far it is
+        self.assertNotIn("step", asdict(job))                                  # and it isn't saved
         self.assertEqual((out, out.read_bytes(), work.exists(), parts), (dst, b"abc", False, ["A.mkv.part"]))
 
     def test_library_away_for_a_moment_is_tried_again(self):
