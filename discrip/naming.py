@@ -14,9 +14,11 @@ _NOISE = re.compile(
     r"[\s_.,-]+(?:DISC|DISK|D)[\s_.-]?\d+$"
     r"|[\s_.,-]+(?:BLU[\s_.-]?RAY|BLURAY|BD|BD25|BD50|BD66|BD100|DVD|DVD5|DVD9|UHD|4K|HD|3D|2D"
     r"|WW|EU|EUR|EURO|EUROPE|UK|US|USA|DK|NORDIC|SCANDINAVIAN|SCAN|SCN|NTSC|PAL|WS|FS|R1|R2|R4|RA|RB|RC|SE"
-    r"|GBR|DES|DEU|GER|FRA|ESP|ITA|NLD|SWE|NOR|DAN|ENG|JPN|AUS)$",
+    r"|GBR|DES|DEU|GER|FRA|ESP|ITA|NLD|SWE|NOR|DAN|ENG|JPN|AUS"
+    r"|G5\d)$",                     # Universal's code for the countries a disc is for: 'THE_WORLDS_END_G55'
     re.IGNORECASE,
 )
+_CODE_WORD = re.compile(r"(?=.*\d)(?=.*[^\W\d_])[^\W_]{2,}")
 _SMALL_WORDS = {"a", "an", "and", "as", "at", "but", "by", "for", "in", "nor", "of", "on", "or",
                 "the", "to", "vs", "via", "with", "from"}
 _ROMAN = re.compile(r"^(?=[ivxlcdm]+$)m{0,3}(cm|cd|d?c{0,3})(xc|xl|l?x{0,3})(ix|iv|v?i{0,3})$", re.IGNORECASE)
@@ -37,6 +39,13 @@ def clean_label(label: str) -> str:
     if s.isupper() or s.islower():
         s = title_case(s)
     return s
+
+
+def without_code(name: str) -> str:
+    """The name without a last word of letters and digits, which is often the maker's code and not part of the title
+    ('The Worlds End X7' -> 'The Worlds End'); '' when there is none. Only a lookup can say if that is right."""
+    words = name.split()
+    return " ".join(words[:-1]) if len(words) > 1 and _CODE_WORD.fullmatch(words[-1]) else ""
 
 
 def label_initials(label: str) -> str:

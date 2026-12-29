@@ -85,14 +85,38 @@ def _film_fits(cfg, label: str, title, fetch=None) -> str:
     return ""
 
 
+def _of_the_series(label: str, session) -> bool:
+    """The disc's name points to the series being ripped, or to a disc of some set."""
+    labels = [d.get("label", "") for d in session.discs.values()]
+    return bool(series.same_box(label, labels, session.show) or series.DISC_OF_A_SET_RE.search(label)
+                or any(series.same_show(v, session.show) for v in series.show_variants(label)))
+
+
+def maybe_film(cfg, sc, session, guess: ModeGuess) -> ModeGuess:
+    """Three extras of one length were enough for "series" without asking while a series is being ripped. Not when the
+    disc has another name and a title as long as a film that isn't its episodes in one: then you are asked."""
+    if guess.mode != "series" or guess.confirm or sc.db or _of_the_series(sc.label or "", session):
+        return guess
+    from discrip.titlepick import find_play_all
+    eps = series.episode_candidates(sc.info, cfg.series)
+    film = max(sc.info.titles, key=lambda t: t.duration, default=None)
+    if film is None or film in eps or film.duration < FEATURE_MIN or film.id in find_play_all(sc.info.titles):
+        return guess
+    if film.segments and all(t.segments for t in eps):               # a Blu-ray: its clips say what a title holds
+        if any(set(t.segments) & set(film.segments) for t in eps):
+            return guess
+    elif series._feature_title(sc.info, eps, cfg.series) is None:    # a DVD: only the lengths do
+        return guess
+    return ModeGuess("movie", True, f"title {film.id} ({film.duration // 60} min) is as long as a film and "
+                                    f"'{sc.label}' isn't one of {session.show}'s discs")
+
+
 def film_meanwhile(cfg, sc, session, fetch=None) -> ModeGuess | None:
     """A film put in while a series is being ripped (Ernest & Celestine during Lost): the disc's own name is a film
     as long as one of its long titles, and nothing in the name points to the series. Without this its extras and
     angles are counted as episodes. None when that isn't sure."""
     label = sc.label or ""
-    labels = [d.get("label", "") for d in session.discs.values()]
-    if sc.db or series.same_box(label, labels, session.show) or series.DISC_OF_A_SET_RE.search(label) \
-            or any(series.same_show(v, session.show) for v in series.show_variants(label)):
+    if sc.db or _of_the_series(label, session):
         return None
     angles = other_angles(sc.info.titles)
     extras = long_extras(sc.info.titles, cfg.languages)
