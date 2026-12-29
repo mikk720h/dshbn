@@ -4431,7 +4431,8 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
                 return
             if job is not None:
                 self.queue.update(job, danish=result, danish_why="")
-            made = "from OpenSubtitles.com" if result == opensubs.ADDED else "translated by a machine from the English ones"
+            made = {opensubs.ADDED: "from OpenSubtitles.com", opensubs.FILLED: "from OpenSubtitles.com (talk they lacked is "
+                    "translated by a machine)"}.get(result, "translated by a machine from the English ones")
             QMessageBox.information(self, title, f"{path.name} has Danish subtitles now, {made}, in a file "
                                                  "beside it. Jellyfin shows them after its next library scan.")
         self._background(f"Looking for Danish subtitles for {path.name}…", work, done, status)
@@ -4886,6 +4887,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         if j.danish and j.status != FAILED:
             words = {"due": "Danish subtitles are looked for " + ("now" if j.status == DONE else "after the encode"),
                      "added": "Danish subtitles from OpenSubtitles.com",
+                     "filled": "Danish subtitles from OpenSubtitles.com, missing lines machine translated",
                      "machine": "Danish subtitles, machine translated"}.get(j.danish, f"no Danish subtitles: {j.danish_why}")
             info = "; ".join(x for x in (info, words) if x)
         if j.status == PENDING and j.away:

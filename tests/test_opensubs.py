@@ -85,9 +85,25 @@ class FitTests(unittest.TestCase):
         cues = opensubs.read_srt("\ufeff1\r\n00:00:01,000 --> 00:00:02,500\r\n<i>Hej</i>\r\ndu\r\n\r\n2\r\n"
                                  "00:01:00,000 --> 00:01:01,000\r\nFarvel\r\n")
         self.assertEqual(cues[0], (1.0, 2.5, "<i>Hej</i>\ndu"))
-        self.assertEqual(opensubs.placed_srt(cues, opensubs.Fit(1.0, -10.0, 1, True)),
+        self.assertEqual(opensubs.write_srt(opensubs.placed(cues, opensubs.Fit(1.0, -10.0, 1, True))),
                          "1\n00:00:50,000 --> 00:00:51,000\nFarvel\n")
         self.assertEqual(opensubs.decode("æøå".encode("cp1252")), "æøå")
+        self.assertEqual(opensubs.decode("Celestine\u0092 æ".encode()), "Celestine’ æ")
+
+    def test_lines_stay_long_enough(self):
+        got = opensubs.long_enough([(1.0, 1.36, "Men..."), (5.0, 5.4, "Nej"), (5.7, 9, "x" * 20), (20, 20.5, "y" * 51)])
+        self.assertEqual([round(b, 2) for _, b, _ in got], [2.0, 5.66, 9, 23])
+        # moving b to the disc's 10.0 would leave only 0.4 s for a: b keeps its own start
+        self.assertEqual(opensubs.on_the_disc_lines([(9.6, 10.3, "a"), (10.4, 12, "b")], [9.6, 10.0])[1][0], 10.4)
+
+    def test_talk_that_is_missing(self):
+        ref = [float(t) for t in range(0, 300, 5)]
+        lines = [(t, t + 2, "x") for t in ref if not 100 <= t <= 150]
+        self.assertEqual(opensubs.gaps(lines, ref), [(97.0, 155.0)])
+        self.assertEqual(opensubs.gaps([(t, t + 2, "x") for t in ref], ref), [])
+        self.assertEqual(opensubs.spoken("[growls]"), "")
+        self.assertEqual(opensubs.spoken("(sighs)\nJOHN: Hi there"), "Hi there")
+        self.assertEqual(opensubs.spoken("♪ Hungry bear ♪"), "Hungry bear")
 
 
     def test_the_lines_get_the_disc_s_moments(self):
@@ -210,6 +226,20 @@ class FileTests(unittest.TestCase):
         self.assertTrue(cues[0][2].startswith("oversat "))
         with self.assertRaises(opensubs.AlreadyThere):
             self.add(wrong, film)
+
+    def test_a_song_without_danish_is_translated(self):
+        lines = [t for t in translated(self.ref, 2) if not 3000 < t < 3100]
+        fake, film = FakeSite({2: srt(lines)}), self.film()
+        self.assertEqual(self.add(fake, film), opensubs.FILLED)
+        cues = opensubs.read_srt(film.with_name("Alien (1979).da.srt").read_text(encoding="utf-8"))
+        extra = [c for c in cues if c[2].startswith("oversat")]
+        self.assertGreater(len(extra), 5)
+        self.assertTrue(all(2990 < c[0] < 3110 for c in extra))
+
+    def test_the_best_of_them_is_taken(self):
+        holes = [t for t in translated(self.ref, 2) if not 3000 < t < 3100]
+        film = self.film()
+        self.assertEqual(self.add(FakeSite({1: srt(holes), 2: srt(translated(self.ref, 4))}), film), opensubs.ADDED)
 
     def test_without_a_key_or_with_a_wrong_one(self):
         fake = FakeSite({1: srt(self.ref)})

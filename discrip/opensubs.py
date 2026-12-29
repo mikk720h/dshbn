@@ -41,7 +41,8 @@ PASSWORD_FILE = "opensubtitles-password.bin"
 TRIES = 3                      # subtitles fetched for one file at most: each counts towards the day's limit
 AGAIN = 30 * 60                # seconds before another try when the site can't be reached
 AGAIN_KEY = 6 * 3600           # ... when it refuses the key or the login
-DUE, ADDED, MACHINE, NONE = "due", "added", "machine", "none"      # Job.danish
+DUE, ADDED, FILLED, MACHINE, NONE = "due", "added", "filled", "machine", "none"      # Job.danish
+GOOD = 0.85                    # so many lines that fit, and nothing missing: the other subtitles aren't tried
 
 
 class SubsError(Exception):
@@ -187,7 +188,7 @@ def read_srt(text: str) -> list[tuple[float, float, str]]:
 
 def on_the_disc_lines(cues: list[tuple[float, float, str]], ref: list[float]) -> list[tuple[float, float, str]]:
     """Each line that comes close to one of the disc's lines starts exactly with it. A disc's line is given to the
-    nearest line only, and no line changes places with its neighbour or runs into it."""
+    nearest line only, and no line changes places with its neighbour, runs into it or cuts it too short."""
     ref = sorted(ref)
     wanted: dict[int, tuple[float, int]] = {}               # disc line -> (how far off, which of cues)
     for n, (a, _, _) in enumerate(cues):
@@ -199,7 +200,9 @@ def on_the_disc_lines(cues: list[tuple[float, float, str]], ref: list[float]) ->
     out: list[tuple[float, float, str]] = []
     for n, (a, b, w) in enumerate(cues):
         at = start.get(n, a)
-        if (out and at <= out[-1][0]) or at >= b:
+        if out and (at <= out[-1][0] or (at < a and at - out[-1][0] < min(SHORTEST, a - out[-1][0]))):
+            at = a                                           # the line before it would flash by
+        if at >= b:
             at = a
         if out and a >= cues[n - 1][1] and out[-1][1] > at:  # they didn't overlap before
             out[-1] = (out[-1][0], max(out[-1][0] + 0.3, at - 0.04), out[-1][2])
@@ -207,19 +210,63 @@ def on_the_disc_lines(cues: list[tuple[float, float, str]], ref: list[float]) ->
     return out
 
 
-def placed_srt(cues: list[tuple[float, float, str]], f: Fit, ref: list[float] = ()) -> str:
-    moved = on_the_disc_lines([(a * f.scale + f.offset, b * f.scale + f.offset, w) for a, b, w in cues], list(ref))
-    return "\n".join(f"{n}\n{_clock(a)} --> {_clock(b)}\n{w}\n"
-                     for n, (a, b, w) in enumerate((c for c in moved if c[1] > 0), 1))
+SHORTEST = 1.0                 # seconds every line stays, when there is room ...
+READ = 17                      # ... and longer for long ones: letters read in a second
+
+
+def long_enough(cues: list[tuple[float, float, str]]) -> list[tuple[float, float, str]]:
+    """A line that is gone before it can be read stays longer, but never into the next one."""
+    out = []
+    for n, (a, b, w) in enumerate(cues):
+        need = min(7.0, max(SHORTEST, len(re.sub(r"<[^>]+>|\s+", " ", w).strip()) / READ))
+        room = cues[n + 1][0] - 0.04 if n + 1 < len(cues) else a + need
+        out.append((a, max(b, min(a + need, room)), w))
+    return out
+
+
+def placed(cues: list[tuple[float, float, str]], f: Fit, ref: list[float] = ()) -> list[tuple[float, float, str]]:
+    moved = [(a * f.scale + f.offset, b * f.scale + f.offset, w) for a, b, w in cues]
+    return long_enough([c for c in on_the_disc_lines(moved, list(ref)) if c[1] > 0])
+
+
+def write_srt(cues: list[tuple[float, float, str]]) -> str:
+    return "\n".join(f"{n}\n{_clock(a)} --> {_clock(b)}\n{w}\n" for n, (a, b, w) in enumerate(cues, 1))
+
+
+GAP, GAP_LINES = 45.0, 6       # so long without a Danish line while the disc has this many: is talk missing?
+
+
+def gaps(cues: list[tuple[float, float, str]], ref: list[float]) -> list[tuple[float, float]]:
+    """The stretches where the disc has lines and the Danish has none."""
+    ref, out, end = sorted(ref), [], 0.0
+    for a, b in [*((c[0], c[1]) for c in cues), (max(ref, default=0.0) + 1, 0.0)]:
+        if a - end >= GAP and bisect.bisect_left(ref, a - NEAR) - bisect.bisect_right(ref, end + NEAR) >= GAP_LINES:
+            out.append((end, a))
+        end = max(end, b)
+    return out
+
+
+def spoken(text: str) -> str:
+    """A line without its sound descriptions, notes and names: "[growls]" -> "", "JOHN: Hi" -> "Hi"."""
+    text = re.sub(r"\[[^\]]*\]?|\([^)]*\)?|[♪♫#*]", " ", text)
+    text = re.sub(r"(?m)^(\s*-?\s*)[A-Z][A-Z .'\d]+:", r"\1", text)
+    text = "\n".join(" ".join(x.split()) for x in text.splitlines())
+    return "\n".join(x for x in text.splitlines() if len(re.findall(r"[^\W\d_]", x)) >= 2)
+
+
+_LOST = {c: bytes([c]).decode("cp1252", "ignore") or None for c in range(0x80, 0xA0)}
 
 
 def decode(data: bytes) -> str:
     for enc in ("utf-8-sig", "cp1252"):
         try:
-            return data.decode(enc)
+            text = data.decode(enc)
+            break
         except UnicodeDecodeError:
             pass
-    return data.decode("latin-1")
+    else:
+        text = data.decode("latin-1")
+    return text.translate(_LOST)           # apostrophes and quotes someone saved with the wrong alphabet
 
 
 # --------------------------------------------------------------------------- the finished file
@@ -417,15 +464,15 @@ def _write(film: Path, out: Path, text: str) -> None:
 
 def add_danish(cfg, tools, path: Path, kind: str, disc_kind: str = "", progress=None, site: Site | None = None,
                fetch=None) -> str:
-    """Danish subtitles beside `path`: ADDED (made by a person, from OpenSubtitles.com) or MACHINE (the English ones
+    """Danish subtitles beside `path`: ADDED (made by a person, from OpenSubtitles.com), FILLED
+    (the same, with talk it lacked translated) or MACHINE (the English ones
     translated, when none fits). SubsError when neither can be had, NotNow when it has to wait."""
     say = progress or (lambda text: None)
-    path, mkvmerge = Path(path), tools.mkvmerge
+    path = Path(path)
     why = "there is no OpenSubtitles.com key in Settings"
     if ready(cfg):
         try:
-            find_made(site or site_for(cfg, fetch), mkvmerge, path, kind, disc_kind, say)
-            return ADDED
+            return find_made(cfg, tools, site or site_for(cfg, fetch), path, kind, disc_kind, say, fetch)
         except AlreadyThere:
             raise
         except (SubsError, Refused) as exc:
@@ -449,20 +496,8 @@ def translate_english(cfg, tools, path: Path, say, fetch=None) -> Path:
     try:
         if has_danish(tools.mkvmerge, path):
             raise AlreadyThere("it has Danish subtitles already")
-        forced = {t["id"] for t in subcheck.subtitle_tracks(tools.mkvmerge, path)
-                  if t.get("properties", {}).get("forced_track")}
-        english = [t for t in tr.tracks(tools.mkvmerge, path) if t.lang == "eng" and t.track_id not in forced]
-        if not english:
-            raise SubsError("the file has no English subtitles")
         with tempfile.TemporaryDirectory(prefix="discrip-danish-") as work:
-            for track in english:
-                say("Reading the English subtitles…")
-                srt = tr.to_srt(tools.mkvmerge, getattr(tools, "subtitleedit", None), path, track, Path(work))
-                cues = tr.parse_srt(decode(srt.read_bytes()))
-                if len(cues) >= FEWEST:
-                    break
-            else:
-                raise SubsError("its English subtitles have too few lines")
+            cues = english_lines(tools, path, Path(work), say)
             done = tr.translate_cues(cues, "eng", "dan", cfg.translate.engine, cfg.translate.deepl_key, fetch,
                                      lambda _f, text: say(text))
     except tr.TranslateError as exc:
@@ -477,9 +512,57 @@ def translate_english(cfg, tools, path: Path, say, fetch=None) -> Path:
     return out
 
 
-def find_made(site: Site, mkvmerge, path: Path, kind: str, disc_kind: str, say) -> Path:
-    """A Danish subtitle from OpenSubtitles.com that fits `path`, put beside it."""
+def english_lines(tools, path: Path, work: Path, say) -> list:
+    """The file's full English subtitle as text ([subtranslate.Cue])."""
+    from discrip import subcheck
+    from discrip import subtranslate as tr
+    forced = {t["id"] for t in subcheck.subtitle_tracks(tools.mkvmerge, path)
+              if t.get("properties", {}).get("forced_track")}
+    english = [t for t in tr.tracks(tools.mkvmerge, path) if t.lang == "eng" and t.track_id not in forced]
+    if not english:
+        raise SubsError("the file has no English subtitles")
+    for track in english:
+        say("Reading the English subtitles…")
+        srt = tr.to_srt(tools.mkvmerge, getattr(tools, "subtitleedit", None), path, track, work)
+        cues = tr.parse_srt(decode(srt.read_bytes()))
+        if len(cues) >= FEWEST:
+            return cues
+    raise SubsError("its English subtitles have too few lines")
+
+
+def fill(cfg, tools, path: Path, cues: list, holes: list[tuple[float, float]], say, fetch=None) -> tuple[list, int]:
+    """(the Danish lines with what is said in `holes` translated from the English, how many lines that is). Holes
+    with only sounds in the English ("[growls]") stay empty. Never stops the rest: the lines as they were."""
+    from discrip import subtranslate as tr
+    try:
+        with tempfile.TemporaryDirectory(prefix="discrip-danish-") as work:
+            english = english_lines(tools, path, Path(work), say)
+        missing = []
+        for a, b in holes:
+            said = []
+            for c in english:
+                start, end = (_seconds(*re.split(r"[:,.]", t)) for t in (c.start, c.end))
+                if start > a + NEAR and end < b and spoken(c.text):
+                    said.append(tr.Cue(c.start, c.end, spoken(c.text)))
+            if len(said) >= GAP_LINES:
+                missing += said
+        if not missing:
+            return cues, 0
+        done = tr.translate_cues(missing, "eng", "dan", cfg.translate.engine, cfg.translate.deepl_key, fetch,
+                                 lambda _f, text: say(text))
+    except Exception as exc:  # noqa: BLE001 - the person's subtitle is still good
+        log.warning("%s: talk may be missing in the Danish subtitles around %s, and it couldn't be translated: %s", path.name,
+                    ", ".join(f"{int(a // 60)}-{int(b // 60)} min" for a, b in holes), exc)
+        return cues, 0
+    extra = [(*(_seconds(*re.split(r"[:,.]", t)) for t in (c.start, c.end)), c.text) for c in done]
+    return sorted([*cues, *extra], key=lambda c: c[0]), len(extra)
+
+
+def find_made(cfg, tools, site: Site, path: Path, kind: str, disc_kind: str, say, fetch=None) -> str:
+    """The Danish subtitle from OpenSubtitles.com that fits `path` best, put beside it: ADDED, or FILLED when talk
+    was missing in it and is translated."""
     from discrip import sublang, subcheck
+    mkvmerge = tools.mkvmerge
     if mkvmerge is None:
         raise SubsError("this needs MKVToolNix")
     try:
@@ -496,24 +579,41 @@ def find_made(site: Site, mkvmerge, path: Path, kind: str, disc_kind: str, say) 
     if len(ref) < FEWEST:
         raise SubsError("OpenSubtitles.com has Danish subtitles, but the file has no subtitles of its own to check "
                         "their timing against")
-    why = ""
+    why, best = "", None
     for n, a in enumerate(found[:TRIES], 1):
         say(f"Trying subtitle {n} of {min(len(found), TRIES)}…")
-        cues = read_srt(site.download(a["files"][0]["file_id"]))
+        try:
+            cues = read_srt(site.download(a["files"][0]["file_id"]))
+        except NotNow as exc:
+            if best is None:
+                raise
+            log.info("%s: no more subtitles tried: %s", path.name, exc)
+            break
+        name = a.get("release") or "?"
         guess = sublang.guess_language(" ".join(w for _, _, w in cues))
-        if guess.sure and guess.lang != "dan":
-            why = "it isn't Danish"
-        else:
-            f = fit([c[0] for c in cues], ref)
-            if f.ok:
-                out = path.with_name(path.stem + ".da.srt")
-                _write(path, out, placed_srt(cues, f, ref))
-                log.info("%s: Danish subtitles from OpenSubtitles.com put beside it (%.0f%% of the lines start with the "
-                         "disc's; moved %+.1f s, stretched x%.4f)", path.name, f.hits * 100, f.offset, f.scale)
-                return out
-            why = f.why
-        log.info("%s: Danish subtitle \"%s\" isn't used: %s", path.name, a.get("release") or "?", why)
-    raise SubsError(f"none of the {min(len(found), TRIES)} Danish subtitles tried fits this version (the last one: {why})")
+        f = fit([c[0] for c in cues], ref)
+        if guess.sure and guess.lang != "dan" or not f.ok:
+            why = f.why if not f.ok else "it isn't Danish"
+            log.info("%s: Danish subtitle \"%s\" isn't used: %s", path.name, name, why)
+            continue
+        lines = placed(cues, f, ref)
+        holes = gaps(lines, ref)
+        log.info("%s: Danish subtitle \"%s\" (number %s) fits: %.0f%% of the lines start with the disc's; moved %+.1f s, "
+                 "stretched x%.4f; %d stretches without Danish", path.name, name, a["files"][0]["file_id"], f.hits * 100,
+                 f.offset, f.scale, len(holes))
+        score = f.hits - 0.02 * len(holes)
+        if best is None or score > best[0]:
+            best = (score, name, lines, holes)
+        if f.hits >= GOOD and not holes:
+            break                                               # no need to fetch another
+    if best is None:
+        raise SubsError(f"none of the {min(len(found), TRIES)} Danish subtitles tried fits this version (the last one: {why})")
+    _, name, lines, holes = best
+    lines, filled = fill(cfg, tools, path, lines, holes, say, fetch) if holes else (lines, 0)
+    _write(path, path.with_name(path.stem + ".da.srt"), write_srt(lines))
+    log.info("%s: Danish subtitle \"%s\" from OpenSubtitles.com put beside it%s", path.name, name,
+             f", with {filled} lines it lacked translated from the English" if filled else "")
+    return FILLED if filled else ADDED
 
 
 # --------------------------------------------------------------------------- after the encodes
@@ -555,7 +655,8 @@ class Finder:
     def _settle(self, job, why: str = "", state: str = NONE) -> None:
         self.queue.update(job, danish=state, danish_why=why)
         if self.on_result:
-            self.on_result(job, {ADDED: "Danish subtitles are beside it now", MACHINE: "Danish subtitles are beside it "
+            self.on_result(job, {ADDED: "Danish subtitles are beside it now", FILLED: "Danish subtitles "
+                                 "are beside it now; some talk they lacked is translated by a machine", MACHINE: "Danish subtitles are beside it "
                                  "now, translated by a machine: none made by a person was found that fits"}.get(
                                      state, f"No Danish subtitles: {why}"))
 

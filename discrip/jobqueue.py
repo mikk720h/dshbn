@@ -70,7 +70,7 @@ class Job:
     ask_with: list[str] = field(default_factory=list)  # the check wants to ask: are these jobs' names mixed up?
     swapped: list[str] = field(default_factory=list)   # the check gave these jobs each other's names (can be undone)
     swap_told: bool = False       # ... and the window has said so
-    danish: str = ""              # Danish subtitles you asked for (opensubs.py): "due", "added", "machine" (translated), "none"
+    danish: str = ""              # Danish subtitles you asked for (opensubs.py): "due", "added", "filled", "machine" (translated), "none"
     danish_why: str = ""          # ... why there are none
     stage: str = ""               # "encoded" (the encode is done, its checks wait), "checking", "moving"
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])

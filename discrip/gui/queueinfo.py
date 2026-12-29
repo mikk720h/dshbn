@@ -38,7 +38,8 @@ def status_tip(job, *, ahead: int = 0, disc_first: bool = False, paused: bool = 
     if job.status == DONE:
         return "Finished: checked and in your library." + {
             "due": "\nDiscRip looks for Danish subtitles for it.", "added": "\nDanish subtitles from OpenSubtitles.com "
-            "are beside it.", "machine": "\nDanish subtitles translated by a machine are beside it."}.get(getattr(job, "danish", ""), "") + (f"\nDone {job.finished}" if job.finished else "")
+            "are beside it.", "filled": "\nDanish subtitles from OpenSubtitles.com are beside it; "
+            "talk they lacked is machine translated.", "machine": "\nDanish subtitles translated by a machine are beside it."}.get(getattr(job, "danish", ""), "") + (f"\nDone {job.finished}" if job.finished else "")
     if job.status == FAILED:
         return (f"Failed: {job.error or 'no reason given'}\n"
                 "Retry failed tries it again. The Log tab has the details.")
