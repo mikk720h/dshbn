@@ -574,6 +574,10 @@ More about series discs:
   86-minute pilot *Serenity* looks like two episodes (it's twice as long); type `1` and it is one episode,
   so *The Train Job* can be 2 (the DVD order, see *Episode names and titles*). **Renumber in list order**
   numbers every ticked row from **First episode** when you want that instead.
+* **Double check.** Not sure that the ticked titles are the real episodes? The button holds every length against
+  the season's list (a PAL disc plays 4% faster, that is counted in), tries each long title that was left out in
+  an episode's place, and compares their sound and subtitle tracks. It says *Everything fits*, which one to look
+  at, or that the disc can't tell. It changes nothing.
 * **Split into episodes.** A title the disc plays as one episode but IMDb or TMDB count as two or more (a
   double episode, or four episodes in one): select it, set how many episodes next to **Split into** (2 to start
   with, up to 10, and no more than the title has chapters) and press it. It becomes that many rows with the

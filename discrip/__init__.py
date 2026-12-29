@@ -1,3 +1,3 @@
 """DiscRip — MakeMKV + HandBrake automation."""
 
-__version__ = "0.12.4.2"
+__version__ = "0.12.5"

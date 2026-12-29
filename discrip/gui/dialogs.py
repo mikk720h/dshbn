@@ -311,6 +311,12 @@ class EpisodeReviewDialog(QDialog):
         self.tree.itemSelectionChanged.connect(
             lambda: self.one_btn.setEnabled(len(self.tree.selectedItems()) == 2))
         row.addWidget(self.one_btn)
+        self.check_btn = QPushButton("Double check")
+        self.check_btn.setToolTip("Not sure? Checks every ticked title's length against the season's list, whether a "
+                                  "title that was left out fits better, and its sound and subtitle tracks. "
+                                  "It changes nothing")
+        self.check_btn.clicked.connect(self._double_check)
+        row.addWidget(self.check_btn)
         self.split_btn = QPushButton("Split into")
         self.split_btn.setToolTip("IMDb or TMDB count this title as more than one episode? Select it, set how many "
                                   "(2 to 10) and press this: it is ripped once and cut into that many episode files "
@@ -448,6 +454,18 @@ class EpisodeReviewDialog(QDialog):
         runtimes = list(getattr(self.session, "episode_runtimes", None) or [])
         verdict, why = series.one_episode(a, b, self.plans, runtimes)
         QMessageBox.information(self, "One episode?", why)
+
+    def _double_check(self):
+        from discrip import doublecheck
+        self._read_back()
+        r = doublecheck.check(self.plans, getattr(self.session, "episode_runtimes", None) or [],
+                              getattr(self.session, "season", None))
+        box = QMessageBox(self)
+        box.setWindowTitle("Double check")
+        box.setIcon(QMessageBox.Warning if r.verdict == doublecheck.LOOK else QMessageBox.Information)
+        box.setTextFormat(Qt.RichText)
+        box.setText(doublecheck.html(r))
+        box.exec()
 
     def _selected_plan(self):
         items = self.tree.selectedItems()
