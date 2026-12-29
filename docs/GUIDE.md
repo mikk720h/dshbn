@@ -520,6 +520,11 @@ for the film, the longest one is taken after all (see below).
 When a film is on the disc in two angles (often the same film with its opening and end titles in another language),
 angle 1 is taken, as a player does. `discrip rip --title N` takes the other one.
 
+### A film put in while a series is being ripped
+When the disc's name is a film on TMDB or IMDb, and one of its long titles is as long as that film, it is ripped as a
+film without asking, whatever series is on. The series' own discs, and discs that name a season or a disc number,
+stay the series.
+
 ### The film's length, and films on two discs
 Before a film is ripped, its main title is compared with the film's runtime on TMDB (IMDb when TMDB doesn't
 know it):

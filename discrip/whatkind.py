@@ -12,6 +12,7 @@ from discrip import lookup, series
 from discrip.logsetup import log
 from discrip.naming import clean_label
 from discrip.series import ModeGuess
+from discrip.titlepick import FEATURE_MIN, long_extras, other_angles
 
 LONG_PART = 45 * 60              # a mini-series' part is at least this long
 MOST_PARTS = 8                   # and there are no more of them than this
@@ -82,6 +83,30 @@ def _film_fits(cfg, label: str, title, fetch=None) -> str:
     if found and lookup.fits(found.minutes, title.duration):
         return f"the film {found.name} ({found.year or '?'}) is {found.minutes} min, like title {title.id}"
     return ""
+
+
+def film_meanwhile(cfg, sc, session, fetch=None) -> ModeGuess | None:
+    """A film put in while a series is being ripped (Ernest & Celestine during Lost): the disc's own name is a film
+    as long as one of its long titles, and nothing in the name points to the series. Without this its extras and
+    angles are counted as episodes. None when that isn't sure."""
+    label = sc.label or ""
+    labels = [d.get("label", "") for d in session.discs.values()]
+    if sc.db or series.same_box(label, labels, session.show) or series.DISC_OF_A_SET_RE.search(label) \
+            or any(series.same_show(v, session.show) for v in series.show_variants(label)):
+        return None
+    angles = other_angles(sc.info.titles)
+    extras = long_extras(sc.info.titles, cfg.languages)
+    long_titles = sorted((t for t in sc.info.titles if t.duration >= FEATURE_MIN and t.id not in angles),
+                         key=lambda t: (t.id in extras, -t.duration))
+    for t in long_titles[:3]:
+        try:
+            film = _film_fits(cfg, label, t, fetch)
+        except Exception as exc:  # noqa: BLE001 - then you are asked
+            log.info("Film or series? It couldn't be looked up (%s)", exc)
+            return None
+        if film:
+            return ModeGuess("movie", False, film)
+    return None
 
 
 def settle(cfg, info, guess: ModeGuess, season_fits=lambda: None, fetch=None) -> ModeGuess:

@@ -1188,6 +1188,9 @@ def _what_kind(cfg: Config, sc, session, requested: str):
                                name_kind=kind, name_reason=why,
                                session_labels=[d.get("label", "") for d in session.discs.values()] if session else (),
                                show=session.show if session else "")
+    if session is not None and guess.mode == "series" and requested == "auto" and not _unnamed(sc):
+        from discrip import whatkind
+        guess = whatkind.film_meanwhile(cfg, sc, session) or guess
     return guess, short, limit
 
 

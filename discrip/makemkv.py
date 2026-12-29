@@ -344,7 +344,8 @@ def rip_title(tool: Tool, source: str, title: Title, out_dir: Path, min_length: 
                     moved["at"] += gap
                     eta.pause_ended(gap)
                     activity.reset()
-                if not 0 < moved["value"] < 0.999 or now - moved["at"] < PAUSE_AFTER:
+                at_the_start = moved["value"] == 0 and "saving" in f"{state.current_title} {state.current_task}".lower()
+                if not (at_the_start or 0 < moved["value"] < 0.999) or now - moved["at"] < PAUSE_AFTER:
                     continue            # not while MakeMKV opens the disc or finishes the file
                 if not moved["paused"]:
                     log.warning("No progress for %d s at %.1f%%: the drive is re-reading a hard-to-read spot",

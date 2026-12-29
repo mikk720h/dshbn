@@ -45,6 +45,15 @@ class PausedRipTests(unittest.TestCase):
         self.assertEqual(stats["pauses"][0]["at"], 0.25)
         self.assertGreaterEqual(stats["pauses"][0]["seconds"], 2)
 
+    def test_stuck_on_the_first_byte_is_seen_too(self):
+        info = makemkv.disc_info(self.tool, "disc:0", 0)
+        seen = []
+        with mock.patch.object(makemkv, "PAUSE_AFTER", 0.5), \
+                mock.patch.dict(os.environ, {"FAKE_MAKEMKV_PAUSE": "2", "FAKE_MAKEMKV_PAUSE_AT_START": "1"}):
+            makemkv.rip_title(self.tool, "disc:0", info.titles[0], self.dir / "rip", 0,
+                              on_progress=lambda f, s: seen.append((f, s)))
+        self.assertTrue([s for f, s in seen if f == 0 and s.startswith("Drive is re-reading")])
+
     def test_your_pause_is_not_a_hard_to_read_spot(self):
         """Pause pressed mid-rip: MakeMKV is frozen and carries on; no stall warning, nothing recorded."""
         import threading

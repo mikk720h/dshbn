@@ -6,12 +6,14 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from discrip import filmlength, imdb, lookup, shorts
+from discrip import filmlength, imdb, lookup, pipeline, shorts
 from discrip.config import LanguagesConfig
 from discrip.pipeline import missing_audio_languages
 from discrip.robot import AP_AUDIO_CHANNELS, parse_info
+from discrip.series import Session
 from discrip.titlepick import other_films, pick_titles, score_titles
 from tests.helpers import make_config, make_disc, make_title
+from tests.test_green_ideas5 import Tmdb, use
 
 LANGS = LanguagesConfig(audio=["dan", "eng"], subtitles=["dan", "eng"])
 FIXTURE = Path(__file__).parent / "fixtures" / "makemkv-ernest-celestine.txt"
@@ -69,6 +71,35 @@ class AndInTheName(unittest.TestCase):
         cfg = make_config(Path(tempfile.mkdtemp()), tmdb={"api_key": "a" * 32})
         found = lookup.find_movie(cfg, "Ernest and Celestine", 79 * 60 + 21, fetch)
         self.assertEqual((found.name, found.year), ("Ernest & Celestine", 2012))
+
+
+class DuringASeries(unittest.TestCase):
+    """The film put in while Lost is being ripped: its extras and its two angles were counted as episodes."""
+
+    def setUp(self):
+        self.cfg = make_config(Path(tempfile.mkdtemp()), tmdb={"api_key": "a" * 32})
+        info = parse_info(FIXTURE.read_text(encoding="utf-8").splitlines())
+        self.sc = SimpleNamespace(info=info, db=None, label="ERNEST_AND_CELESTINE", lost=False)
+        self.lost = Session("Lost", 2, discs={"A": {"label": "LOST_SEASON2_DISC1"}}, episode_runtimes=[43] * 24)
+
+    def kind(self, session, sc=None):
+        guess, _, _ = pipeline._what_kind(self.cfg, sc or self.sc, session, "auto")
+        return guess.mode, guess.confirm
+
+    def test_the_film_is_known_and_nothing_is_asked(self):
+        use(self, Tmdb(films=[{"id": 1, "title": "Ernest & Celestine", "year": 2012, "min": 80}]))
+        self.assertEqual(self.kind(self.lost), ("movie", False))
+        self.assertEqual(pipeline._something_else(self.cfg, self.sc, self.lost), "the film 'ERNEST_AND_CELESTINE'")
+
+    def test_unknown_or_another_length_is_still_asked(self):
+        use(self, Tmdb(films=[{"id": 1, "title": "Ernest & Celestine", "year": 2012, "min": 130}]))
+        self.assertEqual(self.kind(self.lost), ("series", True))
+
+    def test_the_series_own_disc_stays_the_series(self):
+        use(self, Tmdb(films=[{"id": 1, "title": "Lost", "year": 2012, "min": 80}]))
+        for label in ("LOST", "LOST_SEASON2_DISC2"):
+            self.sc.label = self.sc.info.attrs[32] = label
+            self.assertEqual(self.kind(self.lost)[0], "series")
 
 
 class LongExtraRules(unittest.TestCase):

@@ -270,9 +270,10 @@ def main(argv, inner=False):
         print(f'PRGT:5018,0,"Saving to MKV file"')
         print(f'PRGC:5017,0,"Saving to MKV file"')
         pause = float(os.environ.get("FAKE_MAKEMKV_PAUSE", "0"))    # seconds stuck at 25% (a hard spot)
+        stuck_at = 0 if os.environ.get("FAKE_MAKEMKV_PAUSE_AT_START") else 16384
         for k in range(0, 65537, 16384):
             print(f"PRGV:{k},{k},65536", flush=True)
-            time.sleep(pause if k == 16384 else 0.01)
+            time.sleep(pause if k == stuck_at else 0.01)
         for _ in range(int(os.environ.get("FAKE_MAKEMKV_READ_ERRORS", "0"))):
             print('MSG:2003,0,3,"Error \'Scsi error - MEDIUM ERROR:L-EC UNCORRECTABLE ERROR\' occurred while '
                   'reading \'/BDMV/STREAM/00800.m2ts\' at offset \'1048576\'","%1","x"')
