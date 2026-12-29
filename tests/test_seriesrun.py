@@ -178,6 +178,33 @@ class SeriesButtonTests(unittest.TestCase):
         self.wait(lambda: (win._disc or {}).get("ready"))
         self.assertEqual(len(self.rips()), ripped)
 
+    def reopen(self, updated=True):
+        """Close DiscRip and open it again; what the first look at the drive started."""
+        from discrip.gui.mainwindow import MainWindow
+        self.wait(lambda: not self.win._polling)
+        with mock.patch("PySide6.QtWidgets.QApplication.quit"):
+            self.win.restart_after = updated
+            self.win.shutdown()
+        self.win.deleteLater()
+        with mock.patch.object(MainWindow, "start_rip") as start:
+            self.win = MainWindow(self.cfg)
+            self.wait(lambda: "THE_MATRIX" in self.win.drive_status.text())
+        return start.call_args_list
+
+    def test_an_update_between_two_discs_keeps_the_series_on(self):
+        win = self.win
+        with mock.patch.object(win, "start_rip"):
+            win.series_btn.click()
+        win._disc_done, win._series_follows = "ripped", ("Matador", 1)
+        self.assertEqual(self.reopen(), [])                       # the ripped disc is still in: not again
+        win = self.win
+        self.assertTrue(win.series_on)
+        self.assertEqual(win._series_follows, ("Matador", 1))
+        win._disc_done = ""                                       # it came out, and one went in while DiscRip was closed
+        self.assertEqual(self.reopen(), [mock.call(series_only=True)])
+        self.assertEqual(self.reopen(updated=False), [])          # you closed DiscRip yourself: off
+        self.assertFalse(self.win.series_on)
+
     def press(self, wanted):
         """Answer the box with the button that starts with `wanted`."""
         def ex(box):

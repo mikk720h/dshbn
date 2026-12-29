@@ -281,6 +281,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
             QTimer.singleShot(20000, lambda: __import__("discrip.imdb").imdb.ensure_index(self.cfg.cache_dir))
         self.refresh_queue()
         self.refresh_session()
+        self._series_on_again()
         if start_encoder:
             self.start_encoder()
         self._report_tools()
@@ -2237,6 +2238,11 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
             self._forget_scanned()
         if not (d and (d.has_disc or getattr(d, "state", None) == DRIVE_LOADING)):
             self._disc_done = ""
+        if self._series_waking is not None and d and getattr(d, "state", None) != DRIVE_LOADING:
+            if d.has_disc:
+                self._series_wakes(d)
+            else:
+                self._series_waking = None
         if new is not None and not self.series_disc_in():           # Start a series: it is ripped at once
             self.scan_new_disc(new)
         self._update_disc_spin()
@@ -2688,7 +2694,11 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
             self._scanned_name = getattr(self, "_rip_disc_name", None)
         self._note_disc_done(result)
         self._note_season_done(result)
-        self._finish_rip(result, error)
+        self._finishing_rip = True                       # an update that waits for the rip: not under its messages
+        try:
+            self._finish_rip(result, error)
+        finally:
+            self._finishing_rip = False
         left = self._show_choice.take() if self._show_choice else None
         self._show_choice = None
         self._pending_show_text = ""
@@ -3047,7 +3057,9 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         """Beside the name: which DiscRip this is, and whether GitHub has a newer one. It only says
         "newest" when GitHub was really asked."""
         from discrip import __version__
-        if self._self_update is not None:
+        if self._update_waits():
+            text, tip = f"updates when {self._update_waits()}", "Click to change that."
+        elif self._self_update is not None:
             text, tip = "new version ready", f"{self._self_update.text()}\nClick to close DiscRip and install it."
         elif self._version_checked:
             text, tip = "newest", "This is the newest DiscRip on GitHub. Click to look again."
@@ -3058,7 +3070,9 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
 
     def _version_clicked(self):
         from discrip import __version__, selfupdate
-        if self._self_update is not None:
+        if self._update_waits() or (self._self_update is not None and self._work_left()):
+            self._ask_update_when()
+        elif self._self_update is not None:
             if QMessageBox.question(self, "New version", f"{self._self_update.text()}\n\nClose DiscRip, install it "
                                     "and open again?") == QMessageBox.Yes:
                 self.install_new_things()
@@ -3069,6 +3083,44 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         else:
             self.version_btn.setText(f"v{__version__} · looking…")
             self.look_for_update(asked=True)
+
+    def _work_left(self) -> bool:
+        return self.jobs_running() or any(j.status in (PENDING, RUNNING) for j in self.queue.jobs)
+
+    def _update_waits(self) -> str:
+        """What the update you asked for waits for; "" when none waits."""
+        return ("the rip is done" if getattr(self, "_update_after_rip", False) else
+                "everything is done" if getattr(self, "_update_when_done", False) else "")
+
+    def _ask_update_when(self):
+        """The version was clicked while DiscRip works: the update can wait for the rip, or for everything."""
+        waits, new = self._update_waits(), self._self_update
+        box = QMessageBox(self)
+        box.setWindowTitle("New version")
+        box.setIcon(QMessageBox.Question)
+        box.setText((f"{new.text()}\n\n" if new else "")
+                    + (f"DiscRip updates and opens again when {waits}." if waits else
+                       "DiscRip is still working. When should it close, install the new version and open again?"))
+        rip = box.addButton("When the rip is done", QMessageBox.AcceptRole) if self.busy() else None
+        if rip is not None and any(j.status in (PENDING, RUNNING) for j in self.queue.jobs):
+            box.setInformativeText("When the rip is done: an encode that is running then starts over after the update.")
+        everything = box.addButton("When everything is done", QMessageBox.AcceptRole)
+        keep = box.addButton("Leave it like that" if waits else "Not now", QMessageBox.RejectRole)
+        off = box.addButton("Don't update", QMessageBox.DestructiveRole) if waits else None
+        box.setDefaultButton(everything)
+        box.setEscapeButton(keep)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is keep:
+            return
+        self._update_after_rip = rip is not None and clicked is rip
+        self._update_when_done = clicked is everything
+        if off is not None and clicked is off:
+            log.info("The update no longer happens by itself.")
+        else:
+            log.info("DiscRip updates itself and opens again when %s.", self._update_waits())
+        self._show_version()
+        self._check_update_when_done()                   # the rip may have ended while the box was open
 
     def _note_commit(self):
         from discrip import selfupdate
@@ -3109,6 +3161,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
             self._self_update = found
             if self.jobs_running() or any(j.status == PENDING for j in self.queue.jobs):
                 self._update_when_done = True
+                self._show_version()
                 QMessageBox.information(self, title, "There is something new. DiscRip closes, installs it and opens "
                                         "again by itself when the rip and every encode in the queue are done.")
                 return
@@ -4845,12 +4898,14 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
             self._restart_when_free = False         # encodes still waiting carry on after the restart
             QTimer.singleShot(0, self.restart_discrip)
             return
-        if not getattr(self, "_update_when_done", False) or self._quitting:
+        after_rip = getattr(self, "_update_after_rip", False)
+        if not (after_rip or getattr(self, "_update_when_done", False)) or self._quitting \
+                or getattr(self, "_finishing_rip", False):
             return
-        if self.jobs_running() or any(j.status in (PENDING, RUNNING) for j in self.queue.jobs):
+        if self.busy() if after_rip else self._work_left():
             return
-        self._update_when_done = False
-        log.info("Everything is done: DiscRip updates itself and opens again.")
+        self._update_when_done = self._update_after_rip = False
+        log.info(f"{'The rip' if after_rip else 'Everything'} is done: DiscRip updates itself and opens again.")
         self._update_on_quit = True
         self._quitting = True
         QTimer.singleShot(0, self.close)
@@ -4906,7 +4961,8 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
             return
         if done_upd_btn is not None and clicked is done_upd_btn:
             event.ignore()
-            self._update_when_done = True
+            self._update_when_done, self._update_after_rip = True, False
+            self._show_version()
             log.info("DiscRip updates itself and opens again when the rip and every encode in the queue are done.")
             return
         if tray_btn is not None and clicked is tray_btn:
@@ -4944,6 +5000,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
             if not ok:
                 QMessageBox.warning(self, "DiscRip wasn't updated", f"{msg}.\n\nDiscRip opens again as it was.")
             self.restart_after = True
+        self._keep_series_on(self.restart_after)
         self._save_window()
         log.removeHandler(self._log_handler)
         if self.tray:

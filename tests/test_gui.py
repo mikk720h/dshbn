@@ -548,7 +548,7 @@ poll_interval_seconds = 2
         self.assertEqual(win.rip_title.text(), "No disc drive")
         self.assertFalse(any(map(shown, buttons)))
         self.assertFalse(any(a.isEnabled() for a in win._drive_actions))
-        self.assertEqual(len(win._drive_actions), 3)
+        self.assertEqual(len(win._drive_actions), 4)
         with mock.patch("discrip.gui.mainwindow.pipeline.rip_disc") as rip:
             win.start_rip()                                       # Ctrl+R, the menu: nothing to rip from
             rip.assert_not_called()
@@ -1000,6 +1000,39 @@ poll_interval_seconds = 2
             close.assert_called_once()
         self.assertTrue(self.win._update_on_quit)
         self.win._update_on_quit, self.win._quitting = False, False
+
+    def test_update_can_wait_for_the_rip(self):
+        from discrip import selfupdate
+        win = self.win
+        win._self_update = selfupdate.Update("0.12.1", "0.12.2", 1)
+        waiting = SimpleNamespace(status="pending")
+        busy = mock.patch.object(type(win), "busy", return_value=True)
+        with mock.patch.object(win, "queue", SimpleNamespace(jobs=[waiting])), \
+                mock.patch.object(win, "close") as close:
+            seen, ex, clicked = self.click("When the rip is done")
+            with busy, ex, clicked:
+                win._version_clicked()
+                self.assertIn("When everything is done", seen)
+                self.assertIn("updates when the rip is done", win.version_btn.text())
+                win._check_update_when_done()                      # still ripping
+            seen, ex, clicked = self.click("Don't update")         # called off ...
+            with busy, ex, clicked:
+                win._version_clicked()
+            win._check_update_when_done()
+            self.app.processEvents()
+            close.assert_not_called()
+            _, ex, clicked = self.click("When the rip is done")    # ... and asked for again
+            with busy, ex, clicked:
+                win._version_clicked()
+            win._finishing_rip = True                              # its messages come first
+            win._check_update_when_done()
+            self.assertFalse(win._quitting)
+            win._finishing_rip = False
+            win._check_update_when_done()                          # the rip is over; an encode still waits
+            self.app.processEvents()
+            close.assert_called_once()
+        self.assertTrue(win._update_on_quit)
+        win._update_on_quit, win._quitting = False, False
 
     def test_no_update_no_question(self):
         self.win._self_update = None

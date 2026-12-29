@@ -4,6 +4,8 @@ because the disc is one of several. A film, or a disc of another series, is aske
 
 from __future__ import annotations
 
+import json
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QMessageBox, QPushButton
 
@@ -19,6 +21,7 @@ class SeriesRun:
 
     def _make_series_button(self):
         self._disc_done = ""        # the disc still in the drive: "ripped", "tried" (stopped, sent back) or not yet
+        self._series_waking = None                 # what was kept over a restart, until the drive is seen
         self._series_follows = None                # (show, season) that was finished while this was on
         self.series_btn = QPushButton("Start a series")
         self.series_btn.setCheckable(True)
@@ -45,6 +48,42 @@ class SeriesRun:
             self.series_disc_in()
         elif not self.busy():
             self.statusBar().showMessage("Put the next disc in: it starts by itself.", 8000)
+
+    SERIES_FILE = "series-on.json"
+
+    def _keep_series_on(self, restarting: bool):
+        """DiscRip closes. When it opens again by itself (an update between two discs), Start a series is still
+        on: where the show is, is kept with its session; this keeps the rest."""
+        if not (restarting and self.series_on):
+            return
+        disc = next((d for d in self.drives if d.source == self.source), None)
+        keep = {"follows": self._series_follows, "done": (disc.disc_name if disc else "") if self._disc_done else None}
+        try:
+            self.cfg.state_dir.mkdir(parents=True, exist_ok=True)
+            (self.cfg.state_dir / self.SERIES_FILE).write_text(json.dumps(keep), encoding="utf-8")
+        except OSError as exc:
+            log.warning("Start a series will be off after the restart: %s", exc)
+
+    def _series_on_again(self):
+        file = self.cfg.state_dir / self.SERIES_FILE
+        try:
+            keep = json.loads(file.read_text(encoding="utf-8"))
+            file.unlink()
+        except (OSError, ValueError):
+            return
+        self.series_btn.setChecked(True)           # no drive is known yet, so nothing starts here
+        self._series_follows = tuple(keep.get("follows") or ()) or None
+        self._series_waking = keep
+        log.info("Start a series is still on after the restart: put the next disc in.")
+
+    def _series_wakes(self, drive):
+        """The first look at the drive after the restart: the disc that was ripped before it doesn't start
+        again; one you put in meanwhile does."""
+        keep, self._series_waking = self._series_waking, None
+        if keep.get("done") is not None and keep["done"] == drive.disc_name:
+            self._disc_done = "ripped"
+        else:
+            self.series_disc_in()
 
     def _drive_letter(self) -> str:
         d = next((d for d in self.drives if d.source == self.source), None)

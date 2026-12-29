@@ -283,7 +283,10 @@ More in the window:
   (DiscRip closes, updates its folder and opens again), **Just close** or **Keep open**. While a rip or an
   encode runs, the pop-up also offers **Update and restart when everything is done** (DiscRip carries on,
   and once the rip and every encode in the queue are finished it closes, updates and opens again by itself)
-  and **Cancel jobs, update and restart**. Only DiscRip's own files are updated: your own files in the folder (`my-preset.json`) stay, and
+  and **Cancel jobs, update and restart**. A click on the version beside the name asks too: while DiscRip works,
+  the update can wait **When the rip is done** or **When everything is done**; the version then says what it waits
+  for, and a click there changes it or calls it off. **Start a series** stays on over
+  the update: put the next disc in and it goes on where it was. Only DiscRip's own files are updated: your own files in the folder (`my-preset.json`) stay, and
   if you changed one of DiscRip's files it isn't updated at all, so nothing of yours is lost. This works when
   DiscRip runs from its git folder; the built Windows program is updated by downloading the new zip.
 
