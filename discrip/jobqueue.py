@@ -39,6 +39,7 @@ class Job:
     kind: str = "movie"           # movie | episode | extra
     flag: str = ""                # e.g. "several cuts ripped, check which is right"
     sure: str = ""                # how sure the film's name is, with the reason (sure.py): "A guess: only ..."
+    first: bool = False           # Move to top: before the shorter ones too, with "shortest first" on
     review: str = ""              # series disc key while the final naming waits for review
     audio_tracks: list[int] | None = None      # HandBrake track numbers to keep; None = all
     subtitle_tracks: list[int] | None = None
@@ -138,9 +139,29 @@ class EncodeQueue:
             self.save()
             self._changed.notify_all()
 
-    def next_pending(self) -> Job | None:
+    def in_turn(self, shortest_first: bool = False) -> list[Job]:
+        """The waiting encodes in the order they will run: as listed, or the shortest first (what you moved
+        to the top still goes before them, and one whose length isn't known comes last)."""
         with self._lock:
-            return next((j for j in self.jobs if j.status == PENDING), None)
+            waiting = [j for j in self.jobs if j.status == PENDING]
+        if shortest_first:
+            waiting.sort(key=lambda j: (not j.first, 0 if j.first else j.expected_duration or float("inf")))
+        return waiting
+
+    def next_pending(self, shortest_first: bool = False) -> Job | None:
+        return next(iter(self.in_turn(shortest_first)), None)
+
+    def move_to_top(self, job_ids: list[str]) -> None:
+        """These waiting encodes run next (after the one that is running), in the order they are listed."""
+        with self._lock:
+            ids = [j.id for j in self.jobs if j.id in set(job_ids) and j.status == PENDING]
+            if not ids:
+                return
+            for j in self.jobs:                     # an earlier Move to top comes after this one
+                j.first = j.id in ids or (j.first and j.status == PENDING)
+            at = next(i for i, j in enumerate(self.jobs) if j.status == PENDING)
+        if not self.move(ids, at):
+            self.save()
 
     def wait_for_work(self, timeout: float) -> None:
         with self._changed:
@@ -819,7 +840,7 @@ class EncodeWorker(threading.Thread):
                 self.queue.wait_for_work(timeout=2.0)
                 continue
             told = False
-            job = self.queue.next_pending()
+            job = self.queue.next_pending(self.cfg.behavior.shortest_first)
             checking = self._to_check.unfinished_tasks > 0
             if job is None and self.batch and not self.queue.is_ripping and not checking:
                 self._all_done()

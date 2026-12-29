@@ -227,6 +227,7 @@ class BehaviorConfig:
     naming: str = "{title} ({year})"
     poll_interval_seconds: int = 5
     encode_while_ripping: bool = False   # False = rip the whole disc first, so it comes out sooner
+    shortest_first: bool = False         # the queue encodes the shortest first, not in the order it is listed
     sound_when_done: bool = True         # a sound when a disc is ripped (time to swap) or a rip fails
     done_sound: str = ""                 # your own .wav for "disc done" (blank = DiscRip's, "windows" = Windows' sound)
     theme: str = "auto"                  # auto (follow Windows) | light | dark
@@ -559,6 +560,7 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         naming=s.str("naming", "{title} ({year})"),
         poll_interval_seconds=s.int("poll_interval_seconds", 5, minimum=1),
         encode_while_ripping=s.bool("encode_while_ripping", False),
+        shortest_first=s.bool("shortest_first", False),
         sound_when_done=s.bool("sound_when_done", True),
         done_sound=s.str("done_sound"),
         theme=s.choice("theme", "auto", ("auto", "light", "dark")),

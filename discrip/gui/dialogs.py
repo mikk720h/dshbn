@@ -1179,6 +1179,7 @@ class SettingsDialog(QDialog):
             ("Link to my server on the main page (blank = none)", line("behavior", "server_link")),
             ("Poster size", slider("behavior", "poster_size", 150, 80, 400, "px")),
             ("Encode while still ripping", check("behavior", "encode_while_ripping", False)),
+            ("Encode the shortest first", check("behavior", "shortest_first", False)),
             ("Keep the PC awake while ripping/encoding", check("behavior", "keep_awake", True)),
             ("Check each encode plays (start, middle, end; needs VLC)", check("behavior", "check_playback", True)),
             ("Check which episode each file is (reads its subtitles; needs Tesseract)",

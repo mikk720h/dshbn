@@ -120,6 +120,7 @@ class RipOptions:
     episodes: int = 0               # "this disc has N episodes": cut the play-all title into N (0 = find out)
     show_choice: "ShowChoice | None" = None   # Wrong show picked in the window while this disc rips
     skip_title: "SkipTitle | None" = None     # Skip this title, pressed in the window on a bad disc
+    film_only: bool = False         # Film only: no bonus film, short or extra from this disc
     language_answer: list[str] | None = None  # your answer to "other languages?" (kept with a show's session)
 
 
@@ -1100,7 +1101,9 @@ def _rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipO
                     kind, why = lookup.imdb_kind(cfg, name)
                     if kind:
                         break
-        guess = series.detect_mode(sc.info, sc.db, cfg.series, opts.mode, session_active=session is not None,
+        limit = 0 if sc.db else series.short_episode_limit(sc.info, cfg.series)      # a disc of 6-minute cartoons
+        short = replace(cfg, series=replace(cfg.series, min_episode_seconds=limit)) if limit else cfg
+        guess = series.detect_mode(sc.info, sc.db, short.series if kind == "tv" or session else cfg.series, opts.mode, session_active=session is not None,
                                    name_kind=kind, name_reason=why,
                                    session_labels=[d.get("label", "") for d in session.discs.values()] if session else (),
                                    show=session.show if session else "")
@@ -1113,7 +1116,9 @@ def _rip_disc(cfg: Config, tools: Toolset, queue: EncodeQueue | None, opts: RipO
                 mode = other
         log.info("Ripping '%s' as a %s (%s)", sc.label, mode, guess.reason)
         if mode == "series":
-            return _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_client)
+            if limit:
+                log.info("'%s' holds short episodes: titles from %s on count as episodes", sc.label, fmt_duration(limit))
+            return _rip_series(short, tools, queue, opts, ui, sc, extra, store, session, db_client)
         return _rip_movie(cfg, tools, queue, opts, ui, sc, extra)
 
 
@@ -1281,8 +1286,12 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
                          seconds=pick.titles[0].duration if pick.titles else None, short=length.verdict == "short",
                          doubted=clues.doubted(clue), box=box)
     log.info("How sure is the name? %s", how_sure.text)
-    films = find_other_films(cfg, ui, sc, pick, title_name or display)
-    if pick.source not in ("override", "shorts"):     # a bonus short film (Paperman on Wreck-It Ralph)
+    if opts.film_only and pick.source != "shorts":
+        log.info("Film only: nothing else is ripped from '%s'", sc.label)
+        films = pick.films = []
+    else:
+        films = find_other_films(cfg, ui, sc, pick, title_name or display)
+    if pick.source not in ("override", "shorts") and not opts.film_only:     # a bonus short film (Paperman on Wreck-It Ralph)
         films += shorts.short_films(cfg, ui, sc, pick, title_name, year,
                                     {t.id for t in pick.titles} | {f.title.id for f in films})
     done = ripped_before(queue, _disc_key(sc))
@@ -1490,18 +1499,42 @@ def _series_session(cfg, ui, sc, store, session):
                  "episode review)", show, named_season)
         return store.start(show, named_season, 1), False
     show = ui.ask_text("Show name", series.known_show(sc.label, cfg.tmdb.api_key, cfg))
-    label_season = named_season or 1
+    label_season, start = named_season or 1, 1
+    which = "Season number"
+    if show and named_season is None:                # its name doesn't say: the lengths of its episodes may
+        found = _which_season(cfg, sc, show)
+        if found:
+            label_season, start, whose = found
+            which = f"Season number (the episode lengths fit season {label_season}, says {whose})"
+            log.info("'%s' looks like season %d of %s, from episode %d on: its episodes are that long (%s)", sc.label,
+                     label_season, show, start, whose)
     if show is None:  # nobody to ask
         s = store.start(series.known_show(sc.label, cfg.tmdb.api_key, cfg) or "Unknown Show", label_season)
         log.warning("No series session and nobody to ask: using '%s' season 1 — naming held for review", s.show)
         return s, True
-    season_txt = ui.ask_text("Season number", str(label_season)) or str(label_season)
+    season_txt = ui.ask_text(which, str(label_season)) or str(label_season)
     try:
         season = int(season_txt)
     except ValueError:
         season = 1
-    first = ui.ask_text("First episode on this disc", "1") or "1"
+    start = str(start if season == label_season else 1)
+    first = ui.ask_text("First episode on this disc", start) or start
     return store.start(show, season, int(first) if first.isdigit() else 1), False
+
+
+def _which_season(cfg, sc, show: str) -> tuple[int, int, str] | None:
+    """The season and first episode this disc's episode lengths fit (series.guess_season)."""
+    plans, _ = series.plan_episodes(sc.info, cfg.series, 1, 1, None)
+    eps = [p for p in plans if p.include and p.kind == "episode"]
+    if len(eps) < 2 or any(p.episode_last for p in eps):
+        return None
+    lengths = {}
+    if cfg.thediscdb.enabled:
+        try:
+            lengths = identify.thediscdb_client(cfg).show_episode_lengths(show, None)
+        except Exception as exc:  # noqa: BLE001 - only a suggestion
+            log.info("TheDiscDB episode lengths: %s", exc)
+    return series.guess_season(cfg.tmdb.api_key, show, [series.full_length(p.title) for p in eps], lengths)
 
 
 def episode_parts(cfg: Config, sc) -> dict:
@@ -1895,6 +1928,10 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
         log.warning("'%s': %s left out but as long as an episode of %s (TMDB): check %s in the review",
                     sc.label, ", ".join(f"title {p.title.id} ({fmt_duration(p.title.duration)})" for p in odd),
                     session.show, "it" if len(odd) == 1 else "them")
+    if opts.film_only:
+        for p in plans:
+            if p.include and p.kind == "extra":
+                p.include, p.note = False, "skipped: no extras from this disc"
     if gaps and not _fill_gaps(ui, sc, session, plans, gaps, had_eps, result):
         return result
 
@@ -1926,7 +1963,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
     ext = handbrake.output_ext_for(cfg.handbrake.output_ext, preset_file, preset_name)
     log.info("HandBrake preset for this %s series: %r (.%s)", {"dvd": "DVD", "bluray": "Blu-ray"}.get(sc.kind, "disc"),
              preset_name, ext)
-    todo = [p for p in plans if p.include]
+    todo = sorted((p for p in plans if p.include), key=lambda p: p.kind == "extra")      # extras last: stop early
     # this season's choices first, then the show's other seasons (same box set, same tracks)
     memory = ChainMap(session.track_choices, *[o.track_choices for o in store.all()
                                                  if o.show == session.show and o.season != session.season]) \

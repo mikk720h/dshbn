@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -128,6 +129,27 @@ def size_differences(sc: "DiscScan") -> list[str]:
     return out
 
 
+LOADING_WAIT, SETTLE_WAIT = 60.0, 12.0     # seconds: for a disc that is loading, and for a tray just closed
+LOADING_EVERY = 2.0
+
+
+def wait_for_disc(tool: Tool, source: str, drive: Drive | None, on_progress=None) -> Drive | None:
+    """The drive as it is once its disc is ready: a disc that has just gone in is waited for (the drive
+    says it is loading, or, for a few seconds after the tray closed, that it is empty). An open tray, or a
+    drive that stays empty, comes back as it is."""
+    from discrip.robot import DRIVE_EMPTY_CLOSED, DRIVE_LOADING
+    began, loading = time.monotonic(), False
+    while drive is not None and drive.state in (DRIVE_LOADING, DRIVE_EMPTY_CLOSED):
+        loading = loading or drive.state == DRIVE_LOADING
+        if time.monotonic() - began >= (LOADING_WAIT if loading else SETTLE_WAIT):
+            break
+        if on_progress:
+            on_progress(0.0, "Waiting for the disc to load")
+        time.sleep(LOADING_EVERY)
+        drive = resolve_drive(tool, source)
+    return drive
+
+
 def scan(cfg: Config, tool: Tool, source: str, extra: list[str], db_client: TheDiscDB | None = None,
          on_progress=None) -> DiscScan:
     """makemkvcon info (min length 0, so title ids match the rip) + ContentHash + TheDiscDB."""
@@ -143,6 +165,12 @@ def scan(cfg: Config, tool: Tool, source: str, extra: list[str], db_client: TheD
         except makemkv.MakeMKVError as exc:
             from discrip import odddisc
             drive = resolve_drive(tool, source)      # only now: a separate drive listing costs a MakeMKV start
+            ready = wait_for_disc(tool, source, drive, on_progress) if drive is not None and not drive.has_disc \
+                else drive
+            if ready is not drive and ready is not None and ready.has_disc:
+                log.info("The disc is loaded now: scanning it")
+                return scan(cfg, tool, source, extra, db_client, on_progress)
+            drive = ready
             if drive is not None and not drive.has_disc:
                 raise makemkv.MakeMKVError(odddisc.no_disc(drive.drive_name or source)) from None
             what = odddisc.explain(drive) if isinstance(exc, makemkv.NoTitlesError) else ""

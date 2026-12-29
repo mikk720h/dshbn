@@ -27,6 +27,7 @@ from discrip.jobqueue import DONE, FAILED, PENDING, RUNNING, EncodeQueue, Encode
 from discrip.logsetup import log
 from discrip.config import describe_extra
 from discrip.progress import EtaEstimator, fmt_duration
+from discrip.robot import DRIVE_LOADING
 from discrip.tools import ToolNotFound, detect_tools
 
 STATUS_COLORS = {DONE: "#2e9d42", FAILED: "#d23f3f", RUNNING: "#3b82f6", PENDING: "#888", "held": "#b08a00"}
@@ -329,6 +330,11 @@ class MainWindow(QMainWindow):
                                       "cut into that many (if they aren't separate titles). Next rip only.")
         eps.addWidget(self.episodes_spin)
         modes.addWidget(eps_box)
+        self.film_only_btn = QPushButton("Film only")
+        self.film_only_btn.setCheckable(True)
+        self.film_only_btn.setToolTip("Pressed in: no bonus films, short films or extras from this disc, just the film "
+                                      "(or the episodes), and no questions about the rest. Next rip only.")
+        modes.addWidget(self.film_only_btn)
         g.addLayout(modes, 1, 1, 1, 4)
         self.rip_btn = QPushButton("Rip disc")
         self.need_drive_btn = QPushButton("Need disc drive")     # in place of the rip buttons without a drive
@@ -619,9 +625,17 @@ class MainWindow(QMainWindow):
                       (None, None), ("&Continue a show…", self.continue_show),
                       (None, None), ("&Extra language…", self.extra_lang_btn.click),
                       ("Check &subtitles on disc…", self.disc_subs_btn.click)))
-        add("&Queue", (("&Add files…", self.add_files_clicked), ("Add a &folder…", self.add_folder_clicked),
+        queue_menu = add("&Queue", (("&Add files…", self.add_files_clicked), ("Add a &folder…", self.add_folder_clicked),
                        (None, None), ("&Retry failed", self.retry_btn.click),
                        ("Clear &failed", self.clear_failed_btn.click), ("Clear fi&nished", self.clear_btn.click)))
+        queue_menu.addSeparator()
+        act = QAction("Encode the &shortest first", self)
+        act.setCheckable(True)
+        act.setChecked(self.cfg.behavior.shortest_first)
+        act.setToolTip("Many episodes are finished early, instead of one long film first")
+        act.toggled.connect(self.set_shortest_first)
+        queue_menu.addAction(act)
+        self.shortest_act = act
         add("&Settings", (("&Settings…\tCtrl+,", self.open_settings),
                           ("Check for tool &updates…", lambda: self.check_updates(quiet=False)),
                           ("Set up this &PC…", self.setup_pc)))
@@ -2116,6 +2130,9 @@ class MainWindow(QMainWindow):
             self.drive_status.setText("No optical drive found")
         elif d and d.has_disc:
             self.drive_status.setText(f"<b>Disc inserted:</b> {d.disc_name or '(no label)'}")
+        elif d and d.state == DRIVE_LOADING:             # just put in: look again in a moment
+            self.drive_status.setText("The disc is loading…")
+            QTimer.singleShot(2000, self.poll_drives)
         else:
             self.drive_status.setText("No disc")
         self._update_disc_spin()
@@ -2264,10 +2281,11 @@ class MainWindow(QMainWindow):
         ui.find_films = lambda query, minutes=None: pipeline.film_candidates(self.cfg, query, minutes=minutes)
         opts = pipeline.RipOptions(source=source or self.source, mode=self.mode,
                                    extra_languages=list(self.extra_languages), subtitle_pick=list(self.subtitle_pick),
-                                   episodes=self.episodes_spin.value(),
+                                   episodes=self.episodes_spin.value(), film_only=self.film_only_btn.isChecked(),
                                    show_choice=pipeline.ShowChoice(), skip_title=self._skip_title)
         self._show_choice = opts.show_choice
         self.episodes_spin.setValue(0)                  # next rip only
+        self.film_only_btn.setChecked(False)
         drive = next((d for d in self.drives if d.source == opts.source), None)
         file = Path(opts.source.split(":", 1)[1]).name if opts.source.startswith(("iso:", "file:")) else ""
         self._rip_file = file
@@ -2826,6 +2844,24 @@ class MainWindow(QMainWindow):
             self.close()
         QTimer.singleShot(200, poll)
 
+    def move_to_top(self, job_ids):
+        self.queue.move_to_top(job_ids)
+        self.refresh_queue()
+
+    def set_shortest_first(self, on: bool):
+        """Queue menu: encode the shortest first. Kept in the settings; the encode running now goes on."""
+        self.cfg.behavior.shortest_first = on           # the worker shares this config
+        if self.cfg.source is not None:
+            from discrip.tomledit import update_toml
+            try:
+                path = self.cfg.source
+                path.write_text(update_toml(path.read_text(encoding="utf-8"), {"behavior": {"shortest_first": on}}),
+                                encoding="utf-8")
+            except OSError as exc:
+                log.warning("Could not save the queue's order: %s", exc)
+        log.info("The queue encodes %s", "the shortest first" if on else "in the order it is listed")
+        self.refresh_queue()
+
     def _update_queue_buttons(self):
         job = self.selected_job()
         ok = job is not None and job.status != RUNNING
@@ -2843,6 +2879,11 @@ class MainWindow(QMainWindow):
         menu = QMenu(self)
         from discrip.jobqueue import can_undo_rename, find_moved
         find_moved(self.queue, job)                # its folder may have been renamed outside DiscRip
+        top = menu.addAction("Move to top")
+        top.setToolTip("Encode this next (all the rows you selected)")
+        waiting = [j.id for j in self.selected_jobs() if j.status == PENDING] or (
+            [job.id] if job.status == PENDING else [])
+        top.setEnabled(bool(waiting))
         ren = menu.addAction("Rename…")
         undo = menu.addAction("Undo rename") if can_undo_rename(job) else None
         rem = menu.addAction("Remove from list")
@@ -2868,6 +2909,8 @@ class MainWindow(QMainWindow):
         chosen = menu.exec(self.queue_table.viewport().mapToGlobal(pos))
         if chosen is ren:
             self.rename_job(job)
+        elif chosen is top:
+            self.move_to_top(waiting)
         elif undo is not None and chosen is undo:
             self.undo_rename(job)
         elif chosen is rem:
@@ -3861,7 +3904,8 @@ class MainWindow(QMainWindow):
         del rows[len(jobs):]
         rows.extend([None] * (len(jobs) - len(rows)))
         cache = self.__dict__.setdefault("_done_cells", {})
-        ahead = 0                                # unfinished encodes above this row
+        turn = {j.id: n for n, j in enumerate(self.queue.in_turn(self.cfg.behavior.shortest_first))}
+        running = sum(j.status == RUNNING for j in jobs)
         for r, j in enumerate(jobs):
             if j.status in (DONE, FAILED):       # a finished encode's row only changes when you change it
                 key = (j.status, j.label, j.dst, j.flag, j.error, j.review, j.xxx, j.raw_size, j.expected_duration,
@@ -3872,8 +3916,7 @@ class MainWindow(QMainWindow):
                 cells, colour, tips = hit[1]
             else:
                 cache.pop(j.id, None)
-                cells, colour, tips = self._queue_cells(j, ahead)
-                ahead += j.status in (RUNNING, PENDING)
+                cells, colour, tips = self._queue_cells(j, running + turn.get(j.id, 0))    # encoded before it
             now = (j.id, cells, colour, tips)
             if rows[r] == now:
                 continue                         # nothing changed in this row
@@ -4271,6 +4314,9 @@ class MainWindow(QMainWindow):
         self.mail_box.blockSignals(True)
         self.mail_box.setChecked(cfg.email.enabled)          # Settings may have switched it
         self.mail_box.blockSignals(False)
+        self.shortest_act.blockSignals(True)
+        self.shortest_act.setChecked(cfg.behavior.shortest_first)
+        self.shortest_act.blockSignals(False)
         self.tools = detect_tools(cfg)
         from PySide6.QtWidgets import QApplication
         from discrip.gui import theme

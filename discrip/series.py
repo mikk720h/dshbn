@@ -43,6 +43,37 @@ def episode_candidates(info: DiscInfo, sc: SeriesConfig) -> list[Title]:
     return [t for t in in_range if t.id not in play_all and t.id not in dups]
 
 
+SHORT_EPISODE = 3 * 60         # a cartoon this long can be an episode
+
+
+def short_episode_limit(info: DiscInfo, sc: SeriesConfig) -> int:
+    """A disc of short cartoons (6 minutes each): the shortest length that still counts as an episode on
+    it, in seconds. 0 for any other disc: it has titles of a normal episode's length that aren't just the
+    short ones played in a row."""
+    short = sorted(full_length(t) for t in info.titles if SHORT_EPISODE <= full_length(t) < sc.min_episode_seconds)
+    if len(short) < 3:
+        return 0
+    usual = short[len(short) // 2]
+    alike = [d for d in short if 0.6 * usual <= d <= 1.6 * usual]
+    if len(alike) < 3 or len(alike) < 0.6 * len(short):
+        return 0
+    longer = [t for t in info.titles if full_length(t) >= sc.min_episode_seconds]
+    play_all = plays_all(info.titles, SHORT_EPISODE)
+    return int(alike[0] * 0.9) if all(t.id in play_all for t in longer) else 0
+
+
+def plays_all(titles: list[Title], min_part: int) -> set[int]:
+    """The titles that are the others in a row. Of short episodes there can be more than find_play_all tries
+    together, so one as long as all of them is found by its length."""
+    out = find_play_all(titles, min_part=min_part)
+    for t in titles:
+        parts = [full_length(o) for o in titles if o.id != t.id and o.id not in out
+                 and min_part <= full_length(o) < 0.95 * full_length(t)]
+        if len(parts) > 2 and abs(sum(parts) - full_length(t)) <= max(60, 0.03 * full_length(t)):
+            out.add(t.id)
+    return out
+
+
 # a label that names a season or a disc of a set: 'ONE_PIECE_S1_P1_D1', 'G51_48332D1', 'SHOW_DISC_2'
 DISC_OF_A_SET_RE = re.compile(r"(?i)(?:^|[\W_])(?:S\d{1,2}|SEASON|SERIES)(?=[\W_]|$)|(?:D|DISC|DISK)[\W_]?\d{1,2}(?=[\W_.]|$)")
 ALL_IN_ONE_MIN = 150 * 60      # one title this long (and nothing else of episode length) could be every episode
@@ -628,6 +659,56 @@ def first_by_lengths(plans: list[EpisodePlan], lengths: dict, season: int) -> in
     return fits[0] if len(fits) == 1 else None
 
 
+def guess_season(api_key: str, show: str, titles: list[int], lengths: dict | None = None,
+                 fetch: Callable | None = None) -> tuple[int, int, str] | None:
+    """(season, first episode, whose lengths) for a disc whose name doesn't say its season: the one place in
+    the whole show where the episodes are as long as the disc's `titles` (seconds, in disc order). `lengths`:
+    TheDiscDB's list, to the second; else TMDB's, whole minutes, which have to differ enough between the
+    seasons to tell. None when it can't be told. Never raises."""
+    from concurrent.futures import ThreadPoolExecutor
+    if len(titles) < 2:
+        return None
+    hits = []
+    for season, start in sorted(lengths or {}):
+        if season and all(any(same_episode_length(d, x) for x in lengths.get((season, start + i), []))
+                          for i, d in enumerate(titles)):
+            hits.append((season, start))
+    if len(hits) == 1:
+        return (*hits[0], "TheDiscDB")
+    if not api_key:
+        return None
+    headers, key_param = _tmdb_auth(api_key)
+    q = urllib.parse.urlencode(key_param)
+
+    def get(path):
+        return json.loads((fetch or _urllib_fetch)(f"{TMDB_API}/tv/{path}" + (f"?{q}" if q else ""), None, headers, 10))
+    try:
+        found = tmdb_search(api_key, "tv", show, None, fetch)
+        if not found:
+            return None
+        numbers = [s["season_number"] for s in get(found["id"]).get("seasons") or [] if s.get("season_number")]
+        if len(numbers) < 2:
+            return None
+        with ThreadPoolExecutor(6) as pool:
+            seasons = list(pool.map(lambda n: get(f"{found['id']}/season/{n}").get("episodes") or [], numbers))
+    except Exception as exc:  # noqa: BLE001 - only a suggestion
+        log.info("Which season: TMDB didn't answer (%s)", exc)
+        return None
+    best: dict[int, tuple[float, int]] = {}          # season -> (minutes off for each episode, first episode)
+    for n, episodes in zip(numbers, seasons):
+        minutes = [int(e.get("runtime") or 0) for e in episodes]
+        for i in range(len(minutes) - len(titles) + 1):
+            here = minutes[i:i + len(titles)]
+            if all(here):
+                off = sum(abs(m - d / 60) for m, d in zip(here, titles)) / len(titles)
+                best[n] = min(best.get(n, (99.0, 0)), (off, int(episodes[i].get("episode_number") or i + 1)))
+    ranked = sorted((off, n, first) for n, (off, first) in best.items())
+    if not ranked or ranked[0][0] > SEASON_FIT or (len(ranked) > 1 and ranked[1][0] < ranked[0][0] + SEASON_CLEAR):
+        return None
+    return ranked[0][1], ranked[0][2], "TMDB"
+
+
+SEASON_FIT, SEASON_CLEAR = 1.5, 1.0       # minutes an episode: a season fits, and how much better than the next
 SAME_CUT = 2                # seconds: an episode this close to a listed length is that very episode
 
 
@@ -1008,7 +1089,8 @@ def _plan_titles(info: DiscInfo, sc: SeriesConfig, season: int, first_episode: i
             return _plan_films_disc(info, sc, season, mapping), "thediscdb"
         log.warning("TheDiscDB knows this disc but no episode playlists match; using heuristics")
 
-    play_all = find_play_all(info.titles)
+    play_all = plays_all(info.titles, sc.min_episode_seconds) if sc.min_episode_seconds < 600 \
+        else find_play_all(info.titles)
     in_range = [t for t in info.titles if sc.min_episode_seconds <= full_length(t) <= sc.max_episode_seconds]
     dups = duplicates(in_range)
     plans = []
