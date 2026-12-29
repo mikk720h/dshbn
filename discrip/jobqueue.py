@@ -38,6 +38,7 @@ class Job:
     label: str = ""               # what to show in lists, e.g. "Alien (1979)" or "Matador S01E03"
     kind: str = "movie"           # movie | episode | extra
     flag: str = ""                # e.g. "several cuts ripped, check which is right"
+    sure: str = ""                # how sure the film's name is, with the reason (sure.py): "A guess: only ..."
     review: str = ""              # series disc key while the final naming waits for review
     audio_tracks: list[int] | None = None      # HandBrake track numbers to keep; None = all
     subtitle_tracks: list[int] | None = None
@@ -347,7 +348,7 @@ def rename_job(queue: EncodeQueue, job: Job, new_name: str) -> str:
     label, new = job.label, folder / f"{new_name}{old.suffix}"
     said = move_output(queue, job, new, label=new_name, cleanup_levels=1 if own_folder else 0)
     if Path(job.dst) == new != old:
-        queue.update(job, renamed=[str(old), label, str(new)])
+        queue.update(job, renamed=[str(old), label, str(new)], sure="")     # named by you now
     return said
 
 

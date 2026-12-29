@@ -1252,12 +1252,23 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
                 raise
     if coll is not None:
         pick = Pick([], "shorts", coll.name, coll.year, films=coll.films)
+    from discrip import filmbox, filmguess, sure
     db = sc.db
+    clues, clue = filmguess.Clues(cfg.state_dir), "shorts" if coll is not None else "before"
+    if opts.name:
+        clue = filmguess.YOU
+        clues.named(_disc_key(sc), clue, opts.name)
+    elif pick.source == "known" and pick.name:
+        saved = KnownDiscs(cfg.state_dir / "known_discs.json").get(sc.content_hash, sc.label) or {}
+        clue = clues.clue(_disc_key(sc)) or {"wrong film": filmguess.YOU, "thediscdb": "thediscdb"}.get(
+            saved.get("source"), "before")
+    elif db and db.media_title:
+        clue = "thediscdb"
     name, name_year = pick.name or (db.media_title if db else ""), pick.year or (db.year if db else None)
     if not name and not opts.name:
         found = backup_name(cfg, sc, pick, ui)
         if found:
-            name, name_year = found.name, found.year
+            name, name_year, clue = found.name, found.year, found.clue
     if name and not opts.name:           # TheDiscDB's name, or one saved for the disc, in Japanese letters
         from discrip.lookup import _langs
         name = series.readable_name(cfg.tmdb.api_key, "movie", name, name_year, _langs(cfg))
@@ -1265,6 +1276,11 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
                                            db_name=name, db_year=name_year, label=sc.label)
     from discrip import filmlength
     length = filmlength.check(cfg, sc, pick, title_name, year, queue, display)   # TMDB's runtime vs the title
+    box = filmbox.load(cfg).get("name", "") if clue == filmguess.BOX else ""
+    how_sure = sure.film(clue, named=bool(name or opts.name), minutes=round(length.runtime / 60) or None,
+                         seconds=pick.titles[0].duration if pick.titles else None, short=length.verdict == "short",
+                         doubted=clues.doubted(clue), box=box)
+    log.info("How sure is the name? %s", how_sure.text)
     films = find_other_films(cfg, ui, sc, pick, title_name or display)
     if pick.source not in ("override", "shorts"):     # a bonus short film (Paperman on Wreck-It Ralph)
         films += shorts.short_films(cfg, ui, sc, pick, title_name, year,
@@ -1288,7 +1304,8 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
     n_films = (1 if pick.titles else 0) + len(films)       # a collection of shorts has no main film
     note = f"film 1 of {n_films}" if films else ""
     ui.disc_identified(title_name or display, year, "movie", note)
-    ui.disc_details({"found": "TheDiscDB" if db else "TMDB / IMDb" if year else "the disc's name"})
+    ui.disc_details({"found": "TheDiscDB" if db else "TMDB / IMDb" if year else "the disc's name",
+                     "sure": how_sure.word, "sure_why": how_sure.why})
     preset_file, preset_name = cfg.handbrake.movie_preset(sc.kind)
     ext = handbrake.output_ext_for(cfg.handbrake.output_ext, preset_file, preset_name)
 
@@ -1308,11 +1325,15 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
             log.info("TMDB marks %s \"adult\": the XXX warning is joined onto its start after the encode",
                      title_name)
         return [dict(title=t, dst=dst, display=display, name=title_name, year=year, original=original,
-                     title_tag=tag, flag=flag, note=note, xxx=xxx.WANTED if adult else "")
+                     title_tag=tag, flag=flag, note=note, tmdb_id=found_id, xxx=xxx.WANTED if adult else "")
                 for t, dst in plan_movie_outputs(base or cfg.paths.output_dir, display, ext, titles, editions,
                                                  folder_tag)]
 
     outputs = film_outputs(display, title_name, year, pick.titles, editions, pick.flagged, note)
+    if outputs and name and how_sure.word != sure.GUESS:       # the other films of its box may be next
+        filmbox.remember(cfg, outputs[0]["tmdb_id"], _disc_key(sc), sc.label)
+    for o in outputs:
+        o["sure"] = how_sure.text
     split = {}                                     # a film on two discs: part1 / part2 of one file
     if length.verdict in ("part1", "part2") and len(outputs) == 1:
         if length.verdict == "part1":
@@ -1361,7 +1382,7 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
                   preset_name=preset_name, expected_duration=title.duration,
                   delete_raw=cfg.behavior.delete_raw_after_encode, label=dst.stem, kind="movie",
                   flag=o["flag"], extra_languages=list(opts.extra_languages), **_track_fields(choice),
-                  xxx=o.get("xxx", ""), **(split if i == 1 else {}))
+                  xxx=o.get("xxx", ""), sure=o.get("sure", ""), **(split if i == 1 else {}))
         if queue is not None and opts.encode:
             result.jobs.append(queue.add(job))
     named_now = pick.source == "known" and bool(name) and not pick.name     # a known disc whose name was found now
@@ -1771,7 +1792,10 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
         log.warning("'%s': %s", sc.label, odd_disc)
         result.warning = odd_disc
 
+    from discrip import sure as how
+    how_sure = how.show(session, sc.label, db=bool(sc.db), provisional=provisional)
     ui.disc_details({"found": "TheDiscDB" if sc.db else "TMDB" if session.tmdb_id else "the disc's name",
+                     "sure": how_sure.word, "sure_why": how_sure.why,
                      "language": tracks.lang_name(session.original_language) if session.original_language else "",
                      "language_code": session.original_language or ""})
     ui.disc_identified(session.show, session.year, "tv",
@@ -2431,10 +2455,36 @@ def link_candidates(cfg: Config, link: str, kind: str, fetch=None) -> list[dict]
     return found
 
 
-def film_candidates(cfg: Config, query: str, fetch=None) -> list[dict]:
+def on_the_case(minutes: int | None, case: int) -> float | None:
+    """How many minutes a film's length is from the one printed on the case (which may be the film's own, or
+    the shorter one of a European DVD); None when it is too far off, or not known."""
+    if not minutes or not case:
+        return None
+    off = min(abs(minutes - case), abs(minutes * 24 / 25 - case))
+    return off if off <= 2 else None
+
+
+def by_length(cfg: Config, found: list[dict], case: int, fetch=None, limit: int = 8) -> list[dict]:
+    """The films as long as the case says, the closest first (each marked "fits"), then those whose length
+    nobody knows. None as long as that: the first of them as they were."""
+    from concurrent.futures import ThreadPoolExecutor
+    from discrip import lookup
+    look = [c for c in found if c.get("id") and not c.get("minutes")]
+    with ThreadPoolExecutor(8) as pool:
+        for c, m in zip(look, pool.map(lambda c: lookup.tmdb_minutes(cfg.tmdb.api_key, c["id"], fetch), look)):
+            c["minutes"] = m
+    fit = sorted((c for c in found if on_the_case(c.get("minutes"), case) is not None),
+                 key=lambda c: on_the_case(c["minutes"], case))
+    for c in fit:
+        c["fits"] = True
+    return (fit + [c for c in found if not c.get("minutes")] if fit else found)[:limit]
+
+
+def film_candidates(cfg: Config, query: str, fetch=None, minutes: int | None = None) -> list[dict]:
     """The Wrong film list for a name (or an IMDb number / link, or a TMDB link): TMDB's films, else IMDb's (its data
     files: no posters), and last the name just as you typed it (marked "typed"), so a film nobody
-    lists can still be named. [{"id", "name", "year", "original", "poster_path", "overview", "imdb"?}]"""
+    lists can still be named. [{"id", "name", "year", "original", "poster_path", "overview", "imdb"?}]
+    `minutes`: the length on the back of the case; the films that long come first (by_length)."""
     from discrip import imdb
     query = (query or "").strip()
     if not query:
@@ -2457,11 +2507,15 @@ def film_candidates(cfg: Config, query: str, fetch=None) -> list[dict]:
             if shows:
                 return shows
     else:
-        found = series.tmdb_candidates(cfg.tmdb.api_key, "movie", query, fetch, limit=8, langs=_langs(cfg))
+        found = series.tmdb_candidates(cfg.tmdb.api_key, "movie", query, fetch, limit=20 if minutes else 8,
+                                       langs=_langs(cfg))
     if not found and cfg.imdb.enabled:
-        hits = [t for t in imdb.search(cfg.cache_dir, query, "movie")][:8] if not m else []
+        hits = [t for t in imdb.search(cfg.cache_dir, query, "movie")][:40 if minutes else 8] if not m else []
         found = [{"id": None, "name": t.title, "year": t.year, "original": "", "poster_path": "",
-                  "overview": f"IMDb · {t.minutes} min" if t.minutes else "IMDb", "imdb": t.imdb_id} for t in hits]
+                  "overview": f"IMDb · {t.minutes} min" if t.minutes else "IMDb", "imdb": t.imdb_id,
+                  "minutes": t.minutes} for t in hits]
+    if minutes and not m:
+        found = by_length(cfg, found, minutes, fetch)
     if not m:
         _, name, year = movie_name(cfg.behavior.naming, override=query)
         if not any(c["name"].casefold() == name.casefold() and (not year or c["year"] == year) for c in found):
@@ -2494,6 +2548,11 @@ def remember_film(cfg: Config, job, choice: dict) -> None:
             entry["titles"] = [this]
         entry.update(name=choice["name"], year=choice.get("year"), source="wrong film")
         filmguess.Clues(cfg.state_dir).corrected(job.disc_key, choice["name"])     # that clue is trusted less
+        if choice.get("id") and cfg.tmdb.api_key:           # the box it is from (asks TMDB, so in the background)
+            import threading
+            from discrip import filmbox
+            threading.Thread(target=filmbox.remember, args=(cfg, choice["id"], job.disc_key, label), daemon=True,
+                             name="film-box").start()
     entry.setdefault("films", films)
     known.put(content_hash, entry.get("label") or label, entry)
     log.info("  this disc is remembered as %s (%s)", choice["name"], choice.get("year") or "year unknown")
@@ -2516,6 +2575,7 @@ def rename_film(cfg: Config, queue, job, old_name: str, choice: dict) -> str:
         imdb_id = choice.get("imdb") or film_imdb_id(cfg, name, year, tmdb_id)
         folder = folder.parent / (safe_name(display) + id_tag(cfg.behavior.folder_ids, tmdb_id, imdb_id))
     new = folder / f"{safe_name(display + ending)}{old.suffix}"
+    queue.update(job, sure="")                     # you said which film it is
     return move_output_later(queue, job, new, label=new.stem, cleanup_levels=1 if own_folder else 0)
 
 

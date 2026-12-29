@@ -11,6 +11,14 @@ from discrip.logsetup import log
 COLUMNS_FILE = "columns.json"
 
 
+def sure_tip(job) -> str:
+    """The queue's line about how sure a film's name is ("" when nothing is known about it)."""
+    sure = getattr(job, "sure", "")
+    from discrip.sure import is_guess
+    return f"\nThe name: {sure[0].lower()}{sure[1:]}." + (
+        "\nNot right? Rename… gives the film its right name." if is_guess(sure) else "") if sure else ""
+
+
 def status_tip(job, *, ahead: int = 0, disc_first: bool = False, paused: bool = False) -> str:
     """Why this encode has the status it has. `ahead`: unfinished encodes before it; `disc_first`: a disc
     is ripping and encoding waits for it; `paused`: you pressed Pause."""

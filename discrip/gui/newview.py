@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QColor, QIntValidator, QPainter, QPen
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QSizePolicy, QWidget
 
 from discrip.jobqueue import DONE, FAILED, PENDING, RUNNING
@@ -1324,6 +1324,7 @@ class WrongShowDialog(QDialog):
         self.setWindowTitle(f"Wrong {self.noun}")
         self.find, self.image = find, image
         self.found: list[dict] = []
+        self.case = 0                              # the minutes on the case, in the search shown now
         self.posters: dict = {}
         lay = QVBoxLayout(self)
         intro = QLabel(f"DiscRip guessed <b>{guessed}</b>. Pick the show this disc really is: its name, "
@@ -1342,6 +1343,16 @@ class WrongShowDialog(QDialog):
         go.setAutoDefault(False)
         go.clicked.connect(self.look)
         row.addWidget(self.search, 1)
+        self.minutes = QLineEdit()                 # films: the length printed on the back of the case
+        self.minutes.setPlaceholderText("Minutes on the case")
+        self.minutes.setValidator(QIntValidator(0, 999, self.minutes))
+        self.minutes.setFixedWidth(self.minutes.fontMetrics().horizontalAdvance("Minutes on the case") + 24)
+        self.minutes.setToolTip("How long the film is, as printed on the back of the case (117). Only the films "
+                                "called that and that long are shown; the few minutes a European DVD is shorter "
+                                "are allowed for.")
+        self.minutes.returnPressed.connect(self.look)
+        self.minutes.setVisible(self.noun == "film")
+        row.addWidget(self.minutes)
         row.addWidget(go)
         lay.addLayout(row)
         self.list = QListWidget()
@@ -1367,7 +1378,7 @@ class WrongShowDialog(QDialog):
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key_Return, Qt.Key_Enter):       # never picks a show by itself
-            if self.search.hasFocus():
+            if self.search.hasFocus() or self.minutes.hasFocus():
                 self.look()
             return
         super().keyPressEvent(event)
@@ -1397,7 +1408,10 @@ class WrongShowDialog(QDialog):
         text = self.search.text().strip()
         if text:
             self.status.setText("Looking…")
-            self._run(lambda: self.find(text), self.show_found)
+            digits = self.minutes.text().strip()
+            self.case = int(digits) if self.noun == "film" and digits.isdigit() else 0
+            minutes = self.case
+            self._run(lambda: self.find(text, minutes) if minutes else self.find(text), self.show_found)
 
     def show_found(self, found):
         from PySide6.QtWidgets import QListWidgetItem
@@ -1408,7 +1422,8 @@ class WrongShowDialog(QDialog):
         for c in self.found:
             original = f"\n{c['original']}" if c.get("original") and c["original"] != c["name"] else ""
             about = (c.get("overview") or "").split(". ")[0][:110]
-            it = QListWidgetItem(f"{c['name']} ({c['year'] or '?'}){marks.get(c.get('mark'), '')}{original}"
+            long = f"  · {c['minutes']} min" if c.get("minutes") and "min" not in about else ""
+            it = QListWidgetItem(f"{c['name']} ({c['year'] or '?'}){long}{marks.get(c.get('mark'), '')}{original}"
                                  + (f"\n{about}" if about else ""))
             if c.get("mark") == "newer":
                 it.setForeground(QColor(WAIT_C))
@@ -1420,6 +1435,11 @@ class WrongShowDialog(QDialog):
         if self.noun == "film" and tv:
             self.status.setText(f"That is the TV series {tv[0]['name']}, not a film: rip the disc "
                                 f"again and answer that it is a series")
+        elif self.noun == "film" and self.case and others:
+            fit = sum(1 for c in self.found if c.get("fits"))
+            self.status.setText(f"{fit} film(s) of about {self.case} minutes found. Click the right one, then Use "
+                                "this film." if fit else f"No film found is known to run {self.case} minutes, so "
+                                "these are all with that name.")
         elif self.noun == "film":
             self.status.setText(f"{others} film(s) found. Click the right one (or the typed name), then Use this film."
                                 if others else "Nothing found: use the name as you typed it, or search another"

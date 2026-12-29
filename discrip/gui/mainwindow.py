@@ -955,6 +955,11 @@ class MainWindow(QMainWindow):
         head.addWidget(self.studio_xxx_btn, 0, Qt.AlignTop)
         right.addLayout(head)
         right.addWidget(self.disc_note)
+        self.disc_sure = QLabel("")                # how sure DiscRip is of the name, and why (sure.py)
+        self.disc_sure.setTextFormat(Qt.RichText)
+        self.disc_sure.setWordWrap(True)
+        self.disc_sure.setVisible(False)
+        right.addWidget(self.disc_sure)
         boxes = QHBoxLayout()                    # Found by · Episodes on disc · Original language · Format
         boxes.setSpacing(8)
         self.disc_boxes = {}
@@ -1560,9 +1565,9 @@ class MainWindow(QMainWindow):
             return
         cfg = self.cfg
 
-        def find(query):
+        def find(query, minutes=None):
             try:
-                return pipeline.film_candidates(cfg, query)
+                return pipeline.film_candidates(cfg, query, minutes=minutes)
             except Exception as exc:  # noqa: BLE001 - shown as nothing found
                 log.info("Wrong film list: %s", exc)
                 return []
@@ -1574,8 +1579,15 @@ class MainWindow(QMainWindow):
         log.info("Wrong film: it is %s (%s)", choice["name"], choice.get("year") or "year unknown")
         old_display = format_name(cfg.behavior.naming, old, d.get("year"))
         self._film_choice = (old_display, choice, set(d.get("jobs") or []), d.get("since"))
+        self._picked_by_you()
         self._on_identified(choice["name"], choice.get("year"), "movie", d.get("note", ""))
         self._apply_film_choice()
+
+    def _picked_by_you(self):
+        """Wrong film / Wrong show was used: the name is sure now."""
+        from discrip.sure import PICKED
+        self._disc_details = {**getattr(self, "_disc_details", {}), "sure": PICKED.word, "sure_why": PICKED.why}
+        self._show_disc_boxes()
 
     def _apply_film_choice(self):
         """The film picked under Wrong film, given to this disc's film jobs that still have the old
@@ -1610,6 +1622,7 @@ class MainWindow(QMainWindow):
         if not self._ok_to_rename(choice):
             return
         log.info("Wrong show: it is %s (%s)", choice["name"], choice.get("year") or "year unknown")
+        self._picked_by_you()
         self._load_poster(choice["name"], choice.get("year"), "tv", self.rip_poster)
         if self.rip_thread is not None and self._show_choice is not None:
             self._show_choice.set(choice)               # the rip takes it before it queues the next title
@@ -2248,7 +2261,7 @@ class MainWindow(QMainWindow):
             return
         self.stop.clear()
         ui = GuiUI(self.bridge, self.stop, interactive=True)
-        ui.find_films = lambda query: pipeline.film_candidates(self.cfg, query)
+        ui.find_films = lambda query, minutes=None: pipeline.film_candidates(self.cfg, query, minutes=minutes)
         opts = pipeline.RipOptions(source=source or self.source, mode=self.mode,
                                    extra_languages=list(self.extra_languages), subtitle_pick=list(self.subtitle_pick),
                                    episodes=self.episodes_spin.value(),
@@ -2930,6 +2943,11 @@ class MainWindow(QMainWindow):
             box.setVisible(bool(info.get(key)))
         name = d.get("name") or ""
         kind = d.get("kind") or ""
+        sure, why = info.get("sure", ""), info.get("sure_why", "")
+        self.disc_sure.setText(f"<b>{escape(sure)}</b>: {escape(why)}" if sure and why else escape(sure))
+        self.disc_sure.setToolTip("How sure DiscRip is of the name. Not right? "
+                                  f"{'Wrong film?' if kind == 'movie' else 'Wrong show?'} picks another.")
+        self.disc_sure.setVisible(bool(sure and name))
         skipped = info.get("skipped", "") if kind == "tv" else ""
         self.disc_skipped.setText(f"Skipped for now, still to rip: <b>{escape(skipped)}</b>" if skipped else "")
         self.disc_skipped.setVisible(bool(skipped))
@@ -3815,14 +3833,15 @@ class MainWindow(QMainWindow):
     def _queue_cells(self, j, ahead: int = 0):
         """(cells, status colour, tooltips) of one encode's row; `ahead`: how many are encoded before it."""
         from discrip.gui import newview
-        from discrip.gui.queueinfo import status_tip
+        from discrip.gui.queueinfo import status_tip, sure_tip
+        from discrip.sure import is_guess
         info = j.error if j.status == FAILED else (j.flag or ("naming waits for review" if j.review else ""))
         if j.xxx == "wanted" and j.status != FAILED:
             info = "; ".join(x for x in (info, "XXX warning is added after the encode") if x)
         raw, enc = self._job_sizes(j)
         length = newview.fmt_length(j.expected_duration) if j.expected_duration else ""
         encoded = newview.fmt_size(enc) + ("…" if enc and j.status == RUNNING else "")
-        cells = (j.status, j.label, length, newview.fmt_size(raw), encoded, j.dst, info)
+        cells = (j.status, j.label + ("  · a guess" if is_guess(j.sure) else ""), length, newview.fmt_size(raw), encoded, j.dst, info)
         tips = [""] * len(cells)
         if enc and raw:
             tips[4] = (f"{enc / raw * 100:.0f}% of the {newview.fmt_size(raw)} rip"
@@ -3831,6 +3850,7 @@ class MainWindow(QMainWindow):
                              and not self.cfg.behavior.encode_while_ripping)
         for c in (1, 5, 6):
             tips[c] = cells[c]                  # the whole text, when the column cuts it short
+        tips[1] += sure_tip(j)
         return cells, STATUS_COLORS.get(j.status, "#000"), tuple(tips)
 
     def _fill_queue_table(self, jobs):
@@ -3844,7 +3864,8 @@ class MainWindow(QMainWindow):
         ahead = 0                                # unfinished encodes above this row
         for r, j in enumerate(jobs):
             if j.status in (DONE, FAILED):       # a finished encode's row only changes when you change it
-                key = (j.status, j.label, j.dst, j.flag, j.error, j.review, j.xxx, j.raw_size, j.expected_duration)
+                key = (j.status, j.label, j.dst, j.flag, j.error, j.review, j.xxx, j.raw_size, j.expected_duration,
+                       j.sure)
                 hit = cache.get(j.id)
                 if hit is None or hit[0] != key:
                     hit = cache[j.id] = (key, self._queue_cells(j))
