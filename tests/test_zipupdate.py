@@ -112,6 +112,17 @@ class ZipUpdateTests(unittest.TestCase):
         self.assertEqual(zipupdate.remember(self.root, "claude/test", "t1", self.hub), [])
         self.assertEqual(zipupdate.read_marker(self.root)["commit"], "t1")
 
+    def test_the_new_way_of_counting_is_later_than_a_higher_old_number(self):
+        (self.root / zipupdate.MARKER).unlink()
+        mine = self.root / "discrip/__init__.py"
+        mine.write_text(init("0.12.5.2"))
+        self.hub.push("master", "m2", discrip____init__=init("0.7.1.2") + "NUMBERING = 2\n")
+        self.assertEqual(zipupdate.newer(self.root, self.hub)[1], "m2")
+        mine.write_text(init("0.7.1.2") + "NUMBERING = 2\n")
+        self.assertIsNone(zipupdate.newer(self.root, self.hub))
+        self.hub.push("master", "m3", discrip____init__=init("0.12.2.1"))
+        self.assertIsNone(zipupdate.newer(self.root, self.hub))
+
     def test_through_selfupdate(self):
         self.hub.push("claude/test", "t2", discrip____init__=init("1.0"), discrip__a="2")
         with mock.patch.object(zipupdate.newer, "__defaults__", (self.hub,)), \

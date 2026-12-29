@@ -11,18 +11,18 @@ change only takes effect after DiscRip is restarted.
 - Commit or push only when the owner asks.
 - **Every change to DiscRip raises the version**, in the same commit, on test branches too (not only at a
   release). Write it in both `pyproject.toml` and `discrip/__init__.py`. How much:
-  - **small**, the 4th number (0.12.3 → 0.12.3.1): nothing new, only better. A mistake fixed, wording,
+  - **small**, the 4th number (0.7.1 → 0.7.1.1): nothing new, only better. A mistake fixed, wording,
     something moved to another place;
-  - **medium**, the 3rd number (0.12.3.2 → 0.12.4): something new that DiscRip could do without. Quality of
+  - **medium**, the 3rd number (0.7.1.2 → 0.7.2): something new that DiscRip could do without. Quality of
     life, or a very small addition;
-  - **big**, the 2nd number (0.12.4 → 0.13.0): it changes how someone uses DiscRip from now on, like "Start a
+  - **big**, the 2nd number (0.7.2 → 0.8.0): it changes how someone uses DiscRip from now on, like "Start a
     series" or an e-mail when something is done. A really big redesign of the program is big too.
 
   To choose, ask in this order: Will the owner use DiscRip differently from now on, or is its design
   fundamentally changed? Yes: big. Is anything new? Yes: medium. Otherwise: small. If it is still
   a close call, take medium, and tell the owner which size you chose and why.
 
-  The numbers after the raised one start over, and 9 is followed by 10 (0.12.9 → 0.12.10). Work done side by
+  The numbers after the raised one start over, and 9 is followed by 10 (0.7.9 → 0.7.10). Work done side by
   side: whoever is merged last takes the next free number. Changes only to notes, rules or tests don't count.
 - **Every push to `master`/`main` is a release.** Check the version (above), add the version's section to
   `CHANGELOG.md`, commit, `git tag -a vX.Y.Z`, then push `master`, `main` (kept equal to `master`) and the

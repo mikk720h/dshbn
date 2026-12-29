@@ -25,6 +25,7 @@ MASTER = "master"
 MARKER = ".discrip-copy.json"
 BACKUP = ".discrip-backup"
 _VERSION_RE = re.compile(r'__version__\s*=\s*"([^"]+)"')
+_NUMBERING_RE = re.compile(r"^NUMBERING\s*=\s*(\d+)", re.M)
 
 Fetch = Callable[[str], bytes]
 
@@ -63,8 +64,18 @@ def _version(text: str) -> str:
     return m.group(1) if m else ""
 
 
+def _order(text: str) -> tuple[int, ...]:
+    """Which of two DiscRips is the later one: the way versions are counted first, then the number."""
+    m = _NUMBERING_RE.search(text)
+    return (int(m.group(1)) if m else 1, *(int(n) for n in re.findall(r"\d+", _version(text))))
+
+
+def _local_init(root: Path) -> str:
+    return (root / "discrip" / "__init__.py").read_text(encoding="utf-8", errors="replace")
+
+
 def local_version(root: Path) -> str:
-    return _version((root / "discrip" / "__init__.py").read_text(encoding="utf-8", errors="replace"))
+    return _version(_local_init(root))
 
 
 def _api(path: str, fetch: Fetch):
@@ -76,8 +87,11 @@ def _commit_of(branch: str, fetch: Fetch) -> str:
 
 
 def remote_version(commit: str, fetch: Fetch = _fetch) -> str:
-    return _version(fetch(f"https://raw.githubusercontent.com/{REPO}/{commit}/discrip/__init__.py")
-                    .decode("utf-8", "replace"))
+    return _version(_remote_init(commit, fetch))
+
+
+def _remote_init(commit: str, fetch: Fetch) -> str:
+    return fetch(f"https://raw.githubusercontent.com/{REPO}/{commit}/discrip/__init__.py").decode("utf-8", "replace")
 
 
 def newer(root: Path, fetch: Fetch = _fetch) -> tuple[str, str, int] | None:
@@ -86,9 +100,7 @@ def newer(root: Path, fetch: Fetch = _fetch) -> tuple[str, str, int] | None:
     marker = read_marker(root)
     if not marker:                       # a plain zip download: only a later version counts as newer
         commit = _commit_of(MASTER, fetch)
-        there, here = remote_version(commit, fetch), local_version(root)
-        as_numbers = [tuple(int(n) for n in re.findall(r"\d+", v)) for v in (there, here)]
-        return (MASTER, commit, 1) if as_numbers[0] > as_numbers[1] else None
+        return (MASTER, commit, 1) if _order(_remote_init(commit, fetch)) > _order(_local_init(root)) else None
     for branch in dict.fromkeys((marker.get("branch") or MASTER, MASTER)):
         try:
             commit = _commit_of(branch, fetch)
