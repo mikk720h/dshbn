@@ -282,11 +282,16 @@ def read_text(pics: list[Picture], lang: str = "dan", tess: Path | None = None, 
     return "\n".join(texts)
 
 
-def extract_sup(mkvmerge, src: Path, track_id: int, work: Path) -> bytes:
-    """A Blu-ray subtitle track of an .mkv (b"" when it can't be taken out)."""
+def extract_sup(mkvmerge, src: Path, track: dict, work: Path) -> bytes:
+    """A Blu-ray subtitle track of an .mkv, as mkvmerge lists it (b"" when it can't be taken out)."""
+    from discrip import mkvsubs
+    number = track.get("properties", {}).get("number")
+    quick = mkvsubs.pgs_track(src, number) if number else None
+    if quick:
+        return quick
     from discrip.tracknames import mkvtoolnix_tool
     out = work / "track.sup"
-    r = proc.capture(mkvtoolnix_tool(mkvmerge, "mkvextract").cmd(src, "tracks", f"{track_id}:{out}"))
+    r = proc.capture(mkvtoolnix_tool(mkvmerge, "mkvextract").cmd(src, "tracks", f"{track['id']}:{out}"))
     return out.read_bytes() if r.returncode < 2 and out.exists() else b""
 
 

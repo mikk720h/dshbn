@@ -174,7 +174,7 @@ def subtitle_text(mkvmerge, path: Path, langs: tuple[str, ...] = ("dan", "eng"),
                     if text.strip():
                         return text
             elif "PGS" in codec:
-                text = vobsub.read_text(vobsub.sup_pictures(vobsub.extract_sup(mkvmerge, path, t["id"], work)),
+                text = vobsub.read_text(vobsub.sup_pictures(vobsub.extract_sup(mkvmerge, path, t, work)),
                                         "dan" if lang == "dan" else "eng")
                 if text.strip():
                     return text
