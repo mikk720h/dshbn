@@ -442,7 +442,8 @@ complete v0.5.0 program is still the git tag `ui-classic-backup` and the v0.5.0 
   the summary is too vague (a pilot), the answer is "can't tell" and the name stays.
 * **The time left of encodes still waiting** is learned: DiscRip remembers how fast each preset encoded the
   last few times and uses that for the queue's finish time.
-* **When it's done:** a sound (`sound_when_done`, your own `.wav` in `done_sound`), a notification, an e-mail
+* **When it's done:** a sound (`sound_when_done`; your own `.wav` in `done_sound`, blank for
+  DiscRip's, `windows` for Windows' own), a notification, an e-mail
   (`[email]`, sent from your address to itself; for Gmail an app password, saved encrypted for your Windows
   user, never in the config file), or shutting the PC down.
 * **The PC stays awake** while ripping or encoding (`keep_awake`).

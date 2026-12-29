@@ -9,17 +9,34 @@ from discrip.config import Config
 from discrip.logsetup import log
 
 
+WINDOWS_SOUND = "windows"        # done_sound = "windows": Windows' own sound instead of DiscRip's
+
+
+def default_sound() -> Path:
+    """The done sound that comes with DiscRip (bundled inside a PyInstaller build, too)."""
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+    return base / "discrip" / "media" / "done.wav"
+
+
+def done_sound(cfg: Config) -> Path | None:
+    """The .wav to play when a disc is done: your own, else DiscRip's. None = Windows' own sound."""
+    own = cfg.behavior.done_sound.strip()
+    if own.lower() == WINDOWS_SOUND:
+        return None
+    return next((p for p in (Path(own) if own else None, default_sound()) if p and p.is_file()), None)
+
+
 def disc_done(cfg: Config, ok: bool = True) -> None:
-    """Windows: the system 'asterisk' sound (done) or 'hand' sound (failed). Elsewhere: the
+    """Windows: the done sound, or the system 'hand' sound when it failed. Elsewhere: the
     terminal bell. Never raises; silent when [behavior] sound_when_done = false."""
     if not cfg.behavior.sound_when_done:
         return
     try:
         if sys.platform == "win32":
             import winsound
-            own = cfg.behavior.done_sound
-            if ok and own and Path(own).is_file():
-                winsound.PlaySound(own, winsound.SND_FILENAME | winsound.SND_ASYNC)
+            wav = done_sound(cfg) if ok else None
+            if wav:
+                winsound.PlaySound(str(wav), winsound.SND_FILENAME | winsound.SND_ASYNC)
             else:
                 winsound.MessageBeep(winsound.MB_ICONASTERISK if ok else winsound.MB_ICONHAND)
         else:
