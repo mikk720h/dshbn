@@ -168,13 +168,32 @@ def translate_texts(texts: list[str], src: str, dst: str, engine: str = "google"
     return out
 
 
+def translate_by_settings(cfg, cues: list[Cue], src: str, dst: str, fetch=None, progress: ProgressFn | None = None) -> list[Cue]:
+    """The cues translated by the translator chosen in Settings; by Google when the one on this PC can't."""
+    engine = cfg.translate.engine
+    if engine == "local":
+        from discrip import translator
+        folder = translator.find(cfg)
+        try:
+            if folder is None:
+                raise translator.Unable("the translator isn't on this PC (Set up this PC downloads it)")
+            return translate_cues(cues, src, dst, progress=progress,
+                                  local=lambda texts: translator.translate(folder, texts, src, dst, progress))
+        except translator.Unable as exc:
+            log.warning("Google translates these subtitles instead: %s", exc)
+            engine = "google"
+    return translate_cues(cues, src, dst, engine, cfg.translate.deepl_key, fetch, progress)
+
+
 def translate_cues(cues: list[Cue], src: str, dst: str, engine: str = "google", key: str = "",
-                   fetch=None, progress: ProgressFn | None = None) -> list[Cue]:
+                   fetch=None, progress: ProgressFn | None = None, local=None) -> list[Cue]:
+    """local(texts) -> translations: use that instead of Google or DeepL."""
     turns = [_turns(c.text) for c in cues]          # each speaker by themselves, one line each for the translator
-    english = src == "eng" and dst == "dan"
+    english = src == "eng" and dst == "dan" and local is None
     asked = [t for said in turns for t in said]
-    got = translate_texts([_plainer(t) if english else t for t in asked], src, dst, engine, key, fetch, progress)
-    got = [(english and _SHORT.get(t.strip(" .!").lower())) or g.replace("\u200b", "").strip() for t, g in zip(asked, got)]
+    got = local(asked) if local else translate_texts([_plainer(t) if english else t for t in asked], src, dst, engine, key,
+                                                     fetch, progress)
+    got = [(english and _short(t)) or g.replace("\u200b", "").strip() for t, g in zip(asked, got)]
     out, at = [], 0
     for c, said in zip(cues, turns):
         mine, at = got[at:at + len(said)], at + len(said)
@@ -191,6 +210,12 @@ def translate_cues(cues: list[Cue], src: str, dst: str, engine: str = "google", 
 # What Google gets wrong with a short line by itself ("Right." became "Højre.", the direction).
 _SHORT = {"no": "Nej.", "right": "Ja.", "sure": "Ja da.", "there you go": "Sådan."}
 _PLAINER = ((r"\b([Aa])re you kidding\b", r"\1re you joking"), (r"\bI can tell\b(?= (?:this|that|it|you|he|she|they|we)\b)", "I can see"))
+
+
+def _short(text: str) -> str:
+    if re.fullmatch(r"(?i)\W*no\b(\W+no\b)+\W*", text):               # "No! No! No!" became "Ingen! Ingen! Ingen!"
+        return re.sub(r"(?i)\bno\b", lambda m: "Nej" if m[0][0] == "N" else "nej", text)
+    return _SHORT.get(text.strip(" .!").lower(), "")
 
 
 def _plainer(text: str) -> str:
@@ -324,8 +349,7 @@ def translate_file(cfg, tools, path: Path, track_number: int, fetch=None,
             raise TranslateError(f"subtitle {track.number} has no text to translate")
         log.info("Translating %d lines of %s from %s to %s (%s)", len(cues), path.name, NAMES[src], NAMES[dst],
                  cfg.translate.engine)
-        done = translate_cues(cues, src, dst, cfg.translate.engine, cfg.translate.deepl_key, fetch,
-                              lambda f, s: say(0.1 + 0.8 * f, s))
+        done = translate_by_settings(cfg, cues, src, dst, fetch, lambda f, s: say(0.1 + 0.8 * f, s))
         out = work / f"translated.{ISO1[dst]}.srt"
         out.write_text(write_srt(done), encoding="utf-8")
         say(0.92, "Adding the new subtitle track…")

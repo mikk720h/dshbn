@@ -157,6 +157,12 @@ guessing.
   as they are. DVD and Blu-ray subtitles are pictures, so DiscRip reads them as text first, with Tesseract. Only the subtitle text is sent to the translator: `[translate] engine = "google"` (no key) or
   `"deepl"` with a free `deepl_key` from [deepl.com/pro-api](https://www.deepl.com/pro-api) (better Danish).
   A machine translation is a help, not a perfect one.
+  **A better translator, on your own PC:** tick *Translate subtitles on this PC* in **Set up this PC**. It downloads
+  about 11 GB into a folder you choose (TranslateGemma, run by Ollama) and needs a graphics card with 12 GB of memory or
+  more. It is free, needs no key, and works without internet once it is there. It knows what was said just before, and
+  a line that is missing or still in English is done again. In a test of 200 lines from three films it got 9 wrong and
+  Google 25. A film takes about 5 minutes, and it and the encodes take turns on the graphics card. When it can't,
+  Google translates. Delete the folder to remove it.
 * **Danish subtitles for the films you pick.** Press **Find Danish subtitles** on the disc, or right-click an
   encode (several at once, or a whole season), before, during or after the encode; or pick a file in the
   Library tab. Once the file is in the library, DiscRip looks on OpenSubtitles.com for Danish subtitles made by

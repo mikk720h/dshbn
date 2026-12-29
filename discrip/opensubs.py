@@ -507,8 +507,7 @@ def translate_english(cfg, tools, path: Path, say, fetch=None) -> Path:
             cues = [c for c in cues if c.text]
             if not cues:
                 raise SubsError("no talk could be read in its English subtitles")
-            done = tr.translate_cues(cues, "eng", "dan", cfg.translate.engine, cfg.translate.deepl_key, fetch,
-                                     lambda _f, text: say(text))
+            done = tr.translate_by_settings(cfg, cues, "eng", "dan", fetch, lambda _f, text: say(text))
     except tr.TranslateError as exc:
         if isinstance(exc.__cause__, OSError):
             raise NotNow(str(exc), AGAIN) from exc
@@ -558,8 +557,7 @@ def fill(cfg, tools, path: Path, cues: list, holes: list[tuple[float, float]], s
                 missing += said
         if not missing:
             return cues, 0
-        done = tr.translate_cues(missing, "eng", "dan", cfg.translate.engine, cfg.translate.deepl_key, fetch,
-                                 lambda _f, text: say(text))
+        done = tr.translate_by_settings(cfg, missing, "eng", "dan", fetch, lambda _f, text: say(text))
     except Exception as exc:  # noqa: BLE001 - the person's subtitle is still good
         log.warning("%s: talk may be missing in the Danish subtitles around %s, and it couldn't be translated: %s", path.name,
                     ", ".join(f"{int(a // 60)}-{int(b // 60)} min" for a, b in holes), exc)

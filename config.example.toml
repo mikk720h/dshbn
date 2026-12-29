@@ -129,8 +129,10 @@ enabled = true                     # when TheDiscDB and TMDB don't know a film: 
 [translate]
 # File > Translate subtitles… (and right-click a finished file): English subtitles to Danish or the
 # other way, added to the file as a new track ("Danish (machine translated)"). Only when you click.
-engine = "google"                  # google (no key needed) | deepl (better; free key at deepl.com/pro-api)
+engine = "google"                  # google (no key needed) | local (the translator on this PC: better, free, slower;
+                                   # Set up this PC downloads it) | deepl (needs a key from deepl.com/pro-api)
 deepl_key = ""
+folder = ""                        # where the translator on this PC is ("" = DiscRip looks for "DiscRip translator")
 
 [opensubtitles]
 # Find Danish subtitles (on the disc, or right-click an encode): fetched from OpenSubtitles.com once the file is in

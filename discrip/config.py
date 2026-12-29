@@ -200,7 +200,7 @@ class IMDbConfig:
     enabled: bool = True        # IMDb's data files (about 250 MB, weekly): names when TheDiscDB and TMDB have none
 
 
-TRANSLATE_ENGINES = ("google", "deepl")
+TRANSLATE_ENGINES = ("google", "local", "deepl")
 
 
 @dataclass
@@ -208,8 +208,10 @@ class TranslateConfig:
     # File > Translate subtitles (only when you click it): English <-> Danish, added as a new track.
     # "google": Google Translate's free web address (no key); "deepl": DeepL (needs deepl_key,
     # free at deepl.com/pro-api, 500,000 characters a month). Only the subtitle text is sent.
+    # "local": the translator on this PC (translator.py), which Set up this PC downloads into `folder`.
     engine: str = "google"
     deepl_key: str = ""
+    folder: str = ""
 
 
 @dataclass
@@ -651,7 +653,8 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
     s.warn_unknown(warnings)
 
     s = _Section("translate", raw.get("translate", {}), errors)
-    tr = TranslateConfig(engine=s.choice("engine", "google", TRANSLATE_ENGINES), deepl_key=s.str("deepl_key"))
+    tr = TranslateConfig(engine=s.choice("engine", "google", TRANSLATE_ENGINES), deepl_key=s.str("deepl_key"),
+                         folder=s.str("folder"))
     if tr.engine == "deepl" and not tr.deepl_key:
         errors.append('[translate] engine = "deepl" needs deepl_key')
     s.warn_unknown(warnings)

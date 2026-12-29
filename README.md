@@ -124,7 +124,7 @@ it rips, ejects and encodes in the background while you put in the next one.
   drops empty ones, and lets you look at every subtitle track side by side (and play them in VLC) before
   you choose.
 - **Translate subtitles, only when you click**: English to Danish or Danish to English, added to the
-  finished file as a new track (Google Translate, or DeepL with a free key).
+  finished file as a new track (Google Translate, a better translator that runs on your own PC, or DeepL).
 - **Find Danish subtitles, for the films you pick**: press it on the disc or right-click an encode, and once the
   file is done DiscRip looks on OpenSubtitles.com for Danish subtitles, sets them to the disc's own timing and
   puts them beside the film. When none fits, the English ones are translated instead.

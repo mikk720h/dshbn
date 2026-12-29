@@ -9,10 +9,10 @@ import threading
 from pathlib import Path
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit,
+from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit,
                                QPushButton, QVBoxLayout)
 
-from discrip import pcsetup, vlcbluray
+from discrip import pcsetup, translator, vlcbluray
 from discrip.config import Config, handbrake_gui_presets
 from discrip.logsetup import log
 from discrip.tomledit import update_toml
@@ -84,6 +84,22 @@ class SetupPcDialog(QDialog):
         self.vlc_box.setEnabled(pcsetup.IS_WINDOWS)
         lay.addWidget(self.vlc_box)
 
+        have = translator.find(cfg)
+        self.translator_folder = have or translator.new_folder(cfg)
+        self.translator_box = QCheckBox()
+        self.translator_box.setToolTip("Danish subtitles a machine has to make are translated here instead of by Google: fewer "
+                                       "mistakes, free, no key and no internet. Google does it when this can't. Delete the "
+                                       "folder to remove it.")
+        self.translator_box.setEnabled(pcsetup.IS_WINDOWS)
+        self.folder_btn = QPushButton("Folder…")
+        self.folder_btn.clicked.connect(self.pick_folder)
+        self.folder_btn.setVisible(pcsetup.IS_WINDOWS and have is None)
+        at = QHBoxLayout()
+        at.addWidget(self.translator_box, 1)
+        at.addWidget(self.folder_btn)
+        lay.addLayout(at)
+        self._name_translator(have is not None)
+
         self.log_box = QPlainTextEdit()
         self.log_box.setReadOnly(True)
         self.log_box.setMinimumHeight(160)
@@ -112,13 +128,27 @@ class SetupPcDialog(QDialog):
         lay.addLayout(row)
         self.resize(640, 480)
 
+    def _name_translator(self, have: bool):
+        self.translator_box.setText(f"Translate subtitles on this PC, with the translator in {self.translator_folder}" if have else
+                                    "Translate subtitles on this PC: about 11 GB, for a graphics card with 12 GB of memory or "
+                                    f"more\n({self.translator_folder})")
+        self.translator_box.setChecked(have and self.cfg.translate.engine == "local")
+
+    def pick_folder(self):
+        name = QFileDialog.getExistingDirectory(self, "Where should the translator go?", str(self.translator_folder.parent))
+        if name:
+            self.translator_folder = Path(name) if translator.ready(Path(name)) else Path(name) / translator.NAME
+            self._name_translator(False)
+            self.translator_box.setChecked(True)
+
     # ------------------------------------------------------------------ the work, in the background
     def chosen(self) -> list[pcsetup.Program]:
         return [p for b, p in self.boxes if b.isChecked()]
 
     def start(self):
         progs, presets, vlc = self.chosen(), self.preset_box.isChecked(), self.vlc_box.isChecked()
-        if not progs and not presets and not vlc:
+        local = self.translator_box.isChecked()
+        if not progs and not presets and not vlc and not local:
             return
         if presets and pcsetup.handbrake_window_open():
             QMessageBox.information(self, "Set up this PC", "Close the HandBrake window first: it saves its "
@@ -127,7 +157,7 @@ class SetupPcDialog(QDialog):
         self.start_btn.setEnabled(False)
         self.restart_btn.setEnabled(False)
         self.close_btn.setEnabled(False)
-        self._thread = threading.Thread(target=self._work, args=(progs, presets, vlc), name="pcsetup", daemon=True)
+        self._thread = threading.Thread(target=self._work, args=(progs, presets, vlc, local), name="pcsetup", daemon=True)
         self._thread.start()
         QTimer.singleShot(200, self._poll)
 
@@ -135,7 +165,7 @@ class SetupPcDialog(QDialog):
         log.info("Set up this PC: %s", text)
         self._lines.put(text)
 
-    def _work(self, progs, presets, vlc=False):
+    def _work(self, progs, presets, vlc=False, local=False):
         bad = 0
         for p in progs:
             self._say(f"{p.name}: installing or updating…")
@@ -150,7 +180,24 @@ class SetupPcDialog(QDialog):
             bad += not ok
             self.changed |= ok and not line.endswith(vlcbluray.ALREADY)
             self._say(("✓ " if ok else "✗ ") + line)
+        if local:
+            ok, line = translator.install(self.translator_folder, self._say)
+            bad += not ok
+            self.changed |= ok and not line.endswith(pcsetup.NEWEST)
+            self._say(("✓ " if ok else "✗ ") + line)
+            if ok and self.cfg.source:
+                self._save({"translate": {"engine": "local", "folder": str(self.translator_folder)}})
         self._lines.put(None if not bad else False)
+
+    def _save(self, changes: dict) -> None:
+        """These settings into config.toml."""
+        path = Path(self.cfg.source)
+        old = path.read_text(encoding="utf-8")
+        new = update_toml(old, changes)
+        if new != old:
+            path.write_text(new, encoding="utf-8")
+            self.changed = True
+        self.changed_settings = True
 
     def _handbrake(self) -> list[str] | None:
         if self.handbrake_cmd:
@@ -198,13 +245,7 @@ class SetupPcDialog(QDialog):
             self._say(f"Your old presets are kept in {backup}")
         changes = config_changes(self.bundle)
         if changes and self.cfg.source:
-            path = Path(self.cfg.source)
-            old = path.read_text(encoding="utf-8")
-            new = update_toml(old, changes)
-            if new != old:
-                path.write_text(new, encoding="utf-8")
-                self.changed = True
-            self.changed_settings = True
+            self._save(changes)
             self._say("✓ DiscRip now uses these presets (Settings → HandBrake).")
         return True
 

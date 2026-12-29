@@ -76,6 +76,24 @@ def _popen(cmd: list[str], merge_stderr: bool) -> subprocess.Popen:
     return p
 
 
+def background(cmd: list[str], env: dict | None = None) -> subprocess.Popen:
+    """A program that runs beside DiscRip until end_background(), or until DiscRip closes. What it writes is dropped."""
+    log.debug("run: %s", subprocess.list2cmdline(cmd))
+    try:
+        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+                             **child_flags())
+    except OSError as exc:
+        raise _why(exc, cmd) from exc
+    with _lock:
+        _active.add(p)
+    return p
+
+
+def end_background(p: subprocess.Popen) -> None:
+    terminate(p)
+    _forget(p)
+
+
 def _forget(p: subprocess.Popen) -> None:
     with _lock:
         _active.discard(p)
