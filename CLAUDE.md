@@ -21,7 +21,9 @@ change only takes effect after DiscRip is restarted.
   4. **Unsure? Always the smaller one.** Tell the owner which size you chose and why. Cases already settled:
      - a new choice inside something that is there: small; a new thing of its own: medium;
      - a fix is always small, however bad the mistake or long the work; so are changes nobody can see;
-     - something DiscRip now does by itself: medium, or big if the owner no longer has to do it (finding film names);
+     - something DiscRip now does by itself: medium. Big only when it takes over a main part of getting a disc into
+       the library that the owner had to do (finding film names). Updating itself (not part of a disc) and
+       scanning a new disc by itself (the owner still presses Rip disc) are medium;
      - DiscRip does something differently: small if it only makes the result more right, medium if it gives
        something new.
   5. **Removing something** has the size of the thing removed.
