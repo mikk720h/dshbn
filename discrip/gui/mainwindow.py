@@ -797,11 +797,12 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
     def show_server_films(self):
         """The films on your server and what each is from. A list to read: nothing on the server is changed."""
         from discrip.gui.serverfilmsdialog import ServerFilmsDialog
-        if not self.cfg.behavior.server_films:
-            QMessageBox.information(self, "Films on my server", "DiscRip doesn't know where the films on your server "
-                                    "are. Choose the folder in Settings, Behaviour, \"The films on my server\". "
-                                    "DiscRip only looks at the names there. It never changes, moves or deletes "
-                                    "anything.")
+        from discrip import serverfilms
+        if not serverfilms.source(self.cfg):
+            QMessageBox.information(self, "Films on my server", "DiscRip doesn't know which films are on your server. "
+                                    "Fill in Jellyfin's address and login in Settings, Behaviour, or choose the "
+                                    "folder they are in. DiscRip only reads the list. It never changes, moves or "
+                                    "deletes anything.")
             return
         d = ServerFilmsDialog(self.cfg, self)
         d.setAttribute(Qt.WA_DeleteOnClose)

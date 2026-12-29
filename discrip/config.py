@@ -219,6 +219,12 @@ class OpenSubtitlesConfig:
 
 
 @dataclass
+class JellyfinConfig:
+    address: str = ""                    # "http://192.168.1.10:8096"
+    username: str = ""                   # a user made for DiscRip, not an administrator; the password is saved encrypted
+
+
+@dataclass
 class EmailConfig:
     enabled: bool = False                # an e-mail when every encode in the queue is done
     address: str = ""                    # sent from and to this address (e.g. your Gmail)
@@ -281,6 +287,7 @@ class Config:
     email: EmailConfig = field(default_factory=EmailConfig)
     translate: TranslateConfig = field(default_factory=TranslateConfig)
     opensubtitles: OpenSubtitlesConfig = field(default_factory=OpenSubtitlesConfig)
+    jellyfin: JellyfinConfig = field(default_factory=JellyfinConfig)
     source: Path | None = None  # the file this was loaded from
 
     @property
@@ -466,7 +473,7 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
     known = {"paths", "makemkv", "languages", "handbrake", "behavior", "series", "thediscdb", "tmdb", "imdb", "email", "translate",
-             "opensubtitles"}
+             "opensubtitles", "jellyfin"}
     for key in raw:
         if key not in known:
             warnings.append(f"unknown section [{key}] ignored")
@@ -660,10 +667,14 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
     osub = OpenSubtitlesConfig(api_key=s.str("api_key"), username=s.str("username"))
     s.warn_unknown(warnings)
 
+    s = _Section("jellyfin", raw.get("jellyfin", {}), errors)
+    jf = JellyfinConfig(address=s.str("address").strip(), username=s.str("username").strip())
+    s.warn_unknown(warnings)
+
     if errors:
         raise ConfigError("Invalid configuration:\n  - " + "\n  - ".join(errors))
     if paths.series_dir is None:
         paths.series_dir = paths.output_dir
     return Config(paths=paths, makemkv=mk, languages=langs, handbrake=hb, behavior=bh,
                   series=se, thediscdb=db, tmdb=tm, imdb=im, email=em, translate=tr,
-                  opensubtitles=osub), warnings
+                  opensubtitles=osub, jellyfin=jf), warnings

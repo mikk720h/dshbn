@@ -559,6 +559,22 @@ know it):
 A disc whose own film is short (*Batman: Death in the Family*, 31 minutes) works too: when no title is
 film-length but TMDB knows the disc's name as a film as long as its longest title, that title is the film.
 
+### Films you already have (Jellyfin)
+DiscRip can ask Jellyfin which films you have, and then asks you before a film is ripped again. An MKV counts as
+Blu-ray and an MP4 as DVD, so a Blu-ray of a film you only have from DVD is ripped without a question.
+**Disc → Films on my server…** shows the whole list. DiscRip never opens the films' folder on the server.
+
+1. In Jellyfin, open **Dashboard → Users → + (Add User)**. Call it `DiscRip`, give it a password, untick **Enable
+   access to all libraries**, tick only your film library, and press **Save**.
+2. A new user isn't an administrator and can't delete anything. Leave **Allow this user to manage the server** and
+   everything under **Allow media deletion from** unticked. **Hide this user from login screens** keeps it out of sight.
+3. In DiscRip, open **File → Settings → Behaviour** and fill in Jellyfin's address (what you open in the browser,
+   for example `http://192.168.1.10:8096`), `DiscRip`, and the password. Press **Try it**, then **Save**.
+
+Don't use one of Jellyfin's API keys: they give full control. The password is saved encrypted for your Windows user.
+The list is fetched again once an hour, and the last one is used while the server is off. Films that are neither MKV
+nor MP4 aren't in it. Without Jellyfin, choose the folder the films are in instead.
+
 ### Bonus short films
 Many Disney, Pixar and DC discs carry a short film that has nothing to do with the film: *Paperman* on
 *Wreck-It Ralph*, a Pixar short on each Pixar film, a *DC Showcase* short on the DC animated films

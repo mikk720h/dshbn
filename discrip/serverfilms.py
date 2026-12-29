@@ -1,6 +1,7 @@
 """The films on your server, as a list DiscRip only reads: it opens the folder to see the names in it and never
 writes, moves or deletes anything there. An .mp4 is from a DVD, an .mkv from a Blu-ray. The list is kept on this
-PC (server_films.json), so it is there while the server sleeps, and a disc you already have is told at once."""
+PC (server_films.json), so it is there while the server sleeps, and a disc you already have is told at once.
+The list comes from Jellyfin itself when its login is in Settings (jellyfin.py), else from the folder."""
 
 from __future__ import annotations
 
@@ -73,18 +74,30 @@ def load(state_dir: Path) -> dict:
         return {}
 
 
-def refresh(cfg, stop=lambda: False) -> dict:
-    """Look at the server now and keep the list. When it can't be reached, the last list stays."""
-    folder = cfg.behavior.server_films
+def source(cfg) -> str:
+    """Where the list comes from: "Jellyfin (http://nas:8096, DiscRip)", the folder, or "" for nowhere."""
+    from discrip import jellyfin
+    if jellyfin.is_on(cfg):
+        return f"Jellyfin ({jellyfin.address(cfg.jellyfin.address)}, {cfg.jellyfin.username})"
+    return cfg.behavior.server_films
+
+
+def refresh(cfg, stop=lambda: False, asked: bool = False) -> dict:
+    """Look at the server now and keep the list. When it can't be reached, the last list stays, with "problem" saying
+    why. `asked`: you pressed the button, so a login that was refused is tried again."""
+    from discrip import jellyfin
+    folder = source(cfg)
     if not folder:
         return {}
     with _lock:
         old = load(cfg.state_dir)
         try:
-            films = films_in(Path(folder), stop)
-        except OSError as exc:
-            log.info("Your server's film folder can't be opened now (%s); using the last list", exc)
-            return old if old.get("folder") == folder else {}
+            films = jellyfin.films(cfg, stop, asked) if jellyfin.is_on(cfg) else films_in(Path(folder), stop)
+        except (OSError, jellyfin.JellyfinError) as exc:
+            log.info("The films on your server can't be looked at now (%s); using the last list", exc)
+            problem = str(exc) if isinstance(exc, jellyfin.JellyfinError) else \
+                "The folder can't be opened now. Is the server on?"
+            return {**(old if old.get("folder") == folder else {}), "problem": problem}
         if stop():
             return old
         data = {"when": time.strftime("%Y-%m-%d %H:%M"), "at": time.time(), "folder": folder, "films": films}
@@ -103,7 +116,7 @@ def refresh(cfg, stop=lambda: False) -> dict:
 
 def films(cfg, wait: float = LOOK) -> list[dict]:
     """The list, looked up again when it is old; a server that takes longer than `wait` gives the last one."""
-    folder = cfg.behavior.server_films
+    folder = source(cfg)
     if not folder:
         return []
     data = load(cfg.state_dir)
@@ -125,7 +138,8 @@ def find(films: list[dict], name: str, year: int | None, tmdb_id: int | None = N
         if hit:
             return hit
     from discrip.imdb import same_title
-    return next((f for f in films if year and f.get("year") == year and same_title(f["name"], name)
+    return next((f for f in films if year and f.get("year") == year 
+                 and (same_title(f["name"], name) or same_title(f.get("original") or f["name"], name))
                  and not (tmdb_id and f.get("tmdb"))), None)
 
 
@@ -139,7 +153,7 @@ def have(cfg, name: str, year: int | None, tmdb_id: int | None = None) -> tuple[
         kinds |= set(hit["kinds"])
         where.append("on your server")
     own = cfg.paths.output_dir
-    if own and str(own).rstrip("\\/").lower() != str(cfg.behavior.server_films).rstrip("\\/").lower():
+    if own and str(own).rstrip("\\/").lower() != source(cfg).rstrip("\\/").lower():
         try:
             hit = find(films_in(Path(own)), name, year, tmdb_id)
         except OSError:
@@ -171,7 +185,7 @@ def _dvd_files(cfg, name: str, year: int | None, tmdb: int | None, listed: list[
         places.append(("in your Movies folder", films_in(Path(own))))
     except OSError:
         pass
-    if cfg.behavior.server_films and str(own).rstrip("\\/").lower() != cfg.behavior.server_films.rstrip("\\/").lower():
+    if source(cfg) and str(own).rstrip("\\/").lower() != source(cfg).rstrip("\\/").lower():
         places.append(("on your server", films(cfg) if listed is None else listed))
     for where, found in places:
         hit = find(found, name, year, tmdb) or {}

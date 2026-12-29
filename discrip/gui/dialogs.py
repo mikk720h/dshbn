@@ -1316,8 +1316,12 @@ class SettingsDialog(QDialog):
             ("Quiet at night until (for example 8:00)", line("behavior", "quiet_to")),
             ("Window look", combo("behavior", "theme", "auto", ["auto", "light", "dark"])),
             ("Link to my server on the main page (blank = none)", line("behavior", "server_link")),
-            ("The films on my server, a folder DiscRip only looks in: it tells you when you already have a film "
-             "(blank = don't look)", line("behavior", "server_films", browse="dir")),
+            ("Films I already have: DiscRip asks Jellyfin and tells you before a film is ripped again", None),
+            ("Jellyfin's address (blank = don't ask)", line("jellyfin", "address")),
+            ("Jellyfin user made for DiscRip (not an administrator)", line("jellyfin", "username")),
+            ("That user's password", self._jellyfin_password()),
+            ("Or the folder the films are in, which DiscRip only looks in (used when Jellyfin is blank)",
+             line("behavior", "server_films", browse="dir")),
             ("Poster size", slider("behavior", "poster_size", 150, 80, 400, "px")),
             ("Encode while still ripping", check("behavior", "encode_while_ripping", False)),
             ("Test the disc for scratches before a rip (30 seconds at most)", check("behavior", "read_test", True)),
@@ -1345,6 +1349,7 @@ class SettingsDialog(QDialog):
             ("Port (STARTTLS)", spin("email", "smtp_port", 587, 1, 65535)),
         ), "Behaviour")
         self.fields[("behavior", "server_link")].setPlaceholderText("for example http://192.168.1.10:8096")
+        self.fields[("jellyfin", "address")].setPlaceholderText("for example http://192.168.1.10:8096")
         self.fields[("behavior", "server_films")].setPlaceholderText(r"for example \\SERVER\Movies")
         self.tabs = tabs
 
@@ -1617,8 +1622,44 @@ class SettingsDialog(QDialog):
                                       "config.toml")
         return self.opensubs_edit
 
+    def _jellyfin_password(self):
+        from discrip import config, jellyfin, mailer
+        w = QWidget()
+        h = QHBoxLayout(w)
+        h.setContentsMargins(0, 0, 0, 0)
+        self.jellyfin_edit = QLineEdit()
+        self.jellyfin_edit.setEchoMode(QLineEdit.Password)
+        if mailer.password_path(config.user_config_dir(), jellyfin.PASSWORD_FILE).is_file():
+            self.jellyfin_edit.setPlaceholderText("saved (type to replace)")
+        self.jellyfin_edit.setToolTip(f"Saved encrypted for your Windows user ({jellyfin.PASSWORD_FILE}), never in "
+                                      "config.toml")
+        h.addWidget(self.jellyfin_edit)
+        self.jellyfin_try = QPushButton("Try it")
+        self.jellyfin_try.clicked.connect(self._try_jellyfin)
+        h.addWidget(self.jellyfin_try)
+        return w
+
+    def _try_jellyfin(self):
+        """Log in with what the window holds now and say what DiscRip sees. Nothing is saved."""
+        from discrip import config, jellyfin, mailer
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            password = self.jellyfin_edit.text().strip() or mailer.load_password(config.user_config_dir(),
+                                                                                 jellyfin.PASSWORD_FILE)
+            said, show = jellyfin.try_it(self.value(("jellyfin", "address")), self.value(("jellyfin", "username")),
+                                         password), QMessageBox.information
+        except Exception as exc:  # noqa: BLE001 - said in the window
+            said, show = str(exc), QMessageBox.warning
+        finally:
+            QApplication.restoreOverrideCursor()
+        show(self, "Jellyfin", said)
+
     def _store_password(self) -> None:
-        from discrip import config, mailer, opensubs
+        from discrip import config, jellyfin, mailer, opensubs
+        if self.jellyfin_edit.text().strip():
+            mailer.save_password(config.user_config_dir(), self.jellyfin_edit.text(), jellyfin.PASSWORD_FILE)
+            self.jellyfin_edit.clear()
+            self.jellyfin_edit.setPlaceholderText("saved (type to replace)")
         if self.opensubs_edit.text().strip():
             mailer.save_password(config.user_config_dir(), self.opensubs_edit.text(), opensubs.PASSWORD_FILE)
             self.opensubs_edit.clear()

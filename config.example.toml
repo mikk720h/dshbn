@@ -142,6 +142,13 @@ deepl_key = ""
 api_key = ""
 username = ""
 
+[jellyfin]
+# The films you already have, asked from Jellyfin itself: DiscRip tells you before one is ripped again. Use a user made
+# for DiscRip that isn't an administrator (docs/GUIDE.md says how). DiscRip only reads the list. The password is typed in
+# Settings and saved encrypted (jellyfin-password.bin), never in this file. Blank address = don't ask.
+address = ""                       # "http://192.168.1.10:8096"
+username = ""
+
 [behavior]
 delete_raw_after_encode = true
 eject_when_done = true

@@ -1502,7 +1502,7 @@ def _rip_though_there(cfg, queue, ui, sc, pick, name, year, display) -> bool:
     ripped = ripped_before(queue, _disc_key(sc))
     if ripped and not all(title_key(t) in ripped for t in pick.titles):
         return True                                          # this disc was begun before: it goes on
-    if cfg.behavior.server_films:
+    if serverfilms.source(cfg):
         ui.rip_step("Looking at the films on your server")
     kinds, where = serverfilms.have(cfg, name, year,
                                     series.tmdb_info(cfg.tmdb.api_key, "movie", name, year)[2])

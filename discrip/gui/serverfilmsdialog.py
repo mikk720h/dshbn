@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDial
 
 from discrip import serverfilms
 
-SHOW = ("All films", "Only from DVD", "From Blu-ray", "Both DVD and Blu-ray")
+SHOW = ("All films", "Only from DVD", "From Blu-ray", "Both DVD and Blu-ray", "More than one file")
 
 
 def kind_text(film: dict) -> str:
@@ -24,7 +24,7 @@ class ServerFilmsDialog(QDialog):
         self.setWindowTitle("Films on my server")
         self.resize(620, 560)
         lay = QVBoxLayout(self)
-        hint = QLabel(f"DiscRip only reads the names in {cfg.behavior.server_films}. It never changes, moves or "
+        hint = QLabel(f"DiscRip only reads the list from {serverfilms.source(cfg)}. It never changes, moves or "
                       "deletes anything there.")
         hint.setWordWrap(True)
         lay.addWidget(hint)
@@ -62,7 +62,7 @@ class ServerFilmsDialog(QDialog):
         self.search.textChanged.connect(self.fill)
         self.which.currentIndexChanged.connect(self.fill)
         data = serverfilms.load(cfg.state_dir)
-        self.data = data if data.get("folder") == cfg.behavior.server_films else {}
+        self.data = data if data.get("folder") == serverfilms.source(cfg) else {}
         self._thread = None
         self._timer = QTimer(self)
         self._timer.setInterval(200)
@@ -72,9 +72,10 @@ class ServerFilmsDialog(QDialog):
 
     def shown(self) -> list[dict]:
         text, which = self.search.text().strip().casefold(), self.which.currentIndex()
-        fits = (lambda k: True, lambda k: k == ["DVD"], lambda k: "Blu-ray" in k, lambda k: len(k) == 2)[which]
+        fits = (lambda f: True, lambda f: f["kinds"] == ["DVD"], lambda f: "Blu-ray" in f["kinds"],
+                lambda f: len(f["kinds"]) == 2, lambda f: len(f["files"]) > 1)[which]
         return [f for f in self.data.get("films", [])
-                if text in f"{f['name']} {f['year'] or ''}".casefold() and fits(f["kinds"])]
+                if text in f"{f['name']} {f['year'] or ''}".casefold() and fits(f)]
 
     def fill(self, *_):
         films = self.shown()
@@ -91,8 +92,9 @@ class ServerFilmsDialog(QDialog):
             every = self.data.get("films", [])
             better = sum("Blu-ray" in f["kinds"] for f in every)
             self.said.setText(f"{len(every)} films: {better} from Blu-ray, {len(every) - better} only from DVD. "
-                              f"Looked {self.data['when']}." if self.data else
-                              "The folder can't be opened now. Is the server on?")
+                              f"Looked {self.data['when']}." if self.data.get("when") else "")
+            if self.data.get("problem"):
+                self.said.setText(f"{self.data['problem']} {self.said.text()}".strip())
 
     def look(self):
         if self._thread is not None:
@@ -101,7 +103,7 @@ class ServerFilmsDialog(QDialog):
         self.said.setText("Looking at the films on your server…")
         out: list[dict] = []
         self._out = out
-        self._thread = threading.Thread(target=lambda: out.append(serverfilms.refresh(self.cfg)), name="server-films",
+        self._thread = threading.Thread(target=lambda: out.append(serverfilms.refresh(self.cfg, asked=True)), name="server-films",
                                         daemon=True)
         self._thread.start()
         self._timer.start()
