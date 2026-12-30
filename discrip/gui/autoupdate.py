@@ -16,9 +16,8 @@ from discrip import selfupdate
 from discrip.logsetup import log
 
 QUIET = 120                    # seconds without anything going on before it updates
-LOOK = 60                      # while nothing goes on, GitHub is asked for a newer DiscRip this often: a git folder asks in
-                               # a second with about 20 KB
-LOOK_ZIP = 600                 # ... a folder from a zip: GitHub answers only 60 such questions an hour
+LOOK = 600                     # while nothing goes on, GitHub is asked for a newer DiscRip this often. Every question
+                               # uses the internet; whether something goes on is seen on this PC alone, every 5 seconds
 AGAIN = 24 * 3600              # an update that didn't work is tried again by itself after a day
 # work in the background that must not be cut off (by the threads' names)
 WORKING = {"episode-check", "danish-subtitles", "background", "pcsetup", "wrong-show", "show-complete", "xxx-warning",
@@ -89,8 +88,7 @@ class AutoUpdate:
 
     def _look_often(self, now: float):
         """Nothing goes on, so a newer DiscRip could go in at once: look for one often."""
-        root = selfupdate.source_dir()
-        if root is not None and now - self._looked_at >= (LOOK if (root / ".git").exists() else LOOK_ZIP):
+        if selfupdate.source_dir() is not None and now - self._looked_at >= LOOK:
             self._looked_at = now
             self.look_for_update()
 

@@ -65,16 +65,12 @@ class AutoUpdateTests(unittest.TestCase):
                 win._looked_at -= seconds
                 win._auto_tick()
                 return len(looks)
-            (self.dir / ".git").mkdir()
             self.assertEqual(later(0), 0)
-            self.assertEqual(later(61), 1)
-            self.assertEqual(later(5), 1)
+            self.assertEqual(later(601), 1)
+            self.assertEqual(later(60), 1)
             with mock.patch.object(type(win), "busy", return_value=True):
-                self.assertEqual(later(61), 1)
+                self.assertEqual(later(601), 1)
             self.assertEqual(later(0), 2)
-            (self.dir / ".git").rmdir()                               # from a zip: GitHub allows fewer questions
-            self.assertEqual(later(61), 2)
-            self.assertEqual(later(600), 3)
 
     def test_nothing_new_or_switched_off(self):
         win = self.win

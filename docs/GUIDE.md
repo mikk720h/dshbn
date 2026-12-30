@@ -308,8 +308,7 @@ More in the window:
 * **File → Check for tool updates…** (also weekly by itself, `check_updates`) looks for new versions of
   MakeMKV, HandBrake and MKVToolNix.
 * **A new DiscRip is offered when you close it.** DiscRip looks on GitHub for a newer version when it starts
-  and every 3 hours after (`check_updates`); while nothing is going on it looks every minute (every 10 minutes
-  in a folder that came from a zip). **It is then installed by itself**: after two quiet minutes DiscRip closes, updates and
+  and every 3 hours after (`check_updates`); while nothing is going on it looks every 10 minutes. **It is then installed by itself**: after two quiet minutes DiscRip closes, updates and
   opens again as it was (minimized if it was minimized). It waits as long as something is ripped, encoded, checked or
   scanned, a disc waits for **Rip disc**, a rip needs a look, a window or question is open, a rip or shutdown is planned,
   or you are using DiscRip. If an update doesn't work, **DiscRip's notes** says why, and the same one is tried again
