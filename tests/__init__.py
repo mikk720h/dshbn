@@ -26,6 +26,20 @@ os.environ["DISCRIP_HOME"] = str(_tmp / "discrip-home")
 # Nor the presets made in this PC's HandBrake window: blank preset_file finds nothing unless a test says so.
 os.environ["DISCRIP_HANDBRAKE_PRESETS"] = ""
 
+# The fake discs' titles are 30-40 GB, but a fake rip writes a few bytes: every drive has room enough in a
+# test (a CI runner has about 25 GB free), unless the test sets the free space itself.
+import shutil  # noqa: E402
+
+_real_disk_usage = shutil.disk_usage
+
+
+def _roomy_disk_usage(path):
+    usage = _real_disk_usage(path)
+    return type(usage)(usage.total, usage.used, max(usage.free, 2 ** 40))
+
+
+shutil.disk_usage = _roomy_disk_usage
+
 # Never shut this PC down from a test: every shutdown/cancel command is only recorded here.
 from discrip import power  # noqa: E402
 

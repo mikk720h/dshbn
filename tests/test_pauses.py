@@ -58,10 +58,14 @@ class PausedRipTests(unittest.TestCase):
             while not any(f > 0 for f, s in seen) and time.monotonic() < end:
                 time.sleep(0.02)
             proc.pause_by_user()
-            time.sleep(2.0)                         # well past PAUSE_AFTER
+            time.sleep(2.0)                         # well past PAUSE_AFTER (1 s)
             proc.resume_by_user()
         threading.Thread(target=press_pause_then_resume, daemon=True).start()
-        with mock.patch.object(makemkv, "PAUSE_AFTER", 0.5):
+        # The fake rip holds 0.3 s at 25%, so Pause lands before it ends even on a slow machine (without the
+        # hold it ran out in a few hundredths of a second and Pause sometimes came too late). The hold plus
+        # the watcher's 0.25 s tick stays under PAUSE_AFTER, so only Pause could look like a stall.
+        with mock.patch.object(makemkv, "PAUSE_AFTER", 1.0), \
+                mock.patch.dict(os.environ, {"FAKE_MAKEMKV_PAUSE": "0.3"}):
             out = makemkv.rip_title(self.tool, "disc:0", info.titles[0], self.dir / "rip", 0,
                                     on_progress=lambda f, s: seen.append((f, s)), stats=stats)
         self.assertTrue(out.is_file())                                         # finished after Resume

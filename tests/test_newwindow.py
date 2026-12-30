@@ -272,7 +272,9 @@ class WindowTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        # On Windows a background job of the window can still be writing here when the test ends; a folder
+        # that can't be removed yet isn't a failure of the test
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.tmp.cleanup)
         self.dir = Path(self.tmp.name)
         env = mock.patch.dict(os.environ, {"DISCRIP_HOME": str(self.dir / "home"),

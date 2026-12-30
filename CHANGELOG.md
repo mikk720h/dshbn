@@ -2,6 +2,17 @@
 
 Every version is a GitHub release (`vX.Y.Z`, under **Releases**) with the Windows program as a zip.
 
+## Unreleased
+
+### Fixed
+- **On Linux a rip could wait until MakeMKV's helper program quit.** MakeMKV can leave a helper running
+  (its Java helper for BD+ and BD-J discs) that holds MakeMKV's output open, and only Windows stopped it;
+  on Linux DiscRip waited until it ended. The helpers a finished program leaves behind are now found on
+  Linux too (its process group, read from /proc) and stopped, so the rip goes on a few seconds after
+  MakeMKV ends, as on Windows.
+- A setup test failed on every machine because the test setup hides HandBrake's own presets; it now
+  uses the test preset, as the config tests do.
+
 ## v0.12.2.1 — 2026-12-13
 
 ### Fixed

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import platform
 import queue
 import subprocess
@@ -148,10 +149,42 @@ def capture(cmd: list[str], timeout: float | None = None) -> subprocess.Complete
                           timeout=timeout, stdin=subprocess.DEVNULL, **child_flags())
 
 
-def _descendants(pid: int) -> list[tuple[int, str]]:
-    """(pid, program) of every process started by `pid`, and by those (Windows; else [])."""
-    if not IS_WINDOWS:
+def _posix_descendants(pid: int, proc_dir: Path = Path("/proc")) -> list[tuple[int, str]]:
+    """Linux: (pid, program) of every process in `pid`'s process group (children start in a session of
+    their own, so a helper they start is in it too, even once its parent has ended and it was handed
+    to init), and of every process started by those. [] where there is no /proc."""
+    table: dict[int, tuple[int, int, str]] = {}
+    try:
+        entries = list(proc_dir.iterdir())
+    except OSError:
         return []
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            stat = (entry / "stat").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue                                   # ended meanwhile
+        name, _, rest = stat[stat.find("(") + 1:].rpartition(")")
+        fields = rest.split()
+        if len(fields) < 3 or fields[0] in ("Z", "X"):   # ended, only not yet collected
+            continue
+        table[int(entry.name)] = (int(fields[1]), int(fields[2]), name)     # ppid, process group, name
+    found = {n for n, (_ppid, group, _name) in table.items() if group == pid and n != pid}
+    grew = True
+    while grew:
+        grew = False
+        for n, (ppid, _group, _name) in table.items():
+            if n not in found and n != pid and (ppid == pid or ppid in found):
+                found.add(n)
+                grew = True
+    return [(n, table[n][2]) for n in sorted(found)]
+
+
+def _descendants(pid: int) -> list[tuple[int, str]]:
+    """(pid, program) of every process started by `pid`, and by those (Windows; Linux via /proc)."""
+    if not IS_WINDOWS:
+        return _posix_descendants(pid)
     import ctypes
     from ctypes import wintypes
 

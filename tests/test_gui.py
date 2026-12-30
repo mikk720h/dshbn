@@ -41,6 +41,13 @@ class GuiTests(unittest.TestCase):
         no_mount = mock.patch("discrip.discid.find_mount_point", return_value=None)   # never this PC's real drive
         no_mount.start()
         self.addCleanup(no_mount.stop)
+        # A message box nobody answers would wait forever: note it, and fail the test at its end instead.
+        self.boxes = []
+        for kind in ("warning", "critical", "information"):
+            box = mock.patch(f"PySide6.QtWidgets.QMessageBox.{kind}",
+                             side_effect=lambda *a, _k=kind, **kw: self.boxes.append((_k, *map(str, a[1:3]))))
+            box.start()
+            self.addCleanup(box.stop)
         cfg_path = self.dir / "config.toml"
         cfg_path.write_text(f"""# my settings
 [paths]
@@ -61,6 +68,7 @@ enabled = false
 check_playback = false
 eject_when_done = false
 poll_interval_seconds = 2
+check_updates = false       # its background thread outlived the test's folder (Windows runner)
 """)
         from discrip.config import load_config
         from discrip.gui.mainwindow import MainWindow
@@ -75,6 +83,7 @@ poll_interval_seconds = 2
         self.app.processEvents()
         self.env.stop()
         self.tmp.cleanup()
+        self.assertEqual(self.boxes, [], "a message box opened that the test didn't expect")
 
     def wait(self, cond, timeout=60):
         end = time.monotonic() + timeout
@@ -1011,7 +1020,11 @@ class SetupCheckTests(unittest.TestCase):
         from discrip import cli
         from discrip.config import load_config
         from discrip.setupcheck import setup_items
-        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"DISCRIP_HOME": d}):
+        # A fresh config finds HandBrake's own presets by itself: the test preset stands in for them
+        # (tests/__init__ hides the real ones).
+        gui = Path(__file__).parent / "fixtures" / "handbrake" / "my-preset.json"
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.dict(os.environ, {"DISCRIP_HOME": d, "DISCRIP_HANDBRAKE_PRESETS": str(gui)}):
             self.assertEqual(cli.cmd_init(argparse.Namespace(here=False)), 0)
             cfg, warnings = load_config(Path(d) / "config.toml")
             self.assertEqual(cfg.paths.output_dir, Path.home() / "Videos" / "Movies")
