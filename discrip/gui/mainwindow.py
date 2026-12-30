@@ -1085,8 +1085,9 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         self.studio_xxx_btn.setVisible(False)
         head.addWidget(self.studio_xxx_btn, 0, Qt.AlignTop)
         self.studio_danish_btn = QPushButton("Find Danish subtitles")
-        self.studio_danish_btn.setToolTip("When it is encoded: Danish subtitles from OpenSubtitles.com that fit, else the "
-                                          "English ones translated, put beside the file. Press again to call it off.")
+        self.studio_danish_btn.setToolTip("When the encode is done, DiscRip looks for Danish subtitles on OpenSubtitles.com. "
+                                          "If none fit, a computer translates the English ones. They are put in a file next "
+                                          "to the movie. Press again to cancel.")
         self.studio_danish_btn.clicked.connect(self.danish_this_disc)
         self.studio_danish_btn.setVisible(False)
         head.addWidget(self.studio_danish_btn, 0, Qt.AlignTop)
@@ -4435,8 +4436,8 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         """The menu's line for these encodes: ask for Danish subtitles, or call it off."""
         off = bool(jobs) and jobs[0].danish == "due"
         act = menu.addAction("Don't look for Danish subtitles" if off else "Find Danish subtitles")
-        act.setToolTip("Danish subtitles from OpenSubtitles.com that fit, else the English ones translated, put beside "
-                       "the file (after the encode, or now if it's done)")
+        act.setToolTip("DiscRip looks for Danish subtitles on OpenSubtitles.com, after the encode or now if it is done. If none "
+                       "fit, a computer translates the English ones. They are put in a file next to the movie.")
         act.setEnabled(any(j.kind != "extra" and j.status != FAILED for j in jobs))
         return act
 
@@ -4478,10 +4479,10 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
                 return
             if job is not None:
                 self.queue.update(job, danish=result, danish_why="")
-            made = {opensubs.ADDED: "from OpenSubtitles.com", opensubs.FILLED: "from OpenSubtitles.com (talk they lacked is "
-                    "translated by a machine)"}.get(result, "translated by a machine from the English ones")
-            QMessageBox.information(self, title, f"{path.name} has Danish subtitles now, {made}, in a file "
-                                                 "beside it. Jellyfin shows them after its next library scan.")
+            film = "episode" if kind == "episode" else "movie"
+            QMessageBox.information(self, title, f"{path.name} now has {opensubs.what_it_got(result, film)} The subtitles are "
+                                                 f"in a file next to the {film}. Jellyfin will show them after its next "
+                                                 "library scan.")
         self._background(f"Looking for Danish subtitles for {path.name}…", work, done, status)
 
     @staticmethod
@@ -4934,8 +4935,8 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         if j.danish and j.status != FAILED:
             words = {"due": "Danish subtitles are looked for " + ("now" if j.status == DONE else "after the encode"),
                      "added": "Danish subtitles from OpenSubtitles.com",
-                     "filled": "Danish subtitles from OpenSubtitles.com, missing lines machine translated",
-                     "machine": "Danish subtitles, machine translated"}.get(j.danish, f"no Danish subtitles: {j.danish_why}")
+                     "filled": "Danish subtitles from OpenSubtitles.com; a computer translated some missing lines",
+                     "machine": "Danish subtitles translated by a computer"}.get(j.danish, f"no Danish subtitles: {j.danish_why}")
             info = "; ".join(x for x in (info, words) if x)
         if j.status == PENDING and j.away:
             info = "waits for the library drive"

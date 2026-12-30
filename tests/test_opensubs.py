@@ -277,12 +277,12 @@ class FileTests(unittest.TestCase):
 
     def test_by_itself_after_the_encode(self):
         j, _ = self.finder(FakeSite({2: srt(translated(self.ref, 2))}))
-        self.assertEqual((j.danish, self.told), (opensubs.ADDED, ["Danish subtitles are beside it now"]))
+        self.assertEqual((j.danish, self.told), (opensubs.ADDED, ["It now has Danish subtitles from OpenSubtitles.com."]))
 
     def test_a_translation_is_told(self):
         j, _ = self.finder(FakeSite({}))
         self.assertEqual(j.danish, opensubs.MACHINE)
-        self.assertIn("translated by a machine", self.told[0])
+        self.assertIn("translated by a computer", self.told[0])
 
     def test_one_you_didnt_pick_is_left_alone(self):
         fake = FakeSite({2: srt(translated(self.ref, 2))})
@@ -314,6 +314,26 @@ class FileTests(unittest.TestCase):
 
 
 class WindowTests(_Window):
+    def test_the_message_says_what_a_computer_did(self):
+        from unittest.mock import patch
+        win, shown = self.open(), []
+        win._background = lambda text, work, done, status: done(result)
+        end = " The subtitles are in a file next to the movie. Jellyfin will show them after its next library scan."
+        for result in (opensubs.ADDED, opensubs.FILLED, opensubs.MACHINE):
+            with patch("discrip.gui.mainwindow.QMessageBox.information", lambda *a: shown.append(a[2])):
+                win.find_danish("Alien (1979).mkv")
+        self.assertEqual(shown[0], "Alien (1979).mkv now has Danish subtitles from OpenSubtitles.com." + end)
+        self.assertEqual(shown[1], "Alien (1979).mkv now has Danish subtitles from OpenSubtitles.com. Some lines were missing "
+                         "from the Danish subtitles. A computer translated those lines, so they may sound a little strange." + end)
+        self.assertEqual(shown[2], "Alien (1979).mkv now has Danish subtitles translated by a computer from the English ones, "
+                         "because no Danish subtitles from OpenSubtitles.com could be used for this movie. They may sound a "
+                         "little strange." + end)
+        with patch("discrip.gui.mainwindow.QMessageBox.information", lambda *a: shown.append(a[2])):
+            result = opensubs.ADDED
+            win.find_danish("Lost S01E02.mkv")
+        self.assertIn("Lost S01E02.mkv now has", shown[3])
+        self.assertIn("next to the episode", shown[3])
+
     def test_picking_on_the_disc_and_in_the_queue(self):
         win = self.open()
         win.start_encoder = lambda: None

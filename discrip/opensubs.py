@@ -506,7 +506,7 @@ def translate_english(cfg, tools, path: Path, say, fetch=None) -> Path:
             cues = [tr.Cue(c.start, c.end, spoken(c.text)) for c in english_lines(tools, path, Path(work), say)]
             cues = [c for c in cues if c.text]
             if not cues:
-                raise SubsError("no talk could be read in its English subtitles")
+                raise SubsError("no words could be read in its English subtitles")
             done = tr.translate_by_settings(cfg, cues, "eng", "dan", fetch, lambda _f, text: say(text))
     except tr.TranslateError as exc:
         if isinstance(exc.__cause__, OSError):
@@ -516,7 +516,7 @@ def translate_english(cfg, tools, path: Path, say, fetch=None) -> Path:
         raise SubsError(str(exc)) from exc
     out = path.with_name(path.stem + ".machine translated.da.srt")
     _write(path, out, tr.write_srt(done))
-    log.info("%s: its English subtitles translated to Danish (%d lines) and put beside it", path.name, len(done))
+    log.info("%s: its English subtitles translated to Danish by a computer (%d lines) and put next to it", path.name, len(done))
     return out
 
 
@@ -621,12 +621,22 @@ def find_made(cfg, tools, site: Site, path: Path, kind: str, disc_kind: str, say
     _, name, lines, holes = best
     lines, filled = fill(cfg, tools, path, lines, holes, say, fetch) if holes else (lines, 0)
     _write(path, path.with_name(path.stem + ".da.srt"), write_srt(lines))
-    log.info("%s: Danish subtitle \"%s\" from OpenSubtitles.com put beside it%s", path.name, name,
-             f", with {filled} lines it lacked translated from the English" if filled else "")
+    log.info("%s: Danish subtitle \"%s\" from OpenSubtitles.com put next to it%s", path.name, name,
+             f". {filled} missing lines were translated from the English by a computer" if filled else "")
     return FILLED if filled else ADDED
 
 
 # --------------------------------------------------------------------------- after the encodes
+
+def what_it_got(state: str, film: str = "movie") -> str:
+    """"Danish subtitles from ...": what a file has got, in whole sentences for the owner."""
+    if state == MACHINE:
+        return ("Danish subtitles translated by a computer from the English ones, because no Danish subtitles from "
+                f"OpenSubtitles.com could be used for this {film}. They may sound a little strange.")
+    return "Danish subtitles from OpenSubtitles.com." + (
+        " Some lines were missing from the Danish subtitles. A computer translated those lines, so they may sound a little "
+        "strange." if state == FILLED else "")
+
 
 class Finder:
     """Looks for the finished encodes you picked one by one, on a thread of its own, so nothing waits for it.
@@ -665,10 +675,7 @@ class Finder:
     def _settle(self, job, why: str = "", state: str = NONE) -> None:
         self.queue.update(job, danish=state, danish_why=why)
         if self.on_result:
-            self.on_result(job, {ADDED: "Danish subtitles are beside it now", FILLED: "Danish subtitles "
-                                 "are beside it now; some talk they lacked is translated by a machine", MACHINE: "Danish subtitles are beside it "
-                                 "now, translated by a machine: none made by a person was found that fits"}.get(
-                                     state, f"No Danish subtitles: {why}"))
+            self.on_result(job, f"No Danish subtitles: {why}" if state == NONE else f"It now has {what_it_got(state)}")
 
     def kick(self) -> None:
         """Start looking, if there is something to look for and it isn't running or waiting."""

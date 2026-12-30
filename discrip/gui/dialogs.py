@@ -237,7 +237,7 @@ class TranslateDialog(QDialog):
                        f"to the file as a new track (not switched on by itself); the others stay as they are.<br>"
                        f"{sent} "
                        "Picture subtitles (DVD/Blu-ray) are first read as text, which can take "
-                       "a few minutes. A machine translation is a help, not a perfect one.")
+                       "a few minutes. A computer translation may sound a little strange.")
         intro.setWordWrap(True)
         intro.setTextFormat(Qt.RichText)
         lay.addWidget(intro)

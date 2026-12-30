@@ -87,9 +87,9 @@ class SetupPcDialog(QDialog):
         have = translator.find(cfg)
         self.translator_folder = have or translator.new_folder(cfg)
         self.translator_box = QCheckBox()
-        self.translator_box.setToolTip("Danish subtitles a machine has to make are translated here instead of by Google: fewer "
-                                       "mistakes, free, no key and no internet. Google does it when this can't. Delete the "
-                                       "folder to remove it.")
+        self.translator_box.setToolTip("When a computer has to translate subtitles, this PC does it instead of Google. It makes "
+                                       "fewer mistakes, is free, and needs no key and no internet. If this PC can't do it, "
+                                       "Google does. Delete the folder to remove it.")
         self.translator_box.setEnabled(pcsetup.IS_WINDOWS)
         self.folder_btn = QPushButton("Folder…")
         self.folder_btn.clicked.connect(self.pick_folder)
