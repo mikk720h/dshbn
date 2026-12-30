@@ -279,16 +279,14 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         self.restart_after = False                              # start DiscRip again once it has closed
         self._started_on = None                                 # the commit this DiscRip was started from
         threading.Thread(target=self._note_commit, name="commit", daemon=True).start()
-        QTimer.singleShot(12000, self._look_at_github)
         self._server_timer = QTimer(self)                       # films on your server, and notes that are done
         self._server_timer.setInterval(20 * 60 * 1000)
         self._server_timer.timeout.connect(self._look_at_server)
         self._server_timer.start()
         QTimer.singleShot(5000, self._look_at_server)
         self.self_update_timer = QTimer(self)
-        self.self_update_timer.timeout.connect(self._look_at_github)
         self.self_update_timer.timeout.connect(self._look_at_key)
-        self.self_update_timer.start(3 * 3600 * 1000)          # every 3 hours: has it been a day?
+        self.self_update_timer.start(3 * 3600 * 1000)          # every 3 hours
         QTimer.singleShot(15000, self._look_at_key)
         QTimer.singleShot(4000, self._put_shows_away)
         QTimer.singleShot(3000, self._prune_posters)            # posters older than a day go
@@ -3409,8 +3407,6 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
                 log.info("%s %s", found.text(), "It is installed by itself when nothing is going on."
                          if self.cfg.behavior.auto_update else "Close DiscRip and pick Update and restart to get it.")
             self._self_update = found
-            if not result.get("problem", "it stopped"):
-                self._github_answered(found is not None)
             self._version_checked = not result.get("problem", "it stopped")
             self._newer_folder = bool(result.get("newer"))
             self._show_version()

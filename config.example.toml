@@ -175,9 +175,9 @@ check_episodes = true              # right after a series disc is ripped, its ep
                                    # (Tesseract) and held up against TMDB's episode summaries, and its length
                                    # against the episodes' lengths; two titles that surely hold each other's
                                    # episodes get each other's names
-check_updates = true               # look for new MakeMKV / HandBrake / MKVToolNix once a week, and a newer DiscRip
-auto_update = true                 # a newer DiscRip is installed by itself when nothing is going on, and DiscRip opens
-                                   # again; false: it is only offered (needs check_updates)
+check_updates = true               # look for new MakeMKV / HandBrake / MKVToolNix once a week
+auto_update = true                 # when DiscRip's folder on this PC was updated, DiscRip opens again by itself as soon as
+                                   # nothing is going on
 xxx_warning_video = ""             # a short warning video joined onto the start of a film TMDB marks "adult"
                                    # (and any film you press XXX warning for); " - XXX" goes after its name
 xxx_warning_seconds = 20           # the warning's card held still with a burning countdown this long

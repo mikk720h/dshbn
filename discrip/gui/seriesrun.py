@@ -107,7 +107,6 @@ class SeriesRun:
 
     WAITS = "It starts by itself after the next update. Press Rip disc to rip it now."
     PRESS = "Press Rip disc to rip it."
-    LOOK_EVERY = 24                # ticks of 5 seconds: every 2 minutes GitHub is asked for a newer DiscRip
 
     @property
     def series_waits(self) -> bool:
@@ -134,10 +133,11 @@ class SeriesRun:
         """Look for a newer DiscRip, and get it as soon as nothing is ripped, encoded, checked, scanned or asked."""
         if not self.wait_box.isChecked() or self._quitting:
             return
-        if self._self_update is None and not self._newer_folder:
-            if self._wait_ticks % self.LOOK_EVERY == 0:
+        if self._self_update is None and not self._newer_folder and not self._local_new:
+            if self._wait_ticks == 0:                  # you ticked the box: GitHub is asked once
                 self.look_for_update(asked=True)
             self._wait_ticks += 1
+            self._look_here(time.monotonic())          # and then only the folder on this PC
             return
         if self._work_left() or any(t.name == "episode-check" for t in threading.enumerate()):
             return                                     # the discs so far are finished first

@@ -87,20 +87,17 @@ class AutoUpdateTests(unittest.TestCase):
         self.undo()
         win.restart_after, win._local_new = False, ""
 
-    def test_github_is_asked_once_a_day(self):
-        win, file = self.win, self.win.cfg.state_dir / self.win.ASKED
-        with mock.patch.object(win, "look_for_update") as look:
-            win._look_at_github()
-            self.assertEqual(look.call_count, 1)
-            win._github_answered(False)
-            win._look_at_github()
-            self.assertEqual(look.call_count, 1)
-            file.write_text(json.dumps({"at": json.loads(file.read_text())["at"] - 25 * 3600}))
-            win._look_at_github()
-            self.assertEqual(look.call_count, 2)
-            win._github_answered(True)                                # found but not in yet: not forgotten
-            win._look_at_github()
-            self.assertEqual(look.call_count, 3)
+    def test_github_is_only_asked_when_you_click(self):
+        win = self.win
+        win._self_update = None
+        with mock.patch.object(selfupdate, "source_dir", return_value=self.dir), \
+                mock.patch.object(selfupdate, "look", return_value=(None, "")) as look:
+            win.self_update_timer.timeout.emit()
+            self.assertFalse(self.tick())
+            look.assert_not_called()
+            win._version_clicked()
+            self.wait(lambda: not win._looking_for_update)
+            look.assert_called_once()
 
     def test_a_newer_folder(self):
         import subprocess
