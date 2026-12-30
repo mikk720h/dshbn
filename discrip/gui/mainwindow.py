@@ -3385,9 +3385,13 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
                 or getattr(self, "_looking_for_update", False)):
             return
         self._looking_for_update = True
-        result = {}
+        result, started = {}, self._started_on
 
         def work():
+            here = selfupdate.folder_newer(started) if asked else ""     # already in the folder on this PC?
+            if here and not selfupdate.opens():
+                result.update(here=here, problem="")                     # then GitHub needn't be asked
+                return
             found, problem = selfupdate.look()
             if problem and problem != getattr(self, "_look_problem", ""):      # said once, not at every look
                 log.info("Update check: %s", problem)
@@ -3402,6 +3406,13 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
                 QTimer.singleShot(500, poll)
                 return
             self._looking_for_update = False
+            clicked, self._version_click = getattr(self, "_version_click", False), False
+            if result.get("here"):
+                self._local_new = result["here"]
+                self._show_version()
+                if clicked:
+                    self._version_clicked()
+                return
             found = result.get("found")
             if found is not None and (self._self_update is None or self._self_update.latest != found.latest):
                 log.info("%s %s", found.text(), "It is installed by itself when nothing is going on."
@@ -3410,6 +3421,8 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
             self._version_checked = not result.get("problem", "it stopped")
             self._newer_folder = bool(result.get("newer"))
             self._show_version()
+            if clicked and found is not None and not self._quitting:
+                self._version_clicked()                  # one click is enough: ask right away
         QTimer.singleShot(500, poll)
 
     VERSION_STYLE = ("QPushButton { border: none; padding: %s; text-align: left; "
@@ -3473,6 +3486,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
             QDesktopServices.openUrl(QUrl(selfupdate.RELEASES))
         else:
             self.version_btn.setText(f"v{__version__} · looking…")
+            self._version_click = True
             self.look_for_update(asked=True)
 
     def _work_left(self) -> bool:

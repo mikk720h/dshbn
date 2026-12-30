@@ -99,6 +99,31 @@ class AutoUpdateTests(unittest.TestCase):
             self.wait(lambda: not win._looking_for_update)
             look.assert_called_once()
 
+    def test_a_click_finds_a_newer_folder_on_this_pc(self):
+        win = self.win
+        win._self_update, win._started_on = None, "old"
+        with mock.patch.object(selfupdate, "source_dir", return_value=self.dir), \
+                mock.patch.object(selfupdate, "folder_newer", return_value="new"), \
+                mock.patch.object(selfupdate, "opens", return_value=""), \
+                mock.patch.object(selfupdate, "look", return_value=(None, "")) as look, \
+                mock.patch.object(win, "restart_discrip") as restart:
+            win._version_clicked()
+            self.wait(lambda: not win._looking_for_update)
+            restart.assert_called_once()
+            look.assert_not_called()
+        win._local_new = ""
+
+    def test_one_click_asks_about_one_on_github(self):
+        win, new = self.win, self.win._self_update
+        win._self_update = None
+        with mock.patch.object(selfupdate, "source_dir", return_value=self.dir), \
+                mock.patch.object(selfupdate, "folder_newer", return_value=""), \
+                mock.patch.object(selfupdate, "look", return_value=(new, "")), \
+                mock.patch("discrip.gui.mainwindow.QMessageBox.question") as question:
+            win._version_clicked()
+            self.wait(lambda: not win._looking_for_update)
+            question.assert_called_once()
+
     def test_a_newer_folder(self):
         import subprocess
         root = self.dir / "copy"
