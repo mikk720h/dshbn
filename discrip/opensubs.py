@@ -11,7 +11,7 @@ then get the moments of the disc's own lines.
 When none fits (or there is no key), the disc's English subtitle is translated by a machine instead
 (subtranslate.py): poorer Danish, but always in time.
 
-The subtitle is put beside the film as "Alien (1979).da.srt" (or "Alien (1979).machine translated.da.srt"),
+The subtitle is put beside the film as "Alien (1979).da.srt" (or "Alien (1979).Danish (computer translated).da.srt"),
 which Jellyfin shows as Danish.
 The film itself isn't touched.
 
@@ -514,7 +514,9 @@ def translate_english(cfg, tools, path: Path, say, fetch=None) -> Path:
         raise SubsError(str(exc)) from exc
     except subcheck.SubCheckError as exc:
         raise SubsError(str(exc)) from exc
-    out = path.with_name(path.stem + ".machine translated.da.srt")
+    # Jellyfin shows the part before "da" first, and the language only when that part doesn't name it already:
+    # "Danish (computer translated) - SUBRIP - External".
+    out = path.with_name(path.stem + ".Danish (computer translated).da.srt")
     _write(path, out, tr.write_srt(done))
     log.info("%s: its English subtitles translated to Danish by a computer (%d lines) and put next to it", path.name, len(done))
     return out

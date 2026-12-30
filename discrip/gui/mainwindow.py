@@ -4390,7 +4390,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
     # ------------------------------------------------------------------ translate subtitles
     def translate_subtitles(self, path=None):
         """English <-> Danish subtitles for a finished file, only when you click: pick the track, the
-        translation is added as a new track ("Danish (machine translated)")."""
+        translation is added as a new track ("Danish (computer translated)")."""
         from PySide6.QtWidgets import QFileDialog
         from discrip import subtranslate
         if path is None:

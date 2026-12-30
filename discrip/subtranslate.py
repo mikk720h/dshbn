@@ -1,7 +1,7 @@
 """Translate a finished file's subtitles, English to Danish or Danish to English, only when you ask.
 
 File > Translate subtitles… (or right-click a finished file in the queue): pick the track, and the
-translation is added to the same file as a new subtitle track, "Danish (machine translated)",
+translation is added to the same file as a new subtitle track, "Danish (computer translated)",
 never switched on by itself. The original tracks stay as they are; nothing is re-encoded.
 
 DVD and Blu-ray subtitles are pictures: Tesseract reads them as text first (Subtitle Edit brings it,
@@ -353,11 +353,11 @@ def translate_file(cfg, tools, path: Path, track_number: int, fetch=None,
         out = work / f"translated.{ISO1[dst]}.srt"
         out.write_text(write_srt(done), encoding="utf-8")
         say(0.92, "Adding the new subtitle track…")
-        add_track(mkvmerge, path, out, dst, f"{NAMES[dst]} (machine translated)")
+        add_track(mkvmerge, path, out, dst, f"{NAMES[dst]} (computer translated)")
         if keep_srt:
             copy = path.with_name(f"{path.stem}.{ISO1[dst]}.machine.srt")
             copy.write_text(write_srt(done), encoding="utf-8")
-    log.info("%s: added %s subtitles (machine translated from subtitle %d, %d lines)", path.name, NAMES[dst],
+    log.info("%s: added %s subtitles (computer translated from subtitle %d, %d lines)", path.name, NAMES[dst],
              track.number, len(done))
     say(1.0, "Done")
     return path, len(done)

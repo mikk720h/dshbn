@@ -153,7 +153,7 @@ guessing.
 * **Translate, only when you ask.** Right-click a finished encode → **Translate subtitles…** (or **File →
   Translate subtitles in a file…**, or `discrip translate <file.mkv> --track N`) translates an English
   subtitle track to Danish, or a Danish one to English. The translation is added to the same file as a new
-  track, "Danish (machine translated)", not switched on by itself; the other tracks and the picture are left
+  track, "Danish (computer translated)", not switched on by itself; the other tracks and the picture are left
   as they are. DVD and Blu-ray subtitles are pictures, so DiscRip reads them as text first, with Tesseract. Only the subtitle text is sent to the translator: `[translate] engine = "google"` (no key) or
   `"deepl"` with a free `deepl_key` from [deepl.com/pro-api](https://www.deepl.com/pro-api) (better Danish).
   A machine translation is a help, not a perfect one.
@@ -173,7 +173,7 @@ guessing.
   the English (songs aren't); a line that would flash by stays long enough to read. When none
   fits, the file's English subtitles are translated instead, with the translator above: always in time, but a
   machine's Danish. Picture subtitles need Tesseract for that (Subtitle Edit brings it). The result is a small file beside the film,
-  `Alien (1979).da.srt` or `Alien (1979).machine translated.da.srt`, which Jellyfin shows as Danish, for MKV and
+  `Alien (1979).da.srt` or `Alien (1979).Danish (computer translated).da.srt`, which Jellyfin shows as Danish, for MKV and
   MP4 alike. The film isn't changed; delete the file to undo it. The Info column says how it went.
   OpenSubtitles.com needs a key (without one everything is translated): make a free account on
   [opensubtitles.com](https://www.opensubtitles.com), make an API consumer called DiscRip in your profile, and

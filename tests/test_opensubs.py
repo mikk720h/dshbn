@@ -221,7 +221,7 @@ class FileTests(unittest.TestCase):
         film = self.film()
         self.assertEqual(self.add(wrong, film), opensubs.MACHINE)
         self.assertEqual(sum(u.endswith("/download") for u, _, _ in wrong.calls), 3)
-        cues = opensubs.read_srt(film.with_name("Alien (1979).machine translated.da.srt").read_text(encoding="utf-8"))
+        cues = opensubs.read_srt(film.with_name("Alien (1979).Danish (computer translated).da.srt").read_text(encoding="utf-8"))
         self.assertEqual(len(cues), len(self.ref))
         self.assertAlmostEqual(cues[50][0], self.ref[50], delta=0.002)
         self.assertTrue(cues[0][2].startswith("oversat "))

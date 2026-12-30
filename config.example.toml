@@ -128,7 +128,7 @@ enabled = true                     # when TheDiscDB and TMDB don't know a film: 
 
 [translate]
 # File > Translate subtitles… (and right-click a finished file): English subtitles to Danish or the
-# other way, added to the file as a new track ("Danish (machine translated)"). Only when you click.
+# other way, added to the file as a new track ("Danish (computer translated)"). Only when you click.
 engine = "google"                  # google (no key needed) | local (the translator on this PC: better, free, slower;
                                    # Set up this PC downloads it) | deepl (needs a key from deepl.com/pro-api)
 deepl_key = ""
