@@ -279,16 +279,16 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         self.restart_after = False                              # start DiscRip again once it has closed
         self._started_on = None                                 # the commit this DiscRip was started from
         threading.Thread(target=self._note_commit, name="commit", daemon=True).start()
-        QTimer.singleShot(12000, self.look_for_update)
+        QTimer.singleShot(12000, self._look_at_github)
         self._server_timer = QTimer(self)                       # films on your server, and notes that are done
         self._server_timer.setInterval(20 * 60 * 1000)
         self._server_timer.timeout.connect(self._look_at_server)
         self._server_timer.start()
         QTimer.singleShot(5000, self._look_at_server)
         self.self_update_timer = QTimer(self)
-        self.self_update_timer.timeout.connect(lambda: self.look_for_update())
+        self.self_update_timer.timeout.connect(self._look_at_github)
         self.self_update_timer.timeout.connect(self._look_at_key)
-        self.self_update_timer.start(3 * 3600 * 1000)          # and every 3 hours
+        self.self_update_timer.start(3 * 3600 * 1000)          # every 3 hours: has it been a day?
         QTimer.singleShot(15000, self._look_at_key)
         QTimer.singleShot(4000, self._put_shows_away)
         QTimer.singleShot(3000, self._prune_posters)            # posters older than a day go
@@ -3409,6 +3409,8 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
                 log.info("%s %s", found.text(), "It is installed by itself when nothing is going on."
                          if self.cfg.behavior.auto_update else "Close DiscRip and pick Update and restart to get it.")
             self._self_update = found
+            if not result.get("problem", "it stopped"):
+                self._github_answered(found is not None)
             self._version_checked = not result.get("problem", "it stopped")
             self._newer_folder = bool(result.get("newer"))
             self._show_version()
@@ -3424,6 +3426,10 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         if self._update_waits():
             text, tip = f"updates when {self._update_waits()}", "Click to change that."
             short = "update waits"
+        elif self._local_new:
+            text, tip = "new version ready", "DiscRip's folder on this PC is newer. DiscRip opens again by itself when " \
+                                             "nothing is going on. Click to do it now."
+            short = "new version"
         elif self._self_update is not None:
             text, tip = "new version ready", f"{self._self_update.text()}\n" + (
                 "It is installed by itself when nothing is going on. Click to install it now."
@@ -3457,7 +3463,9 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
 
     def _version_clicked(self):
         from discrip import __version__, selfupdate
-        if self._update_waits() or (self._self_update is not None and self._work_left()):
+        if self._local_new and not self._update_waits():
+            self.restart_discrip()
+        elif self._update_waits() or (self._self_update is not None and self._work_left()):
             self._ask_update_when()
         elif self._self_update is not None:
             if QMessageBox.question(self, "New version", f"{self._self_update.text()}\n\nClose DiscRip, install it "

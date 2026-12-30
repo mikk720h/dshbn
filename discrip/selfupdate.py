@@ -77,6 +77,32 @@ def head_commit(root: Path | None = None) -> str:
         return ""
 
 
+def folder_newer(started: str, root: Path | None = None) -> str:
+    """The commit DiscRip's folder is on when that is later than `started`, else "" (no internet used)."""
+    root, now = root or source_dir(), head_commit(root)
+    if root is None or not started or not now or now == started:
+        return ""
+    if _is_zip_copy(root):
+        return now
+    try:
+        return now if _git(root, "merge-base", "--is-ancestor", started, now).returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def opens(root: Path | None = None) -> str:
+    """Can the DiscRip in the folder start? "" when it can, else what is wrong with it."""
+    root = root or source_dir()
+    try:
+        r = subprocess.run([sys.executable, "-c", "import discrip.gui.app, discrip.gui.mainwindow"], cwd=str(root),
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=120, **proc.child_flags())
+    except (OSError, subprocess.SubprocessError) as exc:
+        return str(exc)
+    lines = (r.stderr or "").strip().splitlines()
+    return "" if r.returncode == 0 else lines[-1][:200] if lines else f"it stopped with code {r.returncode}"
+
+
 def _branches(root: Path) -> list[str]:
     """The GitHub branches this folder may follow, best first: master, or the test branch it is on and
     then master (once the test is over). None for a branch that never was on GitHub."""

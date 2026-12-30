@@ -307,8 +307,10 @@ More in the window:
   (`keep_sizes`) is on: then it's kept, also after a restart.
 * **File → Check for tool updates…** (also weekly by itself, `check_updates`) looks for new versions of
   MakeMKV, HandBrake and MKVToolNix.
-* **A new DiscRip is offered when you close it.** DiscRip looks on GitHub for a newer version when it starts
-  and every 3 hours after (`check_updates`); while nothing is going on it looks every 10 minutes. **It is then installed by itself**: after two quiet minutes DiscRip closes, updates and
+* **A new DiscRip is offered when you close it.** DiscRip asks GitHub for a newer version once every
+  24 hours (`check_updates`), and when you click the version beside its name. Its own folder on this PC goes first: that is looked at
+  every minute while nothing is going on, without using the internet, and when it was updated DiscRip only opens again. **A
+  newer DiscRip is installed by itself**: after two quiet minutes DiscRip closes, updates and
   opens again as it was (minimized if it was minimized). It waits as long as something is ripped, encoded, checked or
   scanned, a disc waits for **Rip disc**, a rip needs a look, a window or question is open, a rip or shutdown is planned,
   or you are using DiscRip. If an update doesn't work, **DiscRip's notes** says why, and the same one is tried again

@@ -1,5 +1,8 @@
 """A newer DiscRip installs itself when nothing is going on: DiscRip closes, updates and opens again as it was.
 
+The folder on this PC goes first: when it was updated while DiscRip is open, DiscRip only has to open again. GitHub is
+asked once a day.
+
 It never does that in the middle of something: not during a rip, an encode, a check, a scan or a question, not with a
 scanned disc that waits for Rip disc, and not while you use DiscRip or just did."""
 
@@ -16,8 +19,8 @@ from discrip import selfupdate
 from discrip.logsetup import log
 
 QUIET = 120                    # seconds without anything going on before it updates
-LOOK = 600                     # while nothing goes on, GitHub is asked for a newer DiscRip this often. Every question
-                               # uses the internet; whether something goes on is seen on this PC alone, every 5 seconds
+LOOK = 60                      # DiscRip's folder on this PC is looked at this often while nothing goes on (no internet)
+GITHUB = 24 * 3600             # GitHub is asked for a newer DiscRip this often
 AGAIN = 24 * 3600              # an update that didn't work is tried again by itself after a day
 # work in the background that must not be cut off (by the threads' names)
 WORKING = {"episode-check", "danish-subtitles", "background", "pcsetup", "wrong-show", "show-complete", "xxx-warning",
@@ -28,12 +31,16 @@ class AutoUpdate:
     """Mixed into MainWindow."""
 
     AS_BEFORE = "open-as-before.json"          # how the window was, for the DiscRip that opens after the update
+    ASKED = "github-asked.json"                # when GitHub last said there is nothing newer
     TRIED = "auto_update.json"                 # the last update that was tried by itself
 
     def _start_auto_update(self):
         self._auto_updating = False            # DiscRip closes now because of an update nobody asked for
         self._auto_declined = ""               # the version you said "Don't update" to
-        self._quiet_since = self._looked_at = time.monotonic()      # (it also looks 12 seconds after the start)
+        self._quiet_since = self._looked_at = time.monotonic()
+        self._local_new = ""                   # the newer commit DiscRip's folder on this PC is on
+        self._local_broken = ""                # ... one that can't open
+        self._looking_here = False
         self.auto_timer = QTimer(self)
         self.auto_timer.timeout.connect(self._auto_tick)
         self.auto_timer.start(5000)
@@ -75,8 +82,13 @@ class AutoUpdate:
         if not self.cfg.behavior.auto_update or self._something_going_on():
             self._quiet_since = now
             return
-        if self._self_update is None:
-            self._look_often(now)
+        self._look_here(now)
+        if self._local_new:                    # what is on this PC goes first; nothing needs to be fetched
+            if now - self._quiet_since >= QUIET:
+                log.info("Nothing is going on: DiscRip opens again as the newer one in its folder on this PC.")
+                self._auto_updating = self.restart_after = self._quitting = True
+                self._keep_as_before()
+                QTimer.singleShot(0, self.close)
             return
         if not self._auto_wanted() or now - self._quiet_since < QUIET or getattr(self, "_looking_for_update", False) \
                 or not self._first_try():
@@ -86,11 +98,61 @@ class AutoUpdate:
         self._keep_as_before()
         QTimer.singleShot(0, self.close)
 
-    def _look_often(self, now: float):
-        """Nothing goes on, so a newer DiscRip could go in at once: look for one often."""
-        if selfupdate.source_dir() is not None and now - self._looked_at >= LOOK:
-            self._looked_at = now
-            self.look_for_update()
+    # -- the folder on this PC
+    def _look_here(self, now: float):
+        """Was DiscRip's folder on this PC updated while this DiscRip is open? Looked at in the background."""
+        if self._local_new or self._looking_here or not self._started_on or now - self._looked_at < LOOK \
+                or selfupdate.source_dir() is None:
+            return
+        self._looked_at, self._looking_here = now, True
+        started, broken, found = self._started_on, self._local_broken, []
+
+        def work():
+            commit = selfupdate.folder_newer(started)
+            if commit and commit != broken:
+                found.append((commit, selfupdate.opens()))
+        t = threading.Thread(target=work, name="folder-look", daemon=True)
+        t.start()
+
+        def poll():
+            if t.is_alive():
+                QTimer.singleShot(200, poll)
+                return
+            self._looking_here = False
+            if not found:
+                return
+            commit, problem = found[0]
+            if problem:                        # half-finished work: this DiscRip stays open
+                self._local_broken = commit
+                log.warning("DiscRip's folder on this PC is newer, but that one can't open (%s). This one stays open.", problem)
+                return
+            self._local_new = commit
+            log.info("DiscRip's folder on this PC is newer: DiscRip opens again when nothing is going on.")
+            self._show_version()
+        QTimer.singleShot(200, poll)
+
+    # -- GitHub
+    def _look_at_github(self):
+        """At the start and every 3 hours: GitHub is asked when the last answer "nothing newer" is a day old."""
+        try:
+            at = json.loads((self.cfg.state_dir / self.ASKED).read_text(encoding="utf-8"))["at"]
+            if 0 <= time.time() - at < GITHUB:
+                return
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        self.look_for_update()
+
+    def _github_answered(self, newer: bool):
+        """A newer one that isn't in yet is asked for again at the next start, so it isn't forgotten."""
+        file = self.cfg.state_dir / self.ASKED
+        try:
+            if newer:
+                file.unlink(missing_ok=True)
+            else:
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(json.dumps({"at": time.time()}), encoding="utf-8")
+        except OSError as exc:
+            log.debug("When GitHub was asked isn't kept: %s", exc)
 
     def _first_try(self) -> bool:
         """False when this same update was tried less than a day ago and didn't work: without this DiscRip would close and

@@ -2,6 +2,7 @@
 
 import json
 import threading
+import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -56,21 +57,71 @@ class AutoUpdateTests(unittest.TestCase):
         self.assertTrue(self.win._update_on_quit and self.win._quitting)
         self.undo()
 
-    def test_it_looks_often_only_while_nothing_goes_on(self):
-        win, looks = self.win, []
-        win._self_update = None
-        with mock.patch.object(selfupdate, "source_dir", return_value=self.dir), \
-                mock.patch.object(win, "look_for_update", lambda: looks.append(1)):
-            def later(seconds):
-                win._looked_at -= seconds
+    def test_the_folder_on_this_pc_goes_first(self):
+        win = self.win
+        win._started_on = "old"
+
+        def look(newer, problem=""):
+            win._looked_at -= 61
+            with mock.patch.object(selfupdate, "source_dir", return_value=self.dir), \
+                    mock.patch.object(selfupdate, "folder_newer", return_value=newer) as asked, \
+                    mock.patch.object(selfupdate, "opens", return_value=problem):
                 win._auto_tick()
-                return len(looks)
-            self.assertEqual(later(0), 0)
-            self.assertEqual(later(601), 1)
-            self.assertEqual(later(60), 1)
-            with mock.patch.object(type(win), "busy", return_value=True):
-                self.assertEqual(later(601), 1)
-            self.assertEqual(later(0), 2)
+                self.wait(lambda: not win._looking_here)
+            return asked.called
+        win._self_update = None
+        self.assertTrue(look(""))
+        self.assertFalse(self.tick())
+        with mock.patch.object(type(win), "busy", return_value=True):
+            self.assertFalse(look("new"))                             # only while nothing goes on
+        look("half", "SyntaxError")                                   # one that can't open: this one stays
+        self.assertFalse(self.tick())
+        look("new")
+        win._self_update = selfupdate.Update("0.8.5", "0.8.6", 1)     # GitHub has one too: this PC's goes first
+        self.assertIn("new version", win.version_btn.text())
+        win._quiet_since = time.monotonic()
+        self.assertFalse(self.tick(quiet=False))
+        self.assertTrue(self.tick())
+        self.assertTrue(win.restart_after)
+        self.assertFalse(win._update_on_quit)                         # nothing is fetched
+        self.undo()
+        win.restart_after, win._local_new = False, ""
+
+    def test_github_is_asked_once_a_day(self):
+        win, file = self.win, self.win.cfg.state_dir / self.win.ASKED
+        with mock.patch.object(win, "look_for_update") as look:
+            win._look_at_github()
+            self.assertEqual(look.call_count, 1)
+            win._github_answered(False)
+            win._look_at_github()
+            self.assertEqual(look.call_count, 1)
+            file.write_text(json.dumps({"at": json.loads(file.read_text())["at"] - 25 * 3600}))
+            win._look_at_github()
+            self.assertEqual(look.call_count, 2)
+            win._github_answered(True)                                # found but not in yet: not forgotten
+            win._look_at_github()
+            self.assertEqual(look.call_count, 3)
+
+    def test_a_newer_folder(self):
+        import subprocess
+        root = self.dir / "copy"
+
+        def git(*a):
+            return subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True,
+                                  capture_output=True, text=True).stdout.strip()
+        root.mkdir()
+        git("init", "-q")
+        git("commit", "-q", "--allow-empty", "-m", "1")
+        one = git("rev-parse", "HEAD")
+        self.assertEqual(selfupdate.folder_newer(one, root), "")
+        git("commit", "-q", "--allow-empty", "-m", "2")
+        two = git("rev-parse", "HEAD")
+        self.assertEqual(selfupdate.folder_newer(one, root), two)
+        git("reset", "-q", "--hard", one)
+        self.assertEqual(selfupdate.folder_newer(two, root), "")      # an older one isn't an update
+        self.assertIn("discrip", selfupdate.opens(root))              # nothing in it to open
+        from pathlib import Path
+        self.assertEqual(selfupdate.opens(Path(selfupdate.__file__).parent.parent), "")
 
     def test_nothing_new_or_switched_off(self):
         win = self.win
