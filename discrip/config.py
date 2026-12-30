@@ -258,6 +258,7 @@ class BehaviorConfig:
     check_episodes: bool = True          # read each disc's episode subtitles and hold them up against TMDB
     check_playback: bool = True          # play a moment at the start, middle and end of each encode (VLC)
     check_updates: bool = True           # look for new MakeMKV / HandBrake / MKVToolNix once a week, and a newer DiscRip
+    auto_update: bool = True             # get a newer DiscRip by itself when nothing is going on
     xxx_warning_video: str = ""         # a short warning video joined onto the start of an XXX film
                                          # (TMDB's "adult" films, and any film you press XXX warning for)
     xxx_warning_seconds: int = 20        # the card held still with a burning countdown this long
@@ -600,6 +601,7 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         check_episodes=s.bool("check_episodes", True),
         check_playback=s.bool("check_playback", True),
         check_updates=s.bool("check_updates", True),
+        auto_update=s.bool("auto_update", True),
         keep_sizes=s.bool("keep_sizes", False),
         xxx_warning_video=s.str("xxx_warning_video"),
         xxx_warning_seconds=max(0, s.int("xxx_warning_seconds", 20)),

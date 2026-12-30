@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (QSizePolicy, QFileDialog, QSpinBox, QAbstractItem
 from discrip import discplatform, makemkv, pipeline, power, proc, series, sounds
 from discrip.config import Config, load_config
 from discrip.gui.bridge import Bridge, GuiUI, QtLogHandler, Request
+from discrip.gui.autoupdate import AutoUpdate
 from discrip.gui.seriesrun import SeriesRun
 from discrip.gui.helpers import WindowHelpers, next_disc_text
 from discrip.gui.dialogs import (AddFilesDialog, EpisodeReviewDialog, ExtraLanguageDialog, SettingsDialog, SubtitleCheckDialog,
@@ -215,7 +216,7 @@ class _LetTextShrink(QObject):
         return False
 
 
-class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
+class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
     def __init__(self, cfg: Config, start_encoder: bool = True):
         super().__init__()
         self.cfg = cfg
@@ -271,6 +272,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         self._restart_guard = power.RestartGuard()              # asks Windows to wait with a restart
         self._opens_again = False                               # Windows opens DiscRip after a restart (encodes wait)
         self._windows_ends = float("-inf")                      # when Windows last asked to restart or shut down
+        self._start_auto_update()
         self._version_checked = False                           # GitHub answered: this is the newest, or there's more
         self._show_version()
         self._update_on_quit = False                            # update DiscRip's folder when it closes
@@ -3389,8 +3391,9 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
 
         def work():
             found, problem = selfupdate.look()
-            if problem:
+            if problem and problem != getattr(self, "_look_problem", ""):      # said once, not at every look
                 log.info("Update check: %s", problem)
+            self._look_problem = problem
             newer = self.wait_box.isChecked() and self._folder_is_newer()
             result.update(found=found, problem=problem, newer=newer)
         t = threading.Thread(target=work, name="selfupdate", daemon=True)
@@ -3403,7 +3406,8 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
             self._looking_for_update = False
             found = result.get("found")
             if found is not None and (self._self_update is None or self._self_update.latest != found.latest):
-                log.info("%s Close DiscRip and pick Update and restart to get it.", found.text())
+                log.info("%s %s", found.text(), "It is installed by itself when nothing is going on."
+                         if self.cfg.behavior.auto_update else "Close DiscRip and pick Update and restart to get it.")
             self._self_update = found
             self._version_checked = not result.get("problem", "it stopped")
             self._newer_folder = bool(result.get("newer"))
@@ -3421,7 +3425,9 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
             text, tip = f"updates when {self._update_waits()}", "Click to change that."
             short = "update waits"
         elif self._self_update is not None:
-            text, tip = "new version ready", f"{self._self_update.text()}\nClick to close DiscRip and install it."
+            text, tip = "new version ready", f"{self._self_update.text()}\n" + (
+                "It is installed by itself when nothing is going on. Click to install it now."
+                if self._auto_wanted() else "Click to close DiscRip and install it.")
             short = "new version"
         elif self._version_checked:
             text = short = "newest"
@@ -3497,6 +3503,7 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
         self._update_after_rip = rip is not None and clicked is rip
         self._update_when_done = clicked is everything
         if off is not None and clicked is off:
+            self._auto_declined = new.latest if new else ""
             log.info("The update no longer happens by itself.")
         else:
             log.info("DiscRip updates itself and opens again when %s.", self._update_waits())
@@ -5602,7 +5609,9 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
             ok, msg = selfupdate.apply()
             self.updated_from = before if ok else ""
             (log.info if ok else log.warning)("%s", msg)
-            if not ok:
+            if not ok and self._auto_updating:      # nobody may be there to press OK
+                self._note_not_updated(msg)
+            elif not ok:
                 QMessageBox.warning(self, "DiscRip wasn't updated", f"{msg}.\n\nDiscRip opens again as it was.")
             self.restart_after = True
         if self._opens_again and time.monotonic() - self._windows_ends > 120:       # you closed it, not Windows
@@ -5714,6 +5723,8 @@ class MainWindow(SeriesRun, WindowHelpers, QMainWindow):
 
     def open_window(self):
         """Show the window: as it was last time, or filling the screen the first time on a PC (the standard)."""
+        if self._open_as_before():
+            return
         if (self.cfg.state_dir / self.WINDOW_FILE).is_file():
             self.show()
         else:

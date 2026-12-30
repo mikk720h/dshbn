@@ -1336,6 +1336,7 @@ class SettingsDialog(QDialog):
             ("Check which episode each file is (reads its subtitles; needs Tesseract)",
              check("behavior", "check_episodes", True)),
             ("Look for tool updates once a week", check("behavior", "check_updates", True)),
+            ("Update DiscRip by itself when nothing is going on", check("behavior", "auto_update", True)),
             ("XXX warning video (joined onto the start of adult films and films you mark XXX)",
              line("behavior", "xxx_warning_video", browse="file", filt="Videos (*.mp4 *.mkv *.m4v *.mov)")),
             ("XXX warning length in seconds, with a burning countdown (5 or more; 0 = your video as it is)",
