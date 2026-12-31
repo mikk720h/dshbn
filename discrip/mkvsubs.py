@@ -1,7 +1,8 @@
-"""A Blu-ray subtitle track taken out of an .mkv by the file's own index.
+"""Blu-ray subtitle tracks taken out of an .mkv by the file's own index.
 
 mkvextract reads the whole file, which for an episode on a network drive is 5 GB for 20 MB of subtitles. The
-index (Cues) that mkvmerge and HandBrake write says where every subtitle lies, so only those are read."""
+index (Cues) that mkvmerge and HandBrake write says where every subtitle lies, so only those are read.
+MakeMKV's index only lists the picture: a rip is read from one moment to another instead (pgs_part)."""
 
 from __future__ import annotations
 
@@ -44,75 +45,128 @@ def _uint(b: bytes) -> int:
 def pgs_track(path: Path, number: int) -> bytes | None:
     """The .sup of one PGS track (`number`: Matroska's track number). None when the index doesn't list it or
     the file isn't laid out as expected: take it out with mkvextract then."""
+    got = pgs_tracks(path, [number])
+    return got.get(number) or None if got else None
+
+
+def pgs_tracks(path: Path, numbers: list[int], until: float | None = None) -> dict[int, bytes] | None:
+    """{track number: its .sup} of several PGS tracks, read in one go (`until`: only what is shown before that
+    second). A track the index doesn't list while it lists another one is empty. None: as for pgs_track."""
+    return _quietly(path, lambda f: _by_index(_Mkv(f, numbers), until))
+
+
+def pgs_part(path: Path, numbers: list[int], start: float, end: float) -> dict[int, bytes] | None:
+    """{track number: its .sup} of PGS tracks between two moments. For a rip, whose index lists only the picture:
+    just that stretch of the file is read. None when the file isn't laid out as expected."""
+    return _quietly(path, lambda f: _by_time(_Mkv(f, numbers), start, end))
+
+
+def _quietly(path: Path, read):
     try:
         with open(path, "rb", buffering=0) as f:
-            return _read(f, number)
+            return read(f)
     except (OSError, ValueError, IndexError, KeyError, TypeError, struct.error, zlib.error):
         return None
 
 
-def _read(f, number: int) -> bytes | None:
-    def at(pos: int, n: int) -> bytes:
+class _Mkv:
+    """What an .mkv's head says: where its index is, its clock, and how the wanted tracks are packed."""
+
+    def __init__(self, f, numbers: list[int]):
+        self.f, self.numbers = f, list(numbers)
+        _, size, p = self.head(0)
+        kind, size, self.seg = self.head(p + size)
+        if kind != SEGMENT:
+            raise ValueError("not an .mkv")
+        self.end = None if size is None else self.seg + size
+        where: dict[int, tuple[int, int]] = {}
+        pos = self.seg
+        for _ in range(20):                              # what lies before the first cluster
+            kind, size, p = self.head(pos)
+            if kind == CLUSTER or size is None:
+                break
+            where[kind] = (p, size)
+            if kind == SEEKHEAD:
+                for k, v in _parts(self.at(p, size)):
+                    if k == 0x4DBB:
+                        d = dict(_parts(v))
+                        k2, size2, p2 = self.head(self.seg + _uint(d[0x53AC]))
+                        where.setdefault(k2, (p2, size2))
+            pos = p + size
+        self.scale = _uint(dict(_parts(self.at(*where[INFO]))).get(0x2AD7B1, b"\x0f\x42\x40"))
+        self.packed = {}                                 # track -> (0: zlib, 3: bytes taken off the front)
+        for k, v in _parts(self.at(*where[TRACKS])):
+            d = dict(_parts(v)) if k == 0xAE else {}
+            if d and _uint(d[0xD7]) in self.numbers and 0x6D80 in d:
+                how = dict(_parts(dict(_parts(d[0x6D80]))[0x6240]))
+                c = dict(_parts(how[0x5034]))
+                packed = _uint(c.get(0x4254, b"")), c.get(0x4255, b"")
+                if packed[0] not in (0, 3):
+                    raise ValueError("packed in an unknown way")
+                self.packed[_uint(d[0xD7])] = packed
+        self.cues = []                                   # (time, track, cluster, place in the cluster or None)
+        for k, v in _parts(self.at(*where[CUES])):
+            every = _parts(v) if k == 0xBB else []
+            when = next((_uint(b) for i, b in every if i == 0xB3), 0)
+            for k2, v2 in every:
+                if k2 == 0xB7:
+                    d = dict(_parts(v2))
+                    self.cues.append((when, _uint(d[0xF7]), _uint(d[0xF1]), _uint(d[0xF0]) if 0xF0 in d else None))
+
+    def at(self, pos: int, n: int) -> bytes:
         if n > MOST:
             raise ValueError("too large")
-        f.seek(pos)
+        self.f.seek(pos)
         got = bytearray()
         while len(got) < n:
-            more = f.read(n - len(got))
+            more = self.f.read(n - len(got))
             if not more:
                 break
             got += more
         return bytes(got)
 
-    def head(pos: int) -> tuple[int, int | None, int]:
-        b = at(pos, 16)
+    def head(self, pos: int) -> tuple[int, int | None, int]:
+        b = self.at(pos, 16)
         i, p = _num(b, 0, True)
         size, p = _num(b, p)
         return i, size, pos + p
-    _, size, p = head(0)
-    kind, _, seg = head(p + size)
-    if kind != SEGMENT:
+
+    def seconds(self, ticks: int) -> float:
+        return ticks * self.scale / 1e9
+
+    def sup(self, track: int, data: bytes, ticks: int) -> bytes:
+        """A block's subtitle as it stands in a .sup file."""
+        if track in self.packed:
+            how, front = self.packed[track]
+            data = zlib.decompress(data) if how == 0 else front + data
+        out, pts, p = bytearray(), round(ticks * self.scale * 90 / 1e6) & 0xFFFFFFFF, 0
+        while p + 3 <= len(data):
+            n = 3 + _uint(data[p + 1:p + 3])
+            out += b"PG" + struct.pack(">II", pts, 0) + data[p:p + n]
+            p += n
+        return bytes(out)
+
+
+def _block(kind: int, body: bytes) -> tuple[int, int, bytes] | None:
+    """(track, time in its cluster, data) of a block. None: several laced together."""
+    if kind == 0xA0:                                     # a block with its duration
+        body = dict(_parts(body))[0xA1]
+    track, q = _num(body, 0)
+    if body[q + 2] & 0x06:
         return None
-    where: dict[int, tuple[int, int]] = {}
-    pos = seg
-    for _ in range(20):                                  # what lies before the first cluster
-        kind, size, p = head(pos)
-        if kind == CLUSTER or size is None:
-            break
-        where[kind] = (p, size)
-        if kind == SEEKHEAD:
-            for k, v in _parts(at(p, size)):
-                if k == 0x4DBB:
-                    d = dict(_parts(v))
-                    k2, size2, p2 = head(seg + _uint(d[0x53AC]))
-                    where.setdefault(k2, (p2, size2))
-        pos = p + size
-    scale = _uint(dict(_parts(at(*where[INFO]))).get(0x2AD7B1, b"\x0f\x42\x40"))
-    packed = None                                        # (0: zlib, 3: bytes taken off the front)
-    for k, v in _parts(at(*where[TRACKS])):
-        d = dict(_parts(v)) if k == 0xAE else {}
-        if d and _uint(d[0xD7]) == number and 0x6D80 in d:
-            how = dict(_parts(dict(_parts(d[0x6D80]))[0x6240]))
-            c = dict(_parts(how[0x5034]))
-            packed = _uint(c.get(0x4254, b"")), c.get(0x4255, b"")
-            if packed[0] not in (0, 3):
-                return None
-    spots = set()
-    for k, v in _parts(at(*where[CUES])):
-        for k2, v2 in _parts(v) if k == 0xBB else ():
-            if k2 == 0xB7:
-                d = dict(_parts(v2))
-                if _uint(d[0xF7]) == number:
-                    if 0xF0 not in d:                    # only the cluster is given
-                        return None
-                    spots.add((_uint(d[0xF1]), _uint(d[0xF0])))
-    if not spots:
+    return track, struct.unpack(">h", body[q:q + 2])[0], body[q + 3:]
+
+
+def _by_index(m: _Mkv, until: float | None) -> dict[int, bytes] | None:
+    mine = [c for c in m.cues if c[1] in m.numbers]
+    if not mine or any(off is None for *_, off in mine):  # not listed, or only its cluster is given
         return None
-    out, clusters = bytearray(), {}
-    for cluster, off in sorted(spots):
+    spots = {(cluster, off, track) for when, track, cluster, off in mine if until is None or m.seconds(when) < until}
+    out, clusters = {n: bytearray() for n in m.numbers}, {}
+    for cluster, off, number in sorted(spots):           # in the order they lie in the file
         if cluster not in clusters:
-            _, _, body = head(seg + cluster)
-            b, q, when = at(body, 64), 0, None
+            _, _, body = m.head(m.seg + cluster)
+            b, q, when = m.at(body, 64), 0, None
             while when is None:
                 i, q = _num(b, q, True)
                 size, q = _num(b, q)
@@ -121,24 +175,54 @@ def _read(f, number: int) -> bytes | None:
                 q += size
             clusters[cluster] = body, when
         body, when = clusters[cluster]
-        b = at(body + off, 65536)
+        b = m.at(body + off, 65536)
         kind, q = _num(b, 0, True)
         size, q = _num(b, q)
-        block = b[q:q + size] if q + size <= len(b) else at(body + off + q, size)
-        if kind == 0xA0:                                 # a block with its duration
-            block = dict(_parts(block))[0xA1]
-        elif kind != 0xA3:
+        if kind not in (0xA0, 0xA3):
             return None
-        track, q = _num(block, 0)
-        if track != number or block[q + 2] & 0x06:       # another track's, or several laced together
+        got = _block(kind, b[q:q + size] if q + size <= len(b) else m.at(body + off + q, size))
+        if got is None or got[0] != number:              # another track's, or several laced together
             return None
-        since = struct.unpack(">h", block[q:q + 2])[0]
-        data = block[q + 3:]
-        if packed:
-            data = zlib.decompress(data) if packed[0] == 0 else packed[1] + data
-        pts, p = round((when + since) * scale * 90 / 1e6) & 0xFFFFFFFF, 0
-        while p + 3 <= len(data):
-            n = 3 + _uint(data[p + 1:p + 3])
-            out += b"PG" + struct.pack(">II", pts, 0) + data[p:p + n]
-            p += n
-    return bytes(out)
+        out[number] += m.sup(number, got[2], when + got[1])
+    return {n: bytes(b) for n, b in out.items()}
+
+
+def _by_time(m: _Mkv, start: float, end: float) -> dict[int, bytes] | None:
+    before = [cluster for when, _, cluster, _ in m.cues if m.seconds(when) <= start]
+    if not before:
+        return None
+    out, pos, first = {n: bytearray() for n in m.numbers}, m.seg + max(before), True
+    while m.end is None or pos < m.end:
+        try:
+            kind, size, p = m.head(pos)
+        except (ValueError, IndexError):                 # the end of the file
+            break
+        if size is None or (first and kind != CLUSTER):
+            return None
+        first = False
+        if kind == CLUSTER:
+            when, body = None, m.at(p, size)
+            q = 0
+            while q < len(body):
+                i, q = _num(body, q, True)
+                n, q = _num(body, q)
+                if n is None or q + n > len(body):
+                    return None
+                if i == 0xE7:
+                    when = _uint(body[q:q + n])
+                    if m.seconds(when) >= end:
+                        return {k: bytes(b) for k, b in out.items()}
+                elif i in (0xA0, 0xA3):
+                    # its track without unpacking it: nearly every block is picture or sound
+                    if i == 0xA3 and _num(body[q:q + 8], 0)[0] not in out:
+                        q += n
+                        continue
+                    got = _block(i, body[q:q + n])
+                    if got and got[0] in out:
+                        if start <= m.seconds(when + got[1]) < end:
+                            out[got[0]] += m.sup(got[0], got[2], when + got[1])
+                    elif got is None and i == 0xA3:
+                        return None
+                q += n
+        pos = p + size
+    return {k: bytes(b) for k, b in out.items()}

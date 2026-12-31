@@ -526,7 +526,7 @@ def encode_job(job: Job, cfg: Config, tools: Toolset, on_progress: EncodeProgres
     extra = handbrake.prepare(Path(job.preset_file), job.preset_name, langs, ext,
                               cfg.handbrake.force_language_override)
     from discrip import hearing
-    told = hearing.look(tools.mkvmerge, src, job.subtitle_tracks, langs.subtitles)
+    told = hearing.look(tools.mkvmerge, src, job.subtitle_tracks, langs.subtitles, job.disc_key)
     if told:
         job.subtitle_tracks = told[0]
     if job.audio_tracks is not None or job.subtitle_tracks is not None:

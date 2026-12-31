@@ -152,8 +152,19 @@ def _info(mkvmerge: Tool, path: Path) -> dict:
     return json.loads(proc.capture(mkvmerge.cmd("-J", path)).stdout or "{}")
 
 
-def _find(mkvmerge: Tool, path: Path, subs: list[tuple[int, str, str]], tess: Path | None, work: Path) -> dict[int, set[int]]:
-    """{track id: its warning lines}. Only the file's first minutes are read."""
+def _find(mkvmerge: Tool, path: Path, subs: list[tuple[int, str, str]], tess: Path | None, work: Path,
+          tracks: list[dict] = ()) -> dict[int, set[int]]:
+    """{track id: its warning lines}. Only the file's first minutes are read; of Blu-ray subtitles (`tracks`: as
+    mkvmerge lists them) nothing but those first lines."""
+    if all(ext == ".sup" for _, _, ext in subs):
+        listed = {t["id"]: t for t in tracks}
+        quick = subcheck.quick_sups(path, [listed[tid] for tid, _, _ in subs if tid in listed], OPENING)
+        if len(quick) == len(subs):
+            files = {}
+            for n, (tid, _, _) in enumerate(subs):
+                files[tid] = work / f"first{tid}.sup"
+                files[tid].write_bytes(quick[n])
+            return _warned(subs, files, tess)
     clip = work / "opening.mkv"
     proc.capture(mkvmerge.cmd("-o", clip, "-D", "-A", "--no-chapters", "--split",
                               f"parts:00:00:00-00:{OPENING // 60:02d}:{OPENING % 60:02d}", path))
@@ -165,6 +176,10 @@ def _find(mkvmerge: Tool, path: Path, subs: list[tuple[int, str, str]], tess: Pa
     files = {tid: work / f"first{tid}{ext}" for tid, _, ext in subs if ext and order[tid] < len(every)}
     if len(every) != len(subs) or not files or not _extract(mkvmerge, clips[0], {every[order[t]]: p for t, p in files.items()}):
         return {}
+    return _warned(subs, files, tess)
+
+
+def _warned(subs: list[tuple[int, str, str]], files: dict[int, Path], tess: Path | None) -> dict[int, set[int]]:
     found = {}
     for tid, lang, _ in subs:
         if tid in files and files[tid].exists():
@@ -208,7 +223,7 @@ def _drop(mkvmerge: Tool, path: Path, tmp: Path, work: Path) -> int:
             subs.append((t["id"], props[t["id"]].get("language") or "und", ext if ext == ".srt" or tess else ""))
     if not any(ext for _, _, ext in subs):
         return 0
-    found = _find(mkvmerge, path, subs, tess, work)
+    found = _find(mkvmerge, path, subs, tess, work, tracks)
     if not found:
         return 0
     ext_of = {tid: ext for tid, _, ext in subs}

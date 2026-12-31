@@ -2796,9 +2796,14 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         self._was_rereading = rereading
         if getattr(self, "_rip_speed", None) is None:
             self._rip_speed = RipSpeed(self.cfg.paths.rip_dir, progress=self._ripped_bytes)
-        bps = self._rip_speed.sample() if (self._disc or {}).get("stage") == "rip" else None
-        speed = fmt_speed(bps)
-        self._watch_speed(bps)
+        cutting = status.startswith("Cutting ")              # the disc is read: there is no drive to be slow or stalled
+        if cutting:
+            bps, speed = None, "cutting"
+            self.rip_label.setText(status)                   # not "Finding the chapter marks" any more
+        else:
+            bps = self._rip_speed.sample() if (self._disc or {}).get("stage") == "rip" else None
+            speed = fmt_speed(bps)
+            self._watch_speed(bps)
         times = times_speed(bps, getattr(self, "_disc_details", {}).get("format", ""))
         left = getattr(self, "_rip_left", None)
         since = (self._disc or {}).get("since", "")

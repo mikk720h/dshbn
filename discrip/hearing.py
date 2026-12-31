@@ -6,9 +6,10 @@ from __future__ import annotations
 
 import re
 import tempfile
+import time
 from pathlib import Path
 
-from discrip import subcheck, tracknames, vobsub, warnline
+from discrip import diskturn, mkvsubs, subcheck, tracknames, vobsub, warnline
 from discrip.logsetup import log
 from discrip.verify import norm_lang
 
@@ -50,9 +51,20 @@ def _texts(track: Path, lang: str, tess: Path | None) -> list[str]:
     return [x for x in text.splitlines() if x.strip()]
 
 
-def look(mkvmerge, src: Path, numbers: list[int] | None, wanted: list[str] = ()) -> tuple[list[int], list[int]] | None:
+_by_disc: dict[tuple, set[int]] = {}       # one look per disc: its episodes have their subtitles in the same order
+
+
+def _layout(subs: list) -> tuple:
+    """What tells one disc title's subtitles from another's: their languages, kinds, names and marks, in order."""
+    return tuple((t.get("codec"), *(p.get(k) for k in ("language", "track_name", "forced_track", "flag_commentary",
+                                                       "flag_hearing_impaired")))
+                 for t in subs for p in (t.get("properties") or {},))
+
+
+def look(mkvmerge, src: Path, numbers: list[int] | None, wanted: list[str] = (), disc: str = "") -> tuple[list[int], list[int]] | None:
     """(the subtitle numbers in their new order, the ones for the hard of hearing) of a rip, or None when nothing is to
-    be changed. `numbers`: the ones that are kept (None: those in `wanted` languages). Never raises."""
+    be changed. `numbers`: the ones that are kept (None: those in `wanted` languages). disc: the disc it is from; what
+    was found in one of its episodes goes for the others with the same subtitles. Never raises."""
     src = Path(src)
     if mkvmerge is None or src.suffix.lower() != ".mkv" or not src.is_file():
         return None
@@ -76,7 +88,13 @@ def look(mkvmerge, src: Path, numbers: list[int] | None, wanted: list[str] = ())
         unknown = [n for ns in groups.values() if not marked & set(ns) for n in ns]
         if unknown:
             seconds = ((info.get("container") or {}).get("properties") or {}).get("duration", 0) / 1e9
-            marked |= _read(mkvmerge, src, subs, lang, unknown, seconds)
+            key = (disc, _layout(subs), tuple(unknown))
+            if not disc or key not in _by_disc:
+                began = time.monotonic()
+                with diskturn.first():
+                    _by_disc[key] = _read(mkvmerge, src, subs, lang, unknown, seconds)
+                log.info("Looked for subtitles for the hard of hearing in %s (%d s)", src.name, time.monotonic() - began)
+            marked |= _by_disc[key]
     except Exception as exc:  # noqa: BLE001 - the order on the disc is fine too
         log.info("The subtitles of %s weren't told apart: %s", src.name, exc)
         return None
@@ -108,6 +126,15 @@ def _read(mkvmerge, src: Path, subs: list, lang: list[str], numbers: list[int], 
     ids = {n: subs[n - 1]["id"] for n in numbers}
     with tempfile.TemporaryDirectory(prefix="discrip-hearing-") as tmp:
         work = Path(tmp)
+        if tess and all("PGS" in (subs[n - 1].get("codec") or "").upper() for n in numbers):     # only that stretch
+            track = {n: subs[n - 1]["properties"].get("number") for n in numbers}
+            every = [x for x in track.values() if x]
+            got = (mkvsubs.pgs_tracks(src, every, start + SAMPLE) or mkvsubs.pgs_part(src, every, start, start + SAMPLE)
+                   if len(every) == len(numbers) else None)
+            if got:
+                for n in numbers:
+                    (work / f"s{n}.sup").write_bytes(got[track[n]])
+                return {n for n in numbers if for_hard_of_hearing(_texts(work / f"s{n}.sup", lang[n - 1], tess))}
         warnline.proc.capture(mkvmerge.cmd("-o", work / "clip.mkv", "-D", "-A", "--no-chapters", "-s",
                                            ",".join(str(i) for i in ids.values()), "--split",
                                            f"parts:{clock(start)}-{clock(start + SAMPLE)}", src))

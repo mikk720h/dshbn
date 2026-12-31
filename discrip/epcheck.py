@@ -153,6 +153,36 @@ def episode_of(path: Path) -> tuple[int, int] | None:
     return (int(m.group(1)), int(m.group(2))) if m else None
 
 
+_taken: dict = {}            # the last rip read whole: {"file": ..., track id: its .sup}
+
+
+def _sup(mkvmerge, path: Path, track: dict, tracks: list[dict], langs: tuple[str, ...], work: Path) -> bytes:
+    """A Blu-ray subtitle track. A finished file's is read by its index. A rip has to be read whole: then the first
+    track of each language is taken out at once, so that it is read one time, not once per language."""
+    from discrip import diskturn, mkvsubs, proc
+    from discrip.tracknames import mkvtoolnix_tool
+    number = track.get("properties", {}).get("number")
+    quick = mkvsubs.pgs_track(path, number) if number else None
+    if quick:
+        return quick
+    st = path.stat()
+    file = (str(path), st.st_size, st.st_mtime_ns)
+    if _taken.get("file") != file or track["id"] not in _taken:
+        wanted = {track["id"]}
+        for lang in langs:
+            wanted |= set([t["id"] for t in tracks if t.get("properties", {}).get("language") == lang
+                           and "PGS" in (t.get("codec") or "").upper()][:1])
+        diskturn.wait()                                  # a cut or the next encode goes first
+        outs = {tid: work / f"t{tid}.sup" for tid in sorted(wanted)}
+        r = proc.capture(mkvtoolnix_tool(mkvmerge, "mkvextract").cmd(
+            path, "tracks", *[f"{tid}:{out}" for tid, out in outs.items()]))
+        _taken.clear()
+        if r.returncode >= 2:
+            return b""
+        _taken.update({tid: out.read_bytes() if out.exists() else b"" for tid, out in outs.items()}, file=file)
+    return _taken.pop(track["id"])
+
+
 def subtitle_text(mkvmerge, path: Path, langs: tuple[str, ...] = ("dan", "eng"), only: str = "") -> str:
     """The words of the file's subtitles: the first one in `langs` order that can be read (a text
     track as it is, a DVD track through Tesseract). '' when none can. only: just that language's tracks."""
@@ -174,7 +204,7 @@ def subtitle_text(mkvmerge, path: Path, langs: tuple[str, ...] = ("dan", "eng"),
                     if text.strip():
                         return text
             elif "PGS" in codec:
-                text = vobsub.read_text(vobsub.sup_pictures(vobsub.extract_sup(mkvmerge, path, t, work)),
+                text = vobsub.read_text(vobsub.sup_pictures(_sup(mkvmerge, path, t, tracks, langs, work)),
                                         "dan" if lang == "dan" else "eng")
                 if text.strip():
                     return text

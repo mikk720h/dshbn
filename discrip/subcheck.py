@@ -263,6 +263,17 @@ def audio_tracks(mkvmerge: Tool | None, path: Path) -> list[tuple[int, str, str]
             for n, t in enumerate(tracks, 1)]
 
 
+def quick_sups(path: Path, tracks: list[dict], until: float | None = None) -> dict[int, bytes]:
+    """{place in `tracks`: its .sup} for the PGS tracks of an .mkv (as mkvmerge lists them), read by the file's index
+    in seconds instead of minutes. {} when that can't be done: take them out with mkvextract."""
+    from discrip import mkvsubs
+    numbers = [(t.get("properties") or {}).get("number") for t in tracks]
+    if not numbers or None in numbers or Path(path).suffix.lower() != ".mkv":
+        return {}
+    got = mkvsubs.pgs_tracks(path, numbers, until)
+    return {n: got[number] for n, number in enumerate(numbers)} if got else {}
+
+
 def check_file(mkvmerge: Tool | None, path: Path) -> list[TrackReport]:
     """Extract every PGS subtitle track of `path` and read it."""
     if mkvmerge is None:
@@ -279,7 +290,10 @@ def check_file(mkvmerge: Tool | None, path: Path) -> list[TrackReport]:
             out = Path(tmp) / f"track{n}.sup"
             specs.append(f"{t['id']}:{out}")
             files[n] = out
-        if specs:
+        quick = quick_sups(path, [subs[n - 1] for n in files])
+        for n, sup in quick.items():
+            files[list(files)[n]].write_bytes(sup)
+        if specs and not quick:
             log.info("Reading %d subtitle track(s) from %s", len(specs), path.name)
             r = proc.capture(mkvextract_tool(mkvmerge).cmd(path, "tracks", *specs))
             if r.returncode >= 2:

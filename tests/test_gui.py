@@ -200,6 +200,14 @@ poll_interval_seconds = 2
         self.assertEqual(sorted(x.name for x in new.glob("*.mkv")),
                          [f"Matador (1978) - S01E0{n}.mkv" for n in (1, 2, 3)])
 
+    def test_a_cut_is_not_a_stalled_drive(self):
+        self.win._disc = {"stage": "rip", "name": "Lost", "since": "2026-12-31 15:44:46"}
+        with mock.patch.object(self.win, "_watch_speed") as watch:
+            self.win.on_rip_progress(0.5, "Cutting Lost.mkv into 2 episodes")
+        watch.assert_not_called()                                 # nor "the drive reads at 1 % of its speed"
+        self.assertEqual(self.win.rip_stats.values["Speed"].text(), "cutting")
+        self.assertEqual(self.win.rip_label.text(), "Cutting Lost.mkv into 2 episodes")
+
     def test_a_step_after_the_rip_is_shown_on_the_bar(self):
         self.win.on_rip_progress(1.0, "Ripping")
         self.win.on_rip_progress(-1.0, "Checking the rip of title 6 before it is cut into 2 episodes…")

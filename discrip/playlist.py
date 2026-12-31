@@ -462,7 +462,9 @@ def split_title(mkvmerge: Tool | None, src: Path, parts: list[TitlePart],
 
     if on_progress:
         on_progress(0.0, status)
-    rc = proc.stream(split_command(mkvmerge, src, parts, out, subtitles), on_line, split_cr=True, check=False)
+    from discrip import diskturn
+    with diskturn.first():
+        rc = proc.stream(split_command(mkvmerge, src, parts, out, subtitles), on_line, split_cr=True, check=False)
     if rc != 0 and rc != 1:                     # mkvmerge: 1 = warnings, 2 = error; stopped = other
         for f in [*src.parent.glob(f"{out.stem}-*.mkv"), out]:
             f.unlink(missing_ok=True)           # half-written pieces; the full rip stays
