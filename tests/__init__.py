@@ -36,6 +36,9 @@ power._run = lambda cmd: (POWER_CALLS.append(list(cmd)), True)[1]
 AWAKE_CALLS: list = []
 power._set_state = AWAKE_CALLS.append
 
+# Nor touch the entry that opens this PC's own DiscRip after a restart.
+power.OPENS_AS = "DiscRip-tests"
+
 from discrip import updates  # noqa: E402
 
 

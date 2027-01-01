@@ -133,6 +133,9 @@ def idle_seconds() -> float | None:
     return ((ctypes.windll.kernel32.GetTickCount() - info.time) & 0xFFFFFFFF) / 1000
 
 
+OPENS_AS = "DiscRip"           # the name of that entry in Windows
+
+
 def open_after_restart(on: bool) -> bool:
     """While encodes wait, Windows is told to open DiscRip once at the next sign-in, so a restart in the night
     doesn't stop the queue. Taken back when the queue is empty or you close DiscRip yourself."""
@@ -145,9 +148,9 @@ def open_after_restart(on: bool) -> bool:
     try:
         with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_SET_VALUE) as key:
             if on and start is not None:
-                winreg.SetValueEx(key, "DiscRip", 0, winreg.REG_SZ, f'"{start}"')
+                winreg.SetValueEx(key, OPENS_AS, 0, winreg.REG_SZ, f'"{start}"')
             else:
-                winreg.DeleteValue(key, "DiscRip")
+                winreg.DeleteValue(key, OPENS_AS)
         return on
     except FileNotFoundError:
         return False
