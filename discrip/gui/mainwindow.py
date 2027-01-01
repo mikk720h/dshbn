@@ -526,15 +526,17 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         self.shutdown_box.setToolTip("When the rip and every encode are finished, Windows shuts down after a "
                                      "60-second warning (you can cancel it).")
         self._work_seen = False
+        self._shutdown_until = 0.0             # the countdown to the shutdown runs until then
+        self._shutdown_again = 0.0             # Windows didn't take it: asked again then
+        self._shutdown_tries = 0
         self.notes_btn = QPushButton("Notes…")
         self.notes_btn.setToolTip("A little notepad for mistakes you spot, to fix later (saved as you type)")
         self.notes_btn.clicked.connect(self.show_notes)
         self._notes = None
         from discrip.gui.newview import PopMark
         self.notes_mark = PopMark()                     # in the top bar while there is something in the notes
-        self.notes_mark.setToolTip("There is something in your notes. Click to open them; Cut there copies it and "
-                                   "empties them.")
-        self.notes_mark.clicked.connect(self.show_notes)
+        self.notes_mark.clicked.connect(self._open_marked)
+        self._marked = {"yours": False, "discrip": False}
         self.discrip_notes_btn = QPushButton("DiscRip's notes")
         self.discrip_notes_btn.setToolTip("What DiscRip has for you to do yourself, for example a DVD version to "
                                           "delete now that you have the film from Blu-ray")
@@ -777,7 +779,24 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
                 text = (self.cfg.state_dir / "notes.txt").read_text(encoding="utf-8")
             except (OSError, ValueError):
                 text = ""
-        self.notes_mark.setVisible(bool(text.strip()))
+        self._show_mark("yours", bool(text.strip()))
+
+    def _show_mark(self, whose: str, on: bool):
+        """The question mark is there for your notes, for DiscRip's notes, or for both."""
+        self._marked[whose] = on
+        names = [name for name, there in (("your notes", self._marked["yours"]),
+                                          ("DiscRip's notes", self._marked["discrip"])) if there]
+        self.notes_mark.setToolTip(f"There is something in {' and in '.join(names)}. Click to open; Cut there copies "
+                                   "it and empties the notes.")
+        self.notes_mark.setVisible(bool(names))
+
+    def _open_marked(self):
+        """The window with something in it; both when both have something."""
+        both = dict(self._marked)
+        if both["discrip"]:
+            self.show_discrip_notes()
+        if both["yours"]:
+            self.show_notes()
 
     def _put_shows_away(self):
         """Seasons that ended a while ago go into one archive file, so DiscRip has less to read."""
@@ -813,6 +832,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         from discrip import notes
         n = len(notes.load(self.cfg.state_dir))
         self.discrip_notes_btn.setText(f"DiscRip's notes ({n})" if n else "DiscRip's notes")
+        self._show_mark("discrip", bool(n))
         if self._discrip_notes is not None and self._discrip_notes.isVisible() \
                 and len(self._discrip_notes.boxes) != n:
             QTimer.singleShot(0, self._discrip_notes.fill)       # not while one of its boxes is being ticked
@@ -2301,9 +2321,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
                 # WM_DEVICECHANGE, DBT_DEVICEARRIVAL / DBT_DEVICEREMOVECOMPLETE, a volume (DBT_DEVTYP_VOLUME)
                 if msg.message == 0x0011:
                     self._windows_ends = time.monotonic()      # Windows restarts: DiscRip opens again after it
-                if msg.message == 0x0011 and self._restart_guard.active:      # WM_QUERYENDSESSION: not now
-                    log.warning("Windows wanted to restart or shut down; DiscRip asked it to wait (%s).",
-                                self._restart_guard.reason)
+                if msg.message == 0x0011 and self._windows_asks(int(msg.lParam or 0)):    # WM_QUERYENDSESSION: not now
                     return True, 0
                 if msg.message == 0x0219 and msg.wParam == 0x0007 and self.no_drive:   # DBT_DEVNODES_CHANGED:
                     self.poll_timer.start(3000)        # something was plugged in; maybe the missing drive
@@ -4626,24 +4644,43 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
     def _check_shutdown(self, jobs):
         """With the box ticked: once work has run (a rip, or encodes waiting/running) and nothing is
         left, schedule the shutdown (once) and offer to cancel it."""
+        working = bool(self._working_on()) or any(j.status in (PENDING, RUNNING) and not j.away for j in jobs)
+        if working and time.monotonic() < self._shutdown_until:      # new work during the countdown: not yet
+            self._shutdown_until = 0.0
+            if power.cancel_shutdown():
+                self._shutdown_notice.close()
+                self.shutdown_box.setChecked(True)
+                log.info("DiscRip has work again: the PC shuts down when that is done.")
         if not self.shutdown_box.isChecked():
-            self._work_seen = False
+            self._work_seen, self._shutdown_tries, self._shutdown_again = False, 0, 0.0
             return
-        if self.busy() or any(j.status in (PENDING, RUNNING) for j in jobs):
+        if working:
             self._work_seen = True
             return
-        if not self._work_seen:
+        if not self._work_seen or time.monotonic() < self._shutdown_again:
             return                              # ticked with nothing to wait for: wait for work
-        self._work_seen = False
-        self.shutdown_box.setChecked(False)
-        if power.schedule_shutdown():
+        if not power.schedule_shutdown():
+            self._shutdown_tries += 1           # e.g. Windows still shows that DiscRip stopped the last one
+            self._shutdown_again = time.monotonic() + 60
+            if self._shutdown_tries >= 10:
+                self._work_seen = False
+                self.shutdown_box.setChecked(False)
+        else:
+            self._work_seen, self._shutdown_tries = False, 0
+            self._shutdown_until = time.monotonic() + power.DELAY
+            self.shutdown_box.setChecked(False)
             box = QMessageBox(self)
             box.setWindowTitle("DiscRip")
             box.setIcon(QMessageBox.Warning)
             box.setText(f"Everything is done. The PC shuts down in {power.DELAY} seconds.")
             cancel = box.addButton("Cancel shutdown", QMessageBox.RejectRole)
             box.addButton("Shut down", QMessageBox.AcceptRole)
-            box.buttonClicked.connect(lambda b: power.cancel_shutdown() if b is cancel else None)
+
+            def clicked(b):
+                if b is cancel:
+                    self._shutdown_until = 0.0
+                    power.cancel_shutdown()
+            box.buttonClicked.connect(clicked)
             box.setModal(False)
             box.show()
             self._shutdown_notice = box
@@ -5418,13 +5455,49 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
             out.append(bool(hide))
         return out
 
+    # threads that write to your files, by name
+    FILE_WORK = {"danish-subtitles": "adding subtitles", "xxx-warning": "joining the XXX warning on",
+                 "background": "working on your files", "episode-check": "checking episode names",
+                 "wrong-show": "fixing names", "pcsetup": "installing programs"}
+
+    def _working_on(self) -> str:
+        """What a shutdown would cut off ("ripping a disc and encoding"); "" when nothing goes on. Encodes that wait
+        for their turn count too, so nothing slips in between two of them."""
+        encoding = bool(self.worker and self.worker.busy) or (
+            self.worker is not None and any(j.status == PENDING and not j.away for j in list(self.queue.jobs)))
+        what = [w for w, on in (("ripping a disc", self.busy()), ("encoding", encoding)) if on]
+        names = {t.name for t in threading.enumerate()}
+        what += [w for name, w in self.FILE_WORK.items() if name in names]
+        return " and ".join(what)
+
+    def _windows_asks(self, flags: int) -> bool:
+        """Windows wants to shut down. True: "no, not now". When you asked for the shutdown, DiscRip remembers it and
+        shuts the PC down itself when everything is done."""
+        from discrip import power
+        self._hold_windows()                             # as it is right now, not two seconds ago
+        if not self._restart_guard.active or flags & power.CRITICAL:       # critical: Windows doesn't listen any more
+            return False
+        log.warning("Windows wanted to restart or shut down; DiscRip said no (%s).", self._restart_guard.reason)
+        if power.shutdown_by_hand(flags):
+            QTimer.singleShot(0, self._shut_down_later)
+        return True
+
+    def _shut_down_later(self):
+        self._work_seen = True
+        if self.shutdown_box.isChecked():
+            return
+        self.shutdown_box.setChecked(True)
+        text = ("DiscRip isn't done yet, so the PC stays on. It shuts down by itself when everything is done. To keep it "
+                "on, untick \"Shut down the PC\" in DiscRip.")
+        log.warning("%s", text)
+        self.notify("The shutdown waits for DiscRip", text)
+
     def _hold_windows(self):
-        """While something rips or encodes, ask Windows to wait with a restart (Settings: keep the PC awake)."""
-        ripping = self.rip_thread is not None and self.rip_thread.is_alive()
-        encoding = bool(self.worker and self.worker.busy)
-        what = " and ".join(w for w, on in (("ripping a disc", ripping), ("encoding", encoding)) if on)
-        reason = f"DiscRip is {what}. Restarting now would interrupt it." \
-            if what and self.cfg.behavior.keep_awake and not self._quitting else ""
+        """While DiscRip works, Windows may not shut down or restart."""
+        what = self._working_on() if not self._quitting else ""
+        reason = f"DiscRip is {what}. " + (
+            "It is paused: press Resume in DiscRip, or it never gets done." if proc.user_paused() else
+            "Press Cancel: DiscRip finishes first.") if what else ""
         self._restart_guard.hold(int(self.winId()), reason)
         waits = any(j.status in (PENDING, RUNNING) for j in self.queue.jobs) and not self._quitting
         if waits != self._opens_again:

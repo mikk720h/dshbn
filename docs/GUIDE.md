@@ -377,7 +377,8 @@ the time and the disc in the drive ("2026-11-30 21:14 · Firefly: "). **Copy all
 however long, so you can paste it to Claude. **Cut** copies everything too and empties the notes, so the same
 things aren't handed over twice; **Put back** brings the newest cut back, also after DiscRip was closed (the
 last 100 cuts are kept in `notes_cut.json`). As long as something is written there, a yellow question mark keeps
-popping in and out in the top bar, on every tab; click it to open the notes.
+popping in and out in the top bar, on every tab; click it to open the notes. **DiscRip's notes** have the same
+question mark, **Cut** and **Put back** (kept in `discrip_notes_cut.json`).
 
 **File → About DiscRip…:** DiscRip's version, who made it, links to the project page, new versions and
 reporting a problem, what it is built on, where your settings and data are kept, **Open the data folder**
@@ -517,6 +518,13 @@ complete v0.5.0 program is still the git tag `ui-classic-backup` and the v0.5.0 
   (`[email]`, sent from your address to itself; for Gmail an app password, saved encrypted for your Windows
   user, never in the config file), or shutting the PC down.
 * **The PC stays awake** while ripping or encoding (`keep_awake`).
+* **The PC can't be shut down by accident** while DiscRip rips, encodes, checks or moves something, or has encodes
+  waiting. Windows then shows that DiscRip is working: press **Cancel** there and DiscRip carries on. It remembers
+  that you wanted to shut down (**Shut down the PC when done** is now ticked; untick it to keep the PC on) and shuts
+  the PC down itself when everything is done, after the 60-second warning. A restart you ask for becomes a shutdown
+  too; a restart Windows wants for an update, with nobody at the PC, is only refused. What no program can stop:
+  **Shut down anyway** on that screen, holding the power button, and a restart Windows forces. Then nothing half made
+  gets into your library: DiscRip opens again when you sign in, and the encode starts over.
 * **Portable mode:** an empty `portable.txt` next to DiscRip (or tick it in Settings) keeps the settings,
   queue and sessions in a `data` folder beside it.
 

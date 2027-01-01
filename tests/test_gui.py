@@ -431,7 +431,7 @@ poll_interval_seconds = 2
         from PySide6.QtWidgets import QApplication
         saved = self.cfg.state_dir / "notes.txt"
         self.assertTrue(self.win.notes_mark.isHidden())                   # nothing written: no question mark
-        self.win.notes_mark.clicked.emit()                                # a click opens the notes
+        self.win.show_notes()
         notes = self.win._notes
         self.assertFalse(notes.cut_btn.isEnabled())
         self.assertTrue(notes.back_btn.isHidden())
