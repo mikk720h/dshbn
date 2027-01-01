@@ -355,7 +355,10 @@ Three panes, with the buttons along the top (**Rip disc**, **Pause**, **Cancel**
   (*S01E05 Safe*), **Length**, **Size**, **Chapters**, **Audio** (the tracks kept, *EN 5.1 · DA 2.0*) and the
   **Status** as a coloured pill (*Ripping 62%*, *Encoding 38%*, *In library*, *Waiting*). Above it: "5 of 11
   picked · short clips and duplicates left out" and **Show all 11**, which also lists the titles left out
-  (grey, with why: *Same as t03*, *Play all*, *Short clip*). Under it, **Audio kept** and **Subtitles kept**:
+  (grey, with why: *Same as t03*, *Play all*, *Short clip*). While the disc rips you can still get one of those:
+  press **Show all**, right-click the title and pick **Add to the queue**. It is ripped after the disc's other
+  titles. On a series disc you say whether it is an extra or an episode (and its number); on a film disc it
+  becomes an extra in the film's **Extras** folder. Right-click it again to take it out. Under it, **Audio kept** and **Subtitles kept**:
   every track of the main title, ticked when the file keeps it, with the film's *original* language marked.
   What is kept comes from Settings → Languages. The **Encode queue** tab shows how many encodes are left.
 * **At the bottom:** the log's last three lines (warnings and errors in red). Click them for the Log tab.
@@ -366,7 +369,10 @@ Three panes, with the buttons along the top (**Rip disc**, **Pause**, **Cancel**
 **Notes…** (also File → Notes…) opens a little notepad for mistakes you spot while DiscRip works, to fix
 later. It saves as you type (`notes.txt` in DiscRip's data folder) and **Note the disc** starts a line with
 the time and the disc in the drive ("2026-11-30 21:14 · Firefly: "). **Copy all** copies everything in it,
-however long, so you can paste it to Claude.
+however long, so you can paste it to Claude. **Cut** copies everything too and empties the notes, so the same
+things aren't handed over twice; **Put back** brings the newest cut back, also after DiscRip was closed (the
+last 100 cuts are kept in `notes_cut.json`). As long as something is written there, a yellow question mark keeps
+popping in and out in the top bar, on every tab; click it to open the notes.
 
 **File → About DiscRip…:** DiscRip's version, who made it, links to the project page, new versions and
 reporting a problem, what it is built on, where your settings and data are kept, **Open the data folder**
@@ -501,7 +507,8 @@ complete v0.5.0 program is still the git tag `ui-classic-backup` and the v0.5.0 
 * **The time left of encodes still waiting** is learned: DiscRip remembers how fast each preset encoded the
   last few times and uses that for the queue's finish time.
 * **When it's done:** a sound (`sound_when_done`; your own `.wav` in `done_sound`, blank for
-  DiscRip's, `windows` for Windows' own), a notification, an e-mail
+  DiscRip's, `windows` for Windows' own; `done_volume`, 0-100, is how loud it is, whatever the file's own
+  volume, and **Play** under it in Settings lets you hear it), a notification, an e-mail
   (`[email]`, sent from your address to itself; for Gmail an app password, saved encrypted for your Windows
   user, never in the config file), or shutting the PC down.
 * **The PC stays awake** while ripping or encoding (`keep_awake`).

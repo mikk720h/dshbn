@@ -7,6 +7,7 @@ encode interrupted by Ctrl+C / closing the app is re-queued rather than marked f
 from __future__ import annotations
 
 import json
+import logging
 import os
 import queue as _queue_mod
 import re
@@ -62,6 +63,7 @@ class Job:
     work: str = ""                # where the encode is written and checked, in rip_dir, before the library
     renamed: list[str] = field(default_factory=list)   # your last Rename…: [old file, old label, new file]
     disc_kind: str = ""           # "dvd" / "bluray": what this film was ripped from
+    raw_left: bool = False        # encoded, but the raw file was being read: deleting it is tried again
     reminder: str = ""            # for you, when it's done: "Remember to delete the DVD version: ..."
     name_later: dict = field(default_factory=dict)    # TMDB was away: {"display", "query"}, looked up again
     by_processor: bool = False    # the graphics card failed on this one: the processor encodes it
@@ -570,6 +572,7 @@ def encode_job(job: Job, cfg: Config, tools: Toolset, on_progress: EncodeProgres
     ext = Path(job.dst).suffix.lstrip(".").lower() or cfg.handbrake.output_ext      # the file type this job writes
     extra = handbrake.prepare(Path(job.preset_file), job.preset_name, langs, ext,
                               cfg.handbrake.force_language_override)
+    job.step = Step("Comparing its subtitles")             # the window shows what the encode waits for
     from discrip import hearing
     told = hearing.look(tools.mkvmerge, src, job.subtitle_tracks, langs.subtitles, job.disc_key)
     if told:
@@ -579,6 +582,7 @@ def encode_job(job: Job, cfg: Config, tools: Toolset, on_progress: EncodeProgres
         extra = handbrake.track_args(extra, job.audio_tracks, job.subtitle_tracks, preset)
     if job.by_processor:
         extra = [*extra, *handbrake.processor_args(handbrake.load_preset(Path(job.preset_file), job.preset_name))]
+    job.step = Step("Looking at its picture")
     if _black_and_white(job, cfg, src):
         extra = [*extra, "--grayscale"]
     if cfg.handbrake.fix_interlaced_dvds:                # smoother motion on interlaced/telecined DVDs only
@@ -601,6 +605,7 @@ def encode_job(job: Job, cfg: Config, tools: Toolset, on_progress: EncodeProgres
         clock["at"], clock["f"] = now, f
         if on_progress:
             on_progress(job, f, s, eta)
+    job.step = None
     out = handbrake.encode(tools.handbrake, Path(job.preset_file), job.preset_name, src, work, extra, cb)
     covered = clock["f"] - (clock["f0"] or 0.0)
     if covered > 0.5 and job.expected_duration and clock["busy"] > 0:
@@ -749,7 +754,9 @@ def finish_job(job: Job, cfg: Config, tools: Toolset, shared: Callable[[Job], bo
         if shared is not None and shared(job):
             log.warning("Kept raw file %s: another waiting encode uses it too", src.name)
         else:
-            _delete_raw(src)
+            gone = _delete_raw(src)
+            if queue is not None:
+                queue.update(job, raw_left=not gone)           # tried again later (EncodeWorker._delete_left)
     return target
 
 
@@ -830,7 +837,8 @@ def _check_subtitles_not_empty(job: Job, counts: dict[int, int], out: Path, name
         job.flag = f"{job.flag}; {note}" if job.flag else note
 
 
-def _delete_raw(src: Path) -> None:
+def _delete_raw(src: Path, again: bool = False) -> bool:
+    """False when it is still there (on Windows a file that is being read can't be deleted)."""
     try:
         src.unlink()
         log.info("Deleted raw file %s", src.name)
@@ -838,7 +846,12 @@ def _delete_raw(src: Path) -> None:
         if parent.is_dir() and not any(parent.iterdir()):
             parent.rmdir()
     except OSError as exc:
-        log.warning("Could not delete raw file %s: %s", src, exc)
+        if src.exists():
+            log.log(logging.DEBUG if again else logging.WARNING,
+                    "Could not delete raw file %s: %s (DiscRip tries again later)", src, exc)
+            return False
+        log.debug("%s: %s", src.parent, exc)
+    return True
 
 
 def remove_raw_folder(queue: "EncodeQueue", cfg: Config, job: Job) -> bool:
@@ -874,6 +887,7 @@ class EncodeWorker(threading.Thread):
     starts at once instead of waiting for them."""
 
     AWAY_WAIT = 60              # seconds between looks for a library drive that is gone
+    LEFT_WAIT = 60              # seconds between tries to delete a raw file that was being read
     BLOCKED_WAIT = 60           # seconds before another try when Windows won't let HandBrakeCLI start
 
     def __init__(self, queue: EncodeQueue, cfg: Config, tools: Toolset, *,
@@ -887,7 +901,9 @@ class EncodeWorker(threading.Thread):
         # (not "_stop": threading.Thread has a method of that name, which join() calls on Python 3.12)
         self._stop_event = threading.Event()
         self.current: Job | None = None     # being encoded
+        self.waits_for = ""                 # "The next encode starts when ...", for the window
         self.checking: Job | None = None    # being checked and moved into the library
+        self._left_at = 0.0                 # when left-over raw files are tried again
         self._look_at = 0.0                 # when the library drive is looked for again
         self._to_check: _queue_mod.Queue = _queue_mod.Queue()
         self._checker: threading.Thread | None = None
@@ -1008,6 +1024,18 @@ class EncodeWorker(threading.Thread):
             self.danish.kick()
         self._done(job)
 
+    def _delete_left(self) -> None:
+        """Raw files that were being read when their encode was done (the episode check reads them too): deleted once
+        they are free (tried once a minute)."""
+        left = [j for j in list(self.queue.jobs) if j.raw_left and j.status == DONE and j.delete_raw]
+        if not left or time.monotonic() < self._left_at:
+            return
+        self._left_at = time.monotonic() + self.LEFT_WAIT
+        for j in left:
+            if not self._raw_shared(j) and _delete_raw(Path(j.src), again=True):
+                self.queue.update(j, raw_left=False)
+                remove_raw_folder(self.queue, self.cfg, j)
+
     def _library_back(self) -> None:
         """Encodes that wait for the library drive go on once it answers again (looked at once a minute)."""
         away = [j for j in list(self.queue.jobs) if j.away and j.status == PENDING]
@@ -1058,12 +1086,14 @@ class EncodeWorker(threading.Thread):
                 continue
             told = False
             self._library_back()
+            self._delete_left()
             self.danish.kick()
             job = self.queue.next_pending(self.cfg.behavior.shortest_first)
             checking = self._to_check.unfinished_tasks > 0
             if job is None and self.batch and not self.queue.is_ripping and not checking:
                 self._all_done()
             if job is None:
+                self.waits_for = ""
                 if self.exit_when_idle and not checking and not self.danish.busy:
                     return
                 self.queue.wait_for_work(timeout=2.0)
@@ -1076,9 +1106,10 @@ class EncodeWorker(threading.Thread):
                 if not waits:
                     log.info("The next encode starts when the subtitles are translated.")
                     waits = True
+                self.waits_for = "the subtitles are translated"
                 self.queue.wait_for_work(timeout=2.0)
                 continue
-            waits = False
+            waits, self.waits_for = False, ""
             follow_show_folder(self.cfg, self.queue, job)
             self.current = job
             self.queue.update(job, status=RUNNING, attempts=job.attempts + 1, error="", stage="",
@@ -1088,7 +1119,7 @@ class EncodeWorker(threading.Thread):
                 with power.keep_awake(self.cfg.behavior.keep_awake):
                     work = encode_job(job, self.cfg, self.tools, self.on_progress)
             except BaseException as exc:  # noqa: BLE001 - one job must never kill the worker
-                self.current = None
+                self.current = job.step = None
                 GPU.end_encode()
                 if self._stop_event.is_set():
                     self.queue.update(job, status=PENDING, work="")

@@ -162,6 +162,7 @@ poll_interval_seconds = 5          # how often Watch checks the drive (Windows: 
 encode_while_ripping = false
 sound_when_done = true             # a sound when a disc is ripped (swap discs) or a rip fails
 done_sound = ""                    # your own .wav for "disc done" (blank = DiscRip's, "windows" = Windows' sound)
+done_volume = 75                   # how loud that sound is, 0-100 (100 = as loud as loud music)
 server_link = ""                   # your server's address, e.g. "http://192.168.1.10:8096" (or a folder on it):
                                    # a button on the main page opens it (blank = no button)
 server_films = ""                  # the folder with the films on your server, e.g. '\\\\NAS\\Movies': DiscRip only reads
