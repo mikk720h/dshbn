@@ -614,6 +614,7 @@ class EpisodePlan:
     suggested: str = ""
     suggest_ok: bool = False          # TMDB and IMDb agree on it
     looked_up: bool = False
+    added: int = 0                    # added by you while the disc ripped: 1 = the first one (addtitles)
 
     @property
     def code(self) -> str:

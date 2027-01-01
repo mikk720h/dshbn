@@ -355,7 +355,10 @@ Three panes, with the buttons along the top (**Rip disc**, **Pause**, **Cancel**
   (*S01E05 Safe*), **Length**, **Size**, **Chapters**, **Audio** (the tracks kept, *EN 5.1 · DA 2.0*) and the
   **Status** as a coloured pill (*Ripping 62%*, *Encoding 38%*, *In library*, *Waiting*). Above it: "5 of 11
   picked · short clips and duplicates left out" and **Show all 11**, which also lists the titles left out
-  (grey, with why: *Same as t03*, *Play all*, *Short clip*). Under it, **Audio kept** and **Subtitles kept**:
+  (grey, with why: *Same as t03*, *Play all*, *Short clip*). While the disc rips you can still get one of those:
+  press **Show all**, right-click the title and pick **Add to the queue**. It is ripped after the disc's other
+  titles. On a series disc you say whether it is an extra or an episode (and its number); on a film disc it
+  becomes an extra in the film's **Extras** folder. Right-click it again to take it out. Under it, **Audio kept** and **Subtitles kept**:
   every track of the main title, ticked when the file keeps it, with the film's *original* language marked.
   What is kept comes from Settings → Languages. The **Encode queue** tab shows how many encodes are left.
 * **At the bottom:** the log's last three lines (warnings and errors in red). Click them for the Log tab.
