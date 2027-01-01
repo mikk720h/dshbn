@@ -228,6 +228,20 @@ poll_interval_seconds = 2
         self.win.worker.current = job
         self.win.refresh_queue()
         self.assertEqual(bar.format(), "Starting the encode")
+        from discrip.step import Step
+        now = [0.0]
+        job.step = Step("Comparing its subtitles", clock=lambda: now[0])     # minutes on a slow drive: never silent
+        self.win.refresh_queue()
+        now[0] = 65
+        self.win._tick_step()
+        self.assertEqual(bar.format(), "Getting ready  —  now: Comparing its subtitles (01:05 so far)")
+        job.step = None
+        last = Job("b.mkv", "B.mkv", "p.json", "P", label="E07")             # checked while E08 already encodes
+        last.step, self.win.worker.checking = Step("Checking its subtitles", clock=lambda: now[0]), last
+        now[0] += 190
+        self.win.on_encode_progress(job.id, "E08", 0.2, "569 fps", 524)
+        self.assertTrue(self.win.enc_label.text().endswith("·  E07: Checking its subtitles (03:10 so far)"))
+        self.win.worker.checking = None
         self.win.on_encode_progress(job.id, "E08", 0.213, "pass 1/2, 569 fps", 524)
         self.assertRegex(bar.format(), r"^21\.3%  —  about 0?8:44 left \(done around \d\d:\d\d\)  Encoding, pass 1 of 2$")
         self.assertEqual(stats["Started"].text(), "13:28:49")
@@ -412,6 +426,77 @@ poll_interval_seconds = 2
         self.assertEqual(notes.copy_btn.text(), "Copied")
         notes.edit.appendPlainText("one more")
         self.assertEqual(notes.copy_btn.text(), "Copy all")
+
+    def test_cut_empties_the_notes_and_put_back_undoes_it(self):
+        from PySide6.QtWidgets import QApplication
+        saved = self.cfg.state_dir / "notes.txt"
+        self.assertTrue(self.win.notes_mark.isHidden())                   # nothing written: no question mark
+        self.win.notes_mark.clicked.emit()                                # a click opens the notes
+        notes = self.win._notes
+        self.assertFalse(notes.cut_btn.isEnabled())
+        self.assertTrue(notes.back_btn.isHidden())
+        notes.edit.setPlainText("  \n")
+        self.assertTrue(self.win.notes_mark.isHidden())
+        for text in ("first æøå\n\nline 3", "second"):
+            notes.edit.setPlainText(text)
+            self.assertFalse(self.win.notes_mark.isHidden())
+            notes.cut_btn.click()
+            self.assertEqual(QApplication.clipboard().text(), text)
+            self.assertEqual(notes.edit.toPlainText(), "")
+            self.assertEqual(saved.read_text(encoding="utf-8"), "")       # at once, not a moment later
+            self.assertTrue(self.win.notes_mark.isHidden())
+        QApplication.clipboard().setText("something else")
+        notes.edit.setPlainText("written since")
+        notes.back_btn.click()
+        self.assertEqual(notes.edit.toPlainText(), "second\nwritten since")
+        notes.back_btn.click()                                            # the cut before it
+        self.assertEqual(saved.read_text(encoding="utf-8"), "first æøå\n\nline 3\nsecond\nwritten since")
+        self.assertTrue(notes.back_btn.isHidden())
+        self.assertFalse(self.win.notes_mark.isHidden())
+
+    def test_a_cut_that_isnt_safe_removes_nothing(self):
+        from PySide6.QtWidgets import QApplication
+        from discrip import cutnotes
+        self.win.show_notes()
+        notes = self.win._notes
+        notes.edit.setPlainText("keep me")
+        with mock.patch.object(type(QApplication.clipboard()), "text", return_value="another program's"):
+            notes.cut_btn.click()
+        self.assertEqual(notes.edit.toPlainText(), "keep me")
+        self.assertIn("Not cut", notes.saved.text())
+        self.cfg.state_dir.mkdir(parents=True, exist_ok=True)
+        (self.cfg.state_dir / cutnotes.FILE).write_text("broken")         # never written over
+        notes.cut_btn.click()
+        self.assertEqual(notes.edit.toPlainText(), "keep me")
+        self.assertEqual((self.cfg.state_dir / cutnotes.FILE).read_text(), "broken")
+
+    def test_question_mark_for_notes_from_last_time(self):
+        from discrip.gui.mainwindow import MainWindow
+        self.cfg.state_dir.mkdir(parents=True, exist_ok=True)
+        (self.cfg.state_dir / "notes.txt").write_text("fix this", encoding="utf-8")
+        win = MainWindow(self.cfg)
+        try:
+            self.assertFalse(win.notes_mark.isHidden())
+            sizes = [win.notes_mark.at(n / 20)[0] for n in range(52)]     # one round: in, stay, out, gone
+            self.assertEqual((sizes[0], min(sizes)), (0, 0))
+            self.assertIn(1.0, sizes)
+            self.assertTrue(all(win.notes_mark.at(n / 20)[1] > 0 for n in range(200)))
+        finally:
+            with mock.patch("PySide6.QtWidgets.QApplication.quit"):
+                win.shutdown()
+            win.deleteLater()
+
+    def test_done_volume_slider_and_play(self):
+        from discrip.config import load_config
+        from discrip.gui.dialogs import SettingsDialog
+        s = SettingsDialog(self.cfg.source, state_dir=self.cfg.state_dir)
+        s.fields[("behavior", "done_volume")].setValue(100)
+        with mock.patch("discrip.sounds.play_done") as play:              # heard before it is saved
+            s.play_btn.click()
+        heard = play.call_args.args[0]
+        self.assertEqual((heard.behavior.done_volume, heard.state_dir), (100, self.cfg.state_dir))
+        s._save()
+        self.assertEqual(load_config(self.cfg.source)[0].behavior.done_volume, 100)
 
     def test_only_a_disc_being_read_can_be_stuck(self):
         from discrip.gui import mainwindow

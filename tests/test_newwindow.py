@@ -159,6 +159,8 @@ class NewViewHelperTests(unittest.TestCase):
         done = newview.disc_progress(rows, rip_fraction=0.5, enc_fraction=0.4)
         self.assertAlmostEqual(done, (1 + 0.7 + 0.25 + 0.5 + 0) / 5)
         self.assertIsNone(newview.disc_progress([]))
+        checked = [{"state": "now", "status": "Checking its subtitles (1:05)"}]
+        self.assertEqual(newview.disc_progress(checked), 0.99)               # encoded, not back to nothing
         self.assertEqual(newview.disc_progress([{"state": "done", "status": "In library"}]), 1.0)
 
     def test_ring_disc(self):

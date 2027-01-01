@@ -371,7 +371,10 @@ Three panes, with the buttons along the top (**Rip disc**, **Pause**, **Cancel**
 **Notes…** (also File → Notes…) opens a little notepad for mistakes you spot while DiscRip works, to fix
 later. It saves as you type (`notes.txt` in DiscRip's data folder) and **Note the disc** starts a line with
 the time and the disc in the drive ("2026-11-30 21:14 · Firefly: "). **Copy all** copies everything in it,
-however long, so you can paste it to Claude.
+however long, so you can paste it to Claude. **Cut** copies everything too and empties the notes, so the same
+things aren't handed over twice; **Put back** brings the newest cut back, also after DiscRip was closed (the
+last 100 cuts are kept in `notes_cut.json`). As long as something is written there, a yellow question mark keeps
+popping in and out in the top bar, on every tab; click it to open the notes.
 
 **File → About DiscRip…:** DiscRip's version, who made it, links to the project page, new versions and
 reporting a problem, what it is built on, where your settings and data are kept, **Open the data folder**
@@ -506,7 +509,8 @@ complete v0.5.0 program is still the git tag `ui-classic-backup` and the v0.5.0 
 * **The time left of encodes still waiting** is learned: DiscRip remembers how fast each preset encoded the
   last few times and uses that for the queue's finish time.
 * **When it's done:** a sound (`sound_when_done`; your own `.wav` in `done_sound`, blank for
-  DiscRip's, `windows` for Windows' own), a notification, an e-mail
+  DiscRip's, `windows` for Windows' own; `done_volume`, 0-100, is how loud it is, whatever the file's own
+  volume, and **Play** under it in Settings lets you hear it), a notification, an e-mail
   (`[email]`, sent from your address to itself; for Gmail an app password, saved encrypted for your Windows
   user, never in the config file), or shutting the PC down.
 * **The PC stays awake** while ripping or encoding (`keep_awake`).
