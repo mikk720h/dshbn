@@ -105,10 +105,13 @@ def job_status(job, fraction: float | None = None) -> tuple[str, str]:
     if job.status == FAILED:
         return "Encode failed", "failed"
     if job.status == RUNNING and getattr(job, "stage", "") in ("encoded", "checking"):
-        return "Checking the file", "now"
+        step = getattr(job, "step", None)
+        return f"{step.text} ({fmt_length(step.so_far()) or '0:00'})" if step else "Checking the file", "now"
     if job.status == RUNNING and getattr(job, "stage", "") == "moving":
         at = job.step.fraction if getattr(job, "step", None) else None
         return "Moving to the library" + (f" {at * 100:.0f}%" if at is not None else ""), "now"
+    if job.status == RUNNING and fraction is None and getattr(job, "step", None):
+        return "Getting ready to encode", "now"
     if job.status == RUNNING:
         return (f"Encoding {fraction * 100:.0f}%" if fraction is not None else "Encoding"), "now"
     if job.status == "held":
@@ -773,8 +776,10 @@ def disc_progress(rows, rip_fraction: float = 0.0, enc_fraction: float | None = 
             parts.append(0.5 + 0.5 * (enc_fraction or 0.0))
         elif status.startswith("Ripping"):
             parts.append(0.5 * min(max(rip_fraction, 0.0), 1.0))
-        elif status.startswith("Ripped"):
+        elif status.startswith(("Ripped", "Getting ready")):
             parts.append(0.5)
+        elif state == "now":                         # encoded: being checked or moved
+            parts.append(0.99)
         else:
             parts.append(0.0)
     return sum(parts) / len(parts) if parts else None

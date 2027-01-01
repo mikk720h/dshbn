@@ -3,6 +3,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from discrip.config import LanguagesConfig
 from discrip.jobqueue import DONE, PENDING, EncodeQueue, Job, remove_raw_folder
@@ -142,7 +143,6 @@ class FilmsInSeriesBoxTests(unittest.TestCase):
         self.assertIn("no name yet", out[10401]["flag"])
 
     def test_review_notes_say_which_film_names_were_found(self):
-        from unittest import mock
         from discrip import lookup, pipeline, series
         cfg = make_config(Path(tempfile.mkdtemp()))
         death = series.EpisodePlan(make_title(10400, 4145), True, 1, kind="film", note="film: piece 1")
@@ -165,7 +165,6 @@ class FilmsInSeriesBoxTests(unittest.TestCase):
         self.assertEqual(out[10401]["year"], 1997)
 
     def test_cutting_the_playlist_says_films_not_episodes(self):
-        from unittest import mock
         from discrip import playlist
         from discrip.tools import Tool
         folder = Path(tempfile.mkdtemp())
@@ -222,6 +221,42 @@ class RawFolderTests(unittest.TestCase):
         self.queue.update(added, status=DONE)
         self.assertFalse(remove_raw_folder(self.queue, self.cfg, added))
         self.assertTrue(self.disc.exists())
+
+    def worker(self):
+        from discrip.jobqueue import EncodeWorker
+        return EncodeWorker(self.queue, self.cfg, None)
+
+    def test_a_raw_file_being_read_is_deleted_later(self):
+        """Lost, 2026-12-31: the episode check was reading the rips (WinError 32), and 12 of them stayed for good."""
+        from discrip.jobqueue import _delete_raw
+        raw = self.disc / "a.mkv"
+        raw.write_bytes(b"x")
+        a = self.job("a.mkv", DONE)
+        worker = self.worker()
+        with mock.patch.object(Path, "unlink", side_effect=PermissionError(32, "used by another process")):
+            with self.assertLogs("discrip", "WARNING"):
+                self.assertFalse(_delete_raw(raw))
+            self.queue.update(a, raw_left=True)
+            worker._delete_left()
+        self.assertTrue(raw.exists())
+        self.assertTrue(EncodeQueue(self.base / "queue.json").jobs[0].raw_left)      # also after a restart
+        worker._delete_left()
+        self.assertTrue(raw.exists())                                                # not every 2 seconds
+        worker._left_at = 0.0
+        worker._delete_left()
+        self.assertFalse(self.disc.exists())
+        self.assertFalse(a.raw_left)
+
+    def test_only_what_it_may_delete(self):
+        """Not a rip another encode waits for, one to keep, or one left behind by an older DiscRip."""
+        for name in ("a.mkv", "b.mkv", "c.mkv"):
+            (self.disc / name).write_bytes(b"x")
+        self.job("a.mkv", DONE, raw_left=True)
+        self.job("a.mkv", PENDING)
+        self.job("b.mkv", DONE, raw_left=True, delete_raw=False)
+        self.job("c.mkv", DONE)
+        self.worker()._delete_left()
+        self.assertEqual(sorted(p.name for p in self.disc.glob("?.mkv")), ["a.mkv", "b.mkv", "c.mkv"])
 
     def test_never_outside_rip_dir(self):
         other = self.base / "elsewhere"

@@ -228,6 +228,20 @@ poll_interval_seconds = 2
         self.win.worker.current = job
         self.win.refresh_queue()
         self.assertEqual(bar.format(), "Starting the encode")
+        from discrip.step import Step
+        now = [0.0]
+        job.step = Step("Comparing its subtitles", clock=lambda: now[0])     # minutes on a slow drive: never silent
+        self.win.refresh_queue()
+        now[0] = 65
+        self.win._tick_step()
+        self.assertEqual(bar.format(), "Getting ready  —  now: Comparing its subtitles (01:05 so far)")
+        job.step = None
+        last = Job("b.mkv", "B.mkv", "p.json", "P", label="E07")             # checked while E08 already encodes
+        last.step, self.win.worker.checking = Step("Checking its subtitles", clock=lambda: now[0]), last
+        now[0] += 190
+        self.win.on_encode_progress(job.id, "E08", 0.2, "569 fps", 524)
+        self.assertTrue(self.win.enc_label.text().endswith("·  E07: Checking its subtitles (03:10 so far)"))
+        self.win.worker.checking = None
         self.win.on_encode_progress(job.id, "E08", 0.213, "pass 1/2, 569 fps", 524)
         self.assertRegex(bar.format(), r"^21\.3%  —  about 0?8:44 left \(done around \d\d:\d\d\)  Encoding, pass 1 of 2$")
         self.assertEqual(stats["Started"].text(), "13:28:49")
