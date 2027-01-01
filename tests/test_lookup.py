@@ -242,7 +242,7 @@ class LookupTests(unittest.TestCase):
         old = out / "Jd Mtm Euro" / "Jd Mtm Euro.mkv"
         old.parent.mkdir(parents=True)
         old.write_bytes(b"x")
-        job = NS(dst=str(old), label="Jd Mtm Euro", status="done", kind="movie")
+        job = NS(dst=str(old), label="Jd Mtm Euro", status="done", kind="movie", place={})
         queue = NS(update=lambda j, **kw: [setattr(j, k, v) for k, v in kw.items()])
         pipeline.rename_film(self.cfg, queue, job, "Jd Mtm Euro", found[0])
         self.assertEqual(Path(job.dst).parent.name, "Jeff Dunham - Minding the Monsters (2012) [imdbid-tt2461736]")
