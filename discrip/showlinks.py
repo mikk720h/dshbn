@@ -531,9 +531,10 @@ def look(cfg, queue=None, show: str = "", film: str = "", fetch=None, missing: b
                 and not any(_by_name(a, b) for a in _names(s) for b in _names(f)) \
                 and _its_story(cfg, f, s, fetch, asked, 2)[0] is not True:
             continue
-        named = _known(f, s) or _starts_with(s, f) or any(_by_name(a, b) for a in _names(s) for b in _names(f))
+        named = _known(f, s) or any(_by_name(a, b) for a in _names(s) for b in _names(f))
         if (id(f), id(s)) in crew and not (story and named):      # only the actors tell: always a question
             story, certain = True, False
+        certain = certain and bool(named)                # one that only begins with the show's word is asked about (Beck)
         if unseen and not story:                         # one you don't have must surely be the show's
             continue
         place, sure, seasons = supposed(cfg, f, s, fetch, asked)

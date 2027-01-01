@@ -237,7 +237,8 @@ class NotHad(Base):
         self.listed([item("Jackass Number Two", 2006, 1), item("Jackass in Translation", 2003, 2), item("Jackass Unknown", 2004)],
                     [show("Jackass", 2000, 1)])
         with mock.patch.object(showlinks, "_tmdb", lambda k, path, f, **p: asked.get(path, {})):
-            self.assertEqual([(f.film, f.story) for f in showlinks.look(cfg)], [("Jackass Number Two", True)])
+            self.assertEqual([(f.film, f.story, f.certain) for f in showlinks.look(cfg)],
+                             [("Jackass Number Two", True, False)])
 
     def test_a_new_film_finds_its_show_by_its_actors(self):
         cfg = replace(self.cfg, tmdb=replace(self.cfg.tmdb, api_key="k"))
