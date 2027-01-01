@@ -534,7 +534,7 @@ class WindowTests(Base):
         self.wait(lambda: d._thread is None)
         box = d.boxes[0]
         self.assertEqual([box.itemText(i) for i in range(box.count())],
-                         ["Choose…", "Last in season 1 (where it's supposed to be)", "Another place…", "Not in the show"])
+                         ["Choose… (suggestion: last in season 1)", "Last in season 1 (where it's supposed to be)", "Another place…", "Not in the show"])
         self.assertEqual((box.currentIndex(), showlinks.load(self.cfg.state_dir)), (0, []))      # nothing is chosen for you
         box.setCurrentIndex(1)
         d._picked(0)
@@ -607,6 +607,20 @@ class WindowTests(Base):
         self.assertFalse(d.put_btn.isEnabled())
         d.close()
         self.assertEqual([a["film"] for a in showlinks.load(self.cfg.state_dir)], ["Psych: Y"])      # the other needs no answer
+
+    def test_an_answered_movie_leaves_the_list(self):
+        from discrip.gui import showfilms
+        showlinks.remember(self.cfg.state_dir, "Serenity", 2005, "Firefly", None)             # remembered, and out of sight
+        d = showfilms.ShowFilmsDialog(self.cfg, self.queue)
+        self.wait(lambda: d._thread is None)
+        self.assertTrue(d.table.isRowHidden(0))
+        self.assertEqual((d.answered_box.text(), d.said.text()), ("Show the 1 movie I've answered", "0 movies left to answer. You have answered 1."))
+        d.answered_box.setChecked(True)
+        self.assertEqual((d.table.isRowHidden(0), d.boxes[0].currentData()), (False, showfilms.NOT))
+        d.answered_box.setChecked(False)
+        d.found[0].story = False
+        d.own_box.setChecked(True)                                                            # nor among the left-out ones
+        self.assertTrue(d.table.isRowHidden(0))
 
     def test_one_by_one_from_the_list(self):
         from discrip.gui import showfilms

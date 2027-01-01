@@ -37,6 +37,11 @@ def _places(f) -> list[tuple[str, object]]:
     return [*out, ("Another place…", OTHER), ("Not in the show", NOT)]
 
 
+def _suggestion(f):
+    """The place, or NOT when it was left out or may be there already as an episode."""
+    return NOT if f.story is False or f.there else f.place
+
+
 def _other_place(parent, f) -> Place | None:
     from discrip.gui.dialogs import ShowPlaceDialog
     d = ShowPlaceDialog(parent.cfg, parent.queue, f.film, f.answer or f.place, parent)
@@ -102,14 +107,14 @@ class AskFilms(QDialog):
         self.at, f = at, self.found[at]
         self._number()
         self.title.setText(f.film + (f" ({f.year})" if f.year else ""))
-        out = f.story is False or bool(f.there)
+        out = _suggestion(f) == NOT
         self.text.setText(" ".join(x for x in (
             f"Does it belong in {f.show}?", "You don't have the movie yet." if f.missing else "",
             "DiscRip can't tell if it carries on the show." if f.story is None else "", f.says) if x))
         why = f"it may already be there as {f.there}" if f.there else f.why or "it has a story of its own"
         self.hint.setText(f"Suggestion: Not in the show ({why})." if out else
                           f"Suggestion: {short(f.place)}." + ("" if f.sure else " That is a guess; the dates don't tell."))
-        self._fill_box(f.answer or (NOT if f.answered or out else f.place))
+        self._fill_box(f.answer or (NOT if f.answered else _suggestion(f)))
 
     def _fill_box(self, want):
         self.box.clear()
@@ -152,9 +157,10 @@ class ShowFilmsDialog(QDialog):
         super().__init__(parent)
         self.cfg, self.queue, self.fetch = cfg, queue, fetch
         self.found, self.boxes, self._thread, self._done, self._said = [], [], None, None, ""
+        self._now = set()                                     # answered in this list just now: they stay in sight
         self._stop = threading.Event()
         self.setWindowTitle("Movies in shows")
-        self.resize(820, 600)
+        self.resize(960, 600)
         lay = QVBoxLayout(self)
         hint = QLabel("These movies may carry on one of your shows, or add something to it. Choose where you want to watch each one; nothing happens "
                       "to those you leave. A movie stays under your movies too. After you have moved the movie and the show to "
@@ -172,6 +178,17 @@ class ShowFilmsDialog(QDialog):
         self.own_box = QCheckBox("Show the movies that were left out")
         self.own_box.toggled.connect(self._filter)
         lay.addWidget(self.own_box)
+        self.answered_box = QCheckBox("Show the movies I've answered")
+        self.answered_box.setToolTip("Your answers are kept. Here you can change one")
+        self.answered_box.toggled.connect(self._filter)
+        lay.addWidget(self.answered_box)
+        self.ask_btn = QPushButton("Ask me one by one")
+        self.ask_btn.setToolTip("Goes through the movies in the list that you haven't answered, with a suggestion for each")
+        self.ask_btn.clicked.connect(self.ask)
+        top = QHBoxLayout()                                   # above the list, where you see it
+        top.addWidget(self.ask_btn)
+        top.addWidget(QLabel("Goes through those you haven't answered, with the suggested place chosen beforehand."), 1)
+        lay.addLayout(top)
         self.table = QTableWidget(0, 3)
         self.table.setHorizontalHeaderLabels(["Movie", "Show", "Watch it"])
         self.table.verticalHeader().hide()
@@ -180,7 +197,7 @@ class ShowFilmsDialog(QDialog):
         for c in (0, 1):
             self.table.horizontalHeader().setSectionResizeMode(c, QHeaderView.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Interactive)
-        self.table.setColumnWidth(2, 270)
+        self.table.setColumnWidth(2, 330)
         lay.addWidget(self.table, 1)
         self.said = QLabel("")
         self.said.setWordWrap(True)
@@ -190,9 +207,6 @@ class ShowFilmsDialog(QDialog):
         self.link_btn.setToolTip("Opens your server's Movies and TV folders, links the movies you chose into their shows, and "
                                  "turns movies that are stored twice into links. Nothing is ever copied")
         self.link_btn.clicked.connect(self.link)
-        self.ask_btn = QPushButton("Ask me one by one")
-        self.ask_btn.setToolTip("Goes through the movies in the list that you haven't answered, with a suggestion for each")
-        self.ask_btn.clicked.connect(self.ask)
         self.add_btn = QPushButton("Add a movie…")
         self.add_btn.setToolTip("A movie that isn't in the list, also one you don't have yet: its place is ready for when you get it")
         self.add_btn.clicked.connect(self.add)
@@ -201,7 +215,6 @@ class ShowFilmsDialog(QDialog):
         self.stop_btn.hide()
         self.close_btn = QPushButton("Close")
         self.close_btn.clicked.connect(self.close)
-        row.addWidget(self.ask_btn)
         row.addWidget(self.link_btn)
         row.addWidget(self.add_btn)
         row.addWidget(self.stop_btn)
@@ -231,9 +244,10 @@ class ShowFilmsDialog(QDialog):
         self.found, self.boxes = found, []
         self.table.setRowCount(len(found))
         for r, f in enumerate(found):
-            for c, text in enumerate((f.film + (f" ({f.year})" if f.year else "") + (MISSING if f.missing else (f", left out: {f.why}" if f.why else ELSE) if f.story is False else "")
-                                       + (f", maybe already there as {f.there}" if f.there else "")
-                                       + (f"\n{f.says}" if f.says else ""), f.show)):
+            left = f.story is False and not f.answered
+            about = (MISSING if f.missing else "") + ((f", left out: {f.why}" if f.why else ELSE) if left else "") \
+                + (f", maybe already there as {f.there}" if f.there and not f.answered else "") + (f"\n{f.says}" if f.says else "")
+            for c, text in enumerate((f.film + (f" ({f.year})" if f.year else "") + about, f.show)):
                 self.table.setItem(r, c, QTableWidgetItem(text))
             box = QComboBox()
             self.boxes.append(box)
@@ -246,8 +260,9 @@ class ShowFilmsDialog(QDialog):
 
     def _options(self, r: int):
         f, box = self.found[r], self.boxes[r]
+        suggested = "Not in the show" if _suggestion(f) == NOT else short(f.place)
         box.clear()
-        for text, data in [("Choose…", CHOOSE), *_places(f)]:
+        for text, data in [(f"Choose… (suggestion: {suggested[0].lower() + suggested[1:]})", CHOOSE), *_places(f)]:
             box.addItem(text, data)
         want = CHOOSE if not f.answered else f.answer or NOT
         box.setCurrentIndex(next(i for i in range(box.count()) if box.itemData(i) == want))
@@ -256,8 +271,8 @@ class ShowFilmsDialog(QDialog):
         f, data = self.found[r], self.boxes[r].currentData()
         if data == OTHER:
             data = _other_place(self, f)
-        if data is not None:
-            _save(self, f, data)
+        if data is not None and _save(self, f, data):
+            self._now.add(showlinks._pair(f.film, f.year, f.show))
         self._options(r)
         self._count()
 
@@ -294,24 +309,29 @@ class ShowFilmsDialog(QDialog):
             QMessageBox.warning(self, "Not saved", str(exc))
             return
         key = showlinks._pair(film, year, place.show)
+        self._now.add(key)
         kept = [f for f in self.found if showlinks._pair(f.film, f.year, f.show) != key]
         self._fill([showlinks.Found(film, year, place.show, show_year, place, False, [], place, True), *kept])
 
     def _filter(self, *_):
         text = self.search.text().strip().casefold()
         for r, f in enumerate(self.found):
-            own = f.story is False and f.answer is None and not self.own_box.isChecked()
-            self.table.setRowHidden(r, own or text not in f"{f.film} {f.show}".casefold())
+            own = f.story is False and not f.answered and not self.own_box.isChecked()
+            done = f.answered and not self.answered_box.isChecked() and showlinks._pair(f.film, f.year, f.show) not in self._now
+            self.table.setRowHidden(r, own or done or text not in f"{f.film} {f.show}".casefold())
         self.ask_btn.setEnabled(bool(self._unanswered()))
 
     def _count(self):
         self.ask_btn.setEnabled(bool(self._unanswered()))
-        out = sum(f.story is False and f.answer is None for f in self.found)
+        done = sum(f.answered for f in self.found)
+        self.answered_box.setText(f"Show the {done} movie{'s' * (done != 1)} I've answered" if done else "Show the movies I've answered")
+        self.answered_box.setEnabled(bool(done))
+        out = sum(f.story is False and not f.answered for f in self.found)
         self.own_box.setText(f"Show the {out} movies that were left out, and why" if out != 1 else "Show the movie that was left out, and why")
         self.own_box.setEnabled(bool(out))
         chosen = sum(f.answer is not None for f in self.found)
-        n = sum(f.story is not False for f in self.found)
-        self.said.setText(f"{n} movie{'s' * (n != 1)} found. You chose a place for {chosen} of them."
+        n = sum(f.story is not False and not f.answered for f in self.found)
+        self.said.setText((f"{n} movie{'s' * (n != 1)} left to answer." + (f" You have answered {done}." if done else ""))
                           if self.found else "No movie was found that belongs in one of your shows.")
 
     # -- the button
