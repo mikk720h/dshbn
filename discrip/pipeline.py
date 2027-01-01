@@ -1798,7 +1798,7 @@ def use_subtitles_for_disc(cfg: Config, queue: EncodeQueue, job: Job, picks: lis
     for j in _same_disc_waiting(queue, job):
         queue.update(j, subtitle_tracks=list(picks))
         changed += 1
-    if job.kind != "movie" and job.layout and cfg.series.remember_tracks:
+    if job.kind not in ("movie", "showfilm") and job.layout and cfg.series.remember_tracks:
         store = series.SessionStore(cfg.state_dir)
         session = store.active()
         if session is not None:

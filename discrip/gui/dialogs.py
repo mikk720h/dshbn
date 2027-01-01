@@ -300,6 +300,78 @@ class CutDialog(QDialog):
         return self.episode.currentData(), self.version.currentText().strip() or series.CUT_NAMES[0]
 
 
+class ShowPlaceDialog(QDialog):
+    """A film that belongs in a show: which show, and when you want to watch it."""
+
+    def __init__(self, cfg, queue, film: str, place=None, parent=None):
+        from discrip import showfilm
+        super().__init__(parent)
+        self.cfg, self.queue = cfg, queue
+        self.setWindowTitle("A movie in a show")
+        self.setMinimumWidth(560)
+        lay = QVBoxLayout(self)
+        top = QLabel(f"<b>{escape(film)}</b><br>Jellyfin plays it in this place among the episodes. The episodes keep "
+                     "their numbers.")
+        top.setWordWrap(True)
+        lay.addWidget(top)
+        form = QFormLayout()
+        self.show_box = QComboBox()
+        self.show_box.setEditable(True)
+        names = showfilm.shows(cfg, queue)
+        self.show_box.addItems(names)
+        self.show_box.setCurrentText(place.show if place else self._guess(names, film))
+        form.addRow("Show:", self.show_box)
+        self.where_box = QComboBox()
+        form.addRow("Watch it:", self.where_box)
+        lay.addLayout(form)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self._ok)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.show_box.currentTextChanged.connect(lambda _: self._fill())
+        self._fill()
+        if place:
+            at = next((i for i in range(self.where_box.count())
+                       if self.where_box.itemData(i) == [place.where, place.season, place.episode]), -1)
+            if at >= 0:
+                self.where_box.setCurrentIndex(at)
+
+    @staticmethod
+    def _guess(names, film: str) -> str:
+        """The show whose name is most like the film's: the longest one that is in it, or holds it."""
+        bare = film.partition(" (")[0].casefold()
+        like = [n for n in names if n.casefold() in bare or bare in n.casefold()]
+        return max(like, key=len) if like and bare else ""
+
+    def _fill(self):
+        """What there is to choose from: the start, then each episode, and the end of each season."""
+        from discrip import showfilm
+        show, box = self.show_box.currentText().strip(), self.where_box
+        box.clear()
+        eps = showfilm.episodes(self.cfg, self.queue, show) if show else {}
+        seasons = sorted({s for s, _ in eps})
+        if not eps:
+            return
+        box.addItem("First, before everything else", [showfilm.START, seasons[0], 1])
+        for s in seasons:
+            for (season, n), name in eps.items():
+                if season == s:
+                    box.addItem(f"After {name}", [showfilm.AFTER, s, n])
+            box.addItem(f"Last in season {s}" + (" (the end of the show)" if s == seasons[-1] else ""), [showfilm.SEASON, s, 1])
+
+    def _ok(self):
+        if self.answer() is None:
+            QMessageBox.warning(self, "A movie in a show", "Choose a show that has episodes in your TV folder or in the "
+                                "queue, so you can say where the movie goes.")
+            return
+        self.accept()
+
+    def answer(self):
+        from discrip import showfilm
+        show, at = self.show_box.currentText().strip(), self.where_box.currentData()
+        return showfilm.Place(show, *at) if show and at else None
+
+
 class EpisodeReviewDialog(QDialog):
     """Drag rows to reorder, tick/untick, edit episode numbers and titles. Edits `plans` in place."""
 
@@ -657,7 +729,7 @@ class EpisodeReviewDialog(QDialog):
 
 class AddFilesDialog(QDialog):
     """Files to put in the encode queue: movie or episode, the name, and which preset (disc type)."""
-    KINDS = [("Movie", "movie"), ("Episode", "episode")]
+    KINDS = [("Movie", "movie"), ("Episode", "episode"), ("Movie in a show", "showfilm")]
     DISCS = [("Blu-ray", "bluray"), ("DVD", "dvd")]
 
     def __init__(self, entries, parent=None):
@@ -668,9 +740,14 @@ class AddFilesDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.addWidget(QLabel("Check the names: a movie becomes <i>Name (Year)</i> in your movie folder, an episode "
                              "<i>Show - S01E02 - Title</i> in your TV folder (the file is named like your other "
-                             "episodes). DVD uses your DVD preset."))
-        self.table = QTableWidget(len(self.entries), 4)
-        self.table.setHorizontalHeaderLabels(["File", "Type", "Name", "Disc"])
+                             "episodes). DVD uses your DVD preset.<br>A movie you want to watch as part of a show: "
+                             "pick <i>Movie in a show</i>, and say where."))
+        self.table = QTableWidget(len(self.entries), 5)
+        self.table.setHorizontalHeaderLabels(["File", "Type", "Name", "Disc", "Where in the show"])
+        self.table.setColumnWidth(1, 130)
+        self.table.setColumnWidth(4, 260)
+        self.table.setColumnHidden(4, True)
+        self.places, self.place_btns = [e.place for e in self.entries], []
         self.table.verticalHeader().hide()
         hh = self.table.horizontalHeader()
         hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
@@ -696,6 +773,12 @@ class AddFilesDialog(QDialog):
             self.kind_boxes.append(kind)
             self.name_edits.append(name)
             self.disc_boxes.append(disc)
+            where = QPushButton("Choose…")
+            where.clicked.connect(lambda _=False, r=r: self._choose_place(r))
+            self.table.setCellWidget(r, 4, where)
+            self.place_btns.append(where)
+            kind.currentIndexChanged.connect(lambda _: self._show_places())
+            kind.activated.connect(lambda _, r=r: self._kind_picked(r))
         lay.addWidget(self.table)
         self.delete_box = QCheckBox("Delete the original files after a verified encode")
         lay.addWidget(self.delete_box)
@@ -705,10 +788,30 @@ class AddFilesDialog(QDialog):
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
 
+    def _show_places(self):
+        on = [k.currentData() == "showfilm" for k in self.kind_boxes]
+        self.table.setColumnHidden(4, not any(on))
+        for btn, shown, place in zip(self.place_btns, on, self.places):
+            btn.setVisible(shown)
+            btn.setText(place.text()[:1].upper() + place.text()[1:] if place else "Choose…")
+            btn.setToolTip(btn.text())
+
+    def _kind_picked(self, r: int):
+        if self.kind_boxes[r].currentData() == "showfilm" and self.places[r] is None:
+            self._choose_place(r)
+
+    def _choose_place(self, r: int):
+        main = self.parent()
+        d = ShowPlaceDialog(main.cfg, main.queue, self.name_edits[r].text().strip(), self.places[r], self)
+        if d.exec() == QDialog.Accepted:
+            self.places[r] = d.answer()
+        self._show_places()
+
     def values(self):
         from discrip.addfiles import FileEntry
-        return [FileEntry(e.path, k.currentData(), n.text().strip(), d.currentData())
-                for e, k, n, d in zip(self.entries, self.kind_boxes, self.name_edits, self.disc_boxes)]
+        return [FileEntry(e.path, k.currentData(), n.text().strip(), d.currentData(),
+                          p if k.currentData() == "showfilm" else None)
+                for e, k, n, d, p in zip(self.entries, self.kind_boxes, self.name_edits, self.disc_boxes, self.places)]
 
     def _ok(self):
         from discrip.addfiles import NAMED_EPISODE_RE
@@ -717,6 +820,10 @@ class AddFilesDialog(QDialog):
         if bad:
             QMessageBox.warning(self, "Add files", "These need a name (an episode like "
                                 "\"Show - S01E02 - Title\"):\n" + "\n".join(bad))
+            return
+        nowhere = [e.path.name for e in self.values() if e.kind == "showfilm" and e.place is None]
+        if nowhere:
+            QMessageBox.warning(self, "Add files", "Choose where in the show these go:\n" + "\n".join(nowhere))
             return
         self.accept()
 

@@ -6,12 +6,13 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from discrip import proc, tracks
 from discrip.jobqueue import Job
 from discrip.logsetup import log
+from discrip import showfilm
 from discrip.naming import clean_label, id_tag, movie_name, plan_movie_outputs, safe_name
 
 VIDEO_EXTS = {".mkv", ".mp4", ".m4v", ".m2ts", ".mts", ".ts", ".avi", ".mov", ".vob", ".wmv", ".webm", ".mpg",
@@ -23,9 +24,10 @@ NAMED_EPISODE_RE = re.compile(r"^(?P<show>.+?)\s*-\s*S(?P<s>\d{1,2})E(?P<e>\d{1,
 @dataclass
 class FileEntry:
     path: Path
-    kind: str = "movie"         # movie | episode
+    kind: str = "movie"         # movie | episode | showfilm (a film in a show, see `place`)
     name: str = ""              # "Alien (1979)" or "Show - S01E02 - Title"
     disc: str = "bluray"        # bluray | dvd: which HandBrake preset
+    place: showfilm.Place | None = None
 
 
 def find_videos(paths) -> list[Path]:
@@ -74,7 +76,7 @@ def guess(path: Path) -> FileEntry:
     return FileEntry(path, "episode", f"{show} - {code}" + (f" - {title}" if title else ""))
 
 
-def destination(cfg, entry: FileEntry, ext: str, ids=None) -> Path:
+def destination(cfg, entry: FileEntry, ext: str, ids=None, queue=None) -> Path:
     """Where the encode goes. Raises ValueError for an episode name without "Show - S01E02"."""
     if entry.kind == "episode":
         m = NAMED_EPISODE_RE.match(entry.name.strip())
@@ -86,6 +88,11 @@ def destination(cfg, entry: FileEntry, ext: str, ids=None) -> Path:
         title = re.sub(r"^\s*[-∙·•]\s*", "", entry.name.strip()[m.end():]).strip()
         name = episode_name(cfg.series.naming, show, season, int(m.group("e")), title, int(last) if last else None)
         return season_dir(cfg, show, season, *found) / f"{safe_name(name)}.{ext}"      # named like a disc's episodes
+    if entry.kind == showfilm.KIND:
+        if entry.place is None:
+            raise ValueError(f'"{entry.name}": choose where in the show it goes')
+        found = (ids or _show_ids)(cfg, entry.place.show, 1)
+        return showfilm.destination(cfg, queue, entry.name.strip(), entry.place, ext, found)
     display, name, year = movie_name(cfg.behavior.naming, override=entry.name.strip())
     return plan_movie_outputs(cfg.paths.output_dir, display, ext, [None], {}, _film_tag(cfg, name, year))[0][1]
 
@@ -130,13 +137,14 @@ def track_fields(cfg, mkvmerge, path: Path, ext: str) -> dict:
 
 
 def make_job(cfg, entry: FileEntry, delete_source: bool = False, duration: float | None = None, ids=None,
-             mkvmerge=None) -> Job:
+             mkvmerge=None, queue=None) -> Job:
     from discrip import handbrake
     disc = "dvd" if entry.disc == "dvd" else None
     pf, pn = cfg.handbrake.series_preset(disc) if entry.kind == "episode" else cfg.handbrake.movie_preset(disc)
     ext = handbrake.output_ext_for(cfg.handbrake.output_ext, pf, pn)
-    dst = destination(cfg, entry, ext, ids)
+    dst = destination(cfg, entry, ext, ids, queue)
     label = safe_name(entry.name.strip()) if entry.kind == "episode" else movie_name(cfg.behavior.naming, override=entry.name.strip())[0]
     return Job(src=str(entry.path), dst=str(dst), preset_file=str(pf), preset_name=pn,
                expected_duration=int(duration) if duration else None, delete_raw=delete_source,
-               label=label, kind=entry.kind, **track_fields(cfg, mkvmerge, entry.path, ext))
+               label=label, kind=entry.kind,
+               place=asdict(entry.place) if entry.kind == showfilm.KIND else {}, **track_fields(cfg, mkvmerge, entry.path, ext))

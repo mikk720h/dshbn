@@ -325,6 +325,9 @@ def what_to_ask(path: Path, kind: str) -> dict:
     """The search for a finished file: by the ids in its folder's name, else by its name."""
     from discrip.epcheck import episode_of
     from discrip.naming import strip_id
+    if kind == "showfilm":                              # a film in a show: the folder's ids are the show's
+        from discrip.showfilm import film_name
+        path, kind = Path(f"{film_name(path) or path.stem}.mkv"), "movie"
     episode = episode_of(path) if kind != "movie" else None
     folders = [path.parent, path.parent.parent] if episode else [path.parent, path]
     ask: dict = {}

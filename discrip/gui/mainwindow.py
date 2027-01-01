@@ -73,7 +73,7 @@ def poster_key(job):
     m = re.match(r"^(.*?)\s*\((\d{4})\)", label)
     if m:
         return m.group(1).strip(), int(m.group(2)), "movie"
-    return (label, None, "movie") if label and job.kind == "movie" else None
+    return (label, None, "movie") if label and job.kind in ("movie", "showfilm") else None
 
 
 class QueueTable(QTableWidget):
@@ -3949,6 +3949,11 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         for a in (as_extra, for_show, as_cut):
             a.setVisible(job.kind == "episode")
             a.setEnabled(can_mark(job))
+        from discrip import showfilm
+        in_show = menu.addAction("Where in the show…" if job.kind == showfilm.KIND else "It belongs in a show…")
+        in_show.setToolTip("A movie you want to watch as part of a show: say after which episode, and Jellyfin plays it there")
+        in_show.setVisible(job.kind in ("movie", showfilm.KIND))
+        in_show.setEnabled(showfilm.can_place(job))
         undo = menu.addAction("Undo rename") if can_undo_rename(job) else None
         from discrip import epcheck
         unswap = menu.addAction("Undo name swap") if epcheck.can_undo_swap(self.queue, job) else None
@@ -3980,6 +3985,8 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
             self.rename_job(job)
         elif chosen in (as_extra, for_show, as_cut):
             self.mark_job(job, cut=chosen is as_cut, whole_show=chosen is for_show)
+        elif chosen is in_show:
+            self.put_in_show(job)
         elif chosen is top:
             self.move_to_top(waiting)
         elif undo is not None and chosen is undo:
@@ -4593,7 +4600,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
             try:
                 job = addfiles.make_job(self.cfg, entry, dlg.delete_box.isChecked(),
                                         probe.duration if probe else None, lambda _cfg, *show: ids(*show),
-                                        mkvmerge=self.tools.mkvmerge)
+                                        mkvmerge=self.tools.mkvmerge, queue=self.queue)
             except ValueError as exc:
                 log.warning("Not added: %s", exc)
                 continue
@@ -4852,7 +4859,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
             n = pipeline.use_subtitles_for_disc(self.cfg, self.queue, job, picks)
             self.refresh_queue()
             text = (f"Subtitle {', '.join(map(str, picks))} will be kept in {n} waiting encode(s)"
-                    + (" and on later discs of this show." if job.kind != "movie" else "."))
+                    + (" and on later discs of this show." if job.kind not in ("movie", "showfilm") else "."))
             if not langs:
                 QMessageBox.information(self, "Check subtitles", text)
                 return
@@ -4948,6 +4955,20 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
             kind, name = "extra", text
         try:
             log.info("%s", mark_job(self.queue, job, kind, name, whole_show))
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "Not changed", str(exc))
+        self.refresh_queue()
+
+    def put_in_show(self, job) -> None:
+        """A film in the queue that is part of a show: where in it."""
+        from discrip import addfiles, showfilm
+        from discrip.gui.dialogs import ShowPlaceDialog
+        d = ShowPlaceDialog(self.cfg, self.queue, job.label, showfilm.Place(**job.place) if job.place else None, self)
+        if d.exec() != QDialog.Accepted:
+            return
+        place = d.answer()
+        try:
+            log.info("%s", showfilm.put_in_show(self.cfg, self.queue, job, place, addfiles._show_ids(self.cfg, place.show, 1)))
         except (ValueError, OSError) as exc:
             QMessageBox.warning(self, "Not changed", str(exc))
         self.refresh_queue()

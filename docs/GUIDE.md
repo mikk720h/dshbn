@@ -298,6 +298,14 @@ More in the window:
   entries in the queue to change the order; double-click a finished one to play it.
   Which sound and subtitles an added `.mkv` keeps follows your settings, like a disc's (the best of each language,
   commentary or not). An added episode's file is named like the episodes from your discs.
+* **A movie in a show.** Some movies belong in the middle of a show: The Clone Wars' movie is the third thing to watch.
+  Add the movie with **Add files…**, pick **Movie in a show** as its type, and choose the show and when you want to watch
+  it: first, after an episode, or last in a season. For a movie that is in the queue already (also one from a disc, or an
+  encoded one), right-click it and choose **It belongs in a show…**; **Where in the show…** moves it later, and **Undo
+  rename** makes it an ordinary movie again. It is encoded with your movie preset and goes in the show's folder, not under
+  your movies, as `S0.E101 ∙ The Clone Wars`, with a small `.nfo` file that tells Jellyfin its place. Keep the two together.
+  Jellyfin plays it there, and also lists it under *Specials*. The episodes keep their numbers. In Jellyfin,
+  *Display specials within their series they aired in* must be on (Dashboard → Library → Display; it is from the start).
 * **Posters** of the movie or show while it rips and encodes. The bars turn **green** when everything is done
   and **red** when something looks wrong (a failed or flagged encode, or no progress for a long time).
 * **Shut down the PC when everything is done** (60-second warning you can cancel) and
