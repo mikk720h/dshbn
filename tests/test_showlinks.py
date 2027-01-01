@@ -156,6 +156,14 @@ class NoQuestion(Base):
         self.assertEqual(look("2007-11-24", []), (end, False, None))
         self.assertEqual(look("2007-01-01", [(1, "Lee Adama")]), ("after Battlestar Galactica S3.E1", False, True))
 
+    def test_the_same_role_written_in_another_way(self):
+        same = lambda a, b: showlinks._plays_same(showlinks._roles(a), showlinks._roles(b))
+        for a, b, how in (("James T. Kirk", "Admiral James T. Kirk", "same"), ("Mal Reynolds", "Malcolm 'Mal' Reynolds", "like"),
+                          ("Spock", "Captain Spock", "same"), ("Data", "Lt. Commander Data (voice)", "same"),
+                          ("Spock", "Spock Prime", "like"), ("Spock", "Spock (archive footage)", ""), ("Himself", "Self - Host", "same"),
+                          ("Captain", "Doctor", ""), ("", "", ""), ("Batman / Bruce Wayne", "Bruce Wayne", "same")):
+            self.assertEqual(same(a, b), how, (a, b))
+
     def test_a_known_one(self):
         self.listed([item("Serenity", 2005)], [show("Firefly", 2002)])
         self.assertTrue(showlinks.look(self.cfg)[0].itself)
@@ -164,8 +172,9 @@ class NoQuestion(Base):
 class NotHad(Base):
     def test_not_one_that_is_an_episode(self):
         got = {"movie/5": {"release_date": "2001-02-03"}, "tv/1/season/2": {"episodes": [{"air_date": "2001-02-03"}]}}
-        self.assertTrue(showlinks._an_episode({"tmdb": 5}, {"tmdb": 1}, got))
-        self.assertFalse(showlinks._an_episode({"tmdb": 6}, {"tmdb": 1}, got))
+        got["tv/1/season/2"]["episodes"].append({"name": "The Loner"})
+        known = lambda name, n: showlinks._an_episode(self.cfg, item(name, 2001, n), {"tmdb": 1}, None, got)
+        self.assertEqual([known("Beck", 5), known("Beck", 6), known("Beck 12 - The Loner", 6)], [True, False, True])
 
     def test_films_you_dont_have(self):
         cfg = replace(self.cfg, tmdb=replace(self.cfg.tmdb, api_key="k"))
@@ -206,8 +215,10 @@ class NotHad(Base):
                                                   + ([film(2, "One Star", n)] if n == 1 else [])}
         self.listed([item("Own Name For It", 2005, 1)], [show("Ship Show", 2002, 3)])
         with mock.patch.object(showlinks, "_tmdb", lambda k, path, f, **p: asked.get(path, {})):
-            self.assertEqual([(f.film, f.missing, f.story) for f in showlinks.look(cfg, missing=True)],
-                             [("Own Name For It", False, True)])
+            self.assertEqual([(f.film, f.missing, f.story, f.itself) for f in showlinks.look(cfg, missing=True)],
+                             [("Own Name For It", False, True, False)])                   # always a question
+            self.listed([item("Ship Show Too: Own", 2005, 1)], [show("Ship Show", 2002, 3), show("Ship Show Too", 2002, 4)])
+            self.assertEqual([f.show for f in showlinks.look(cfg, missing=True)], ["Ship Show Too"])
             self.listed([], [show("Ship Show", 2002, 3)])
             self.assertEqual([(f.film, f.missing) for f in showlinks.look(cfg, missing=True)], [("Another Name", True)])
 

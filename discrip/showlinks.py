@@ -71,7 +71,7 @@ def _save(state_dir, answers: list[dict]) -> None:
 
 
 def _pair(film: str, year, show: str) -> tuple:
-    return " ".join(words(film)), year, " ".join(words(show))
+    return " ".join(_plain(film)), year, " ".join(words(show))
 
 
 def _about(answer: dict) -> tuple:
@@ -204,12 +204,13 @@ class Found:
     tmdb: int | None = None
     show_tmdb: int | None = None
     missing: bool = False                  # you don't have the film yet
+    certain: bool = False                  # surely so: its name and its actors both tell, or DiscRip knows it
     story: bool | None = None              # it is the show's story; False: another with the same name; None: can't be told
 
     @property
     def itself(self) -> bool:
         """It is the show's and came out right before or after a season, so its place needs no question."""
-        return self.story is True and self.sure and self.place.where != AFTER
+        return self.certain and self.story is True and self.sure and self.place.where != AFTER
 
 
 def _tmdb(api_key: str, path: str, fetch, **params) -> dict:
@@ -264,21 +265,45 @@ def supposed(cfg, film: dict, show: dict, fetch=None, asked: dict | None = None)
     return Place(show["name"], SEASON, numbers[-1]), False, numbers
 
 
-def _roles(name: str) -> set[str]:
-    """{"jack bauer"}: who an actor plays, without "(voice)". "Himself" in both counts too (Jackass)."""
-    name = re.sub(r"\(.*?\)", "", name or "").casefold()
-    name = re.sub(r"\b(himself|herself|themselves)\b", "self", name)
-    return {" ".join(re.findall(r"\w+", part)) for part in re.split(r"/", name)} - {""}
+RANKS = set("""admiral captain capt commander cmdr lieutenant lt colonel col major general gen sergeant sgt corporal private
+ensign chief officer agent detective inspector special constable doctor dr professor prof mr mrs ms miss sir lord lady king
+queen prince princess president master the a young old older adult himself herself themselves self voice""".split())
 
 
-def _its_story(cfg, film: dict, show: dict, fetch, asked: dict) -> bool | None:
-    """Whether an actor plays the same character in the film as in several of the show's episodes. One is enough: 24's
-    film has little more than Jack Bauer. The Spider-Man films have the cartoon's characters, but not its actors. None:
-    it can't be told."""
+def _roles(name: str) -> set[frozenset]:
+    """{{"james", "t", "kirk"}}: who an actor plays, without "(voice)" and ranks. Old clips don't count."""
+    if re.search(r"archive|stock footage", name or "", re.I):
+        return set()
+    plain = re.sub(r"\(.*?\)", "", name or "").replace("'", " ").replace('"', " ")
+    out = set()
+    for part in plain.split("/"):
+        every = set(words(part))
+        if every & {"himself", "herself", "themselves", "self"}:          # Jackass
+            out.add(frozenset({"self"}))
+        elif every - RANKS:
+            out.add(frozenset(every - RANKS))
+    return out
+
+
+SELF = frozenset({"self"})
+
+
+def _plays_same(a: set, b: set) -> str:
+    """"same" for the same role, "like" when one is written shorter (Kirk, James T. Kirk), else ""."""
+    if a & b:
+        return "same"
+    return "like" if any(x <= y or y <= x for x in a for y in b) else ""
+
+
+def _its_story(cfg, film: dict, show: dict, fetch, asked: dict) -> tuple[bool | None, bool]:
+    """(whether an actor plays the same character in the film as in several of the show's episodes, whether that is
+    certain). One is enough: 24's film has little more than Jack Bauer. The Spider-Man films have the cartoon's characters,
+    but not its actors. One whose role is only written like it isn't certain (Spock in the 2009 Star Trek). None: it can't
+    be told."""
     if _known(film, show):
-        return True
+        return True, True
     if not (cfg.tmdb.api_key and film.get("tmdb") and show.get("tmdb")):
-        return None
+        return None, False
 
     def cast(path):
         if path not in asked:
@@ -287,13 +312,14 @@ def _its_story(cfg, film: dict, show: dict, fetch, asked: dict) -> bool | None:
     there = cast(f"tv/{show['tmdb']}/aggregate_credits")
     here = cast(f"movie/{film['tmdb']}/credits")
     if not (there and here):
-        return None
+        return None, False
     plays: dict = {}
     for c in there:
         for r in c.get("roles") or []:
             if (r.get("episode_count") or 0) >= 3:
                 plays.setdefault(c.get("id"), set()).update(_roles(r.get("character")))
-    return any(_roles(c.get("character")) & plays.get(c.get("id"), set()) for c in here)
+    hits = {c.get("id"): how for c in here for how in [_plays_same(_roles(c.get("character")), plays.get(c.get("id"), set()))] if how}
+    return bool(hits), len(hits) >= 2 or "same" in hits.values()
 
 
 def by_cast(cfg, shows: list[dict], fetch, asked: dict, stop=lambda: False) -> list[tuple[dict, dict]]:
@@ -305,7 +331,7 @@ def by_cast(cfg, shows: list[dict], fetch, asked: dict, stop=lambda: False) -> l
     main = []
     for s in shows:
         cast = [(c.get("id"), {r for x in c.get("roles") or [] if (x.get("episode_count") or 0) >= 3
-                               for r in _roles(x.get("character"))} - {"self"}, c.get("total_episode_count") or 0)
+                               for r in _roles(x.get("character"))} - {SELF}, c.get("total_episode_count") or 0)
                 for c in asked.get(f"tv/{s['tmdb']}/aggregate_credits", {}).get("cast") or []]
         main.append(sorted((c for c in cast if c[1]), key=lambda c: -c[2])[:6])
     _ahead(cfg, {f"person/{c[0]}/movie_credits" for cast in main if len(cast) >= 3 for c in cast}, fetch, asked, stop)
@@ -314,7 +340,7 @@ def by_cast(cfg, shows: list[dict], fetch, asked: dict, stop=lambda: False) -> l
         films, actors = {}, {}
         for who, plays, _ in cast if len(cast) >= 3 else []:
             for m in asked.get(f"person/{who}/movie_credits", {}).get("cast") or []:
-                if _roles(m.get("character")) & plays:
+                if _plays_same(_roles(m.get("character")), plays):
                     films[m["id"]] = m
                     actors.setdefault(m["id"], set()).add(who)
         for n, m in films.items():
@@ -330,12 +356,12 @@ def shows_by_cast(cfg, film: dict, shows: list[dict], fetch, asked: dict, stop=l
         return []
     credits = f"movie/{film['tmdb']}/credits"
     _ahead(cfg, {credits}, fetch, asked, stop)
-    cast = [(c.get("id"), _roles(c.get("character")) - {"self"}) for c in asked.get(credits, {}).get("cast") or []][:10]
+    cast = [(c.get("id"), _roles(c.get("character")) - {SELF}) for c in asked.get(credits, {}).get("cast") or []][:10]
     _ahead(cfg, {f"person/{who}/tv_credits" for who, plays in cast if plays}, fetch, asked, stop)
     actors: dict = {}
     for who, plays in cast:
         for s in asked.get(f"person/{who}/tv_credits", {}).get("cast") or []:
-            if (s.get("episode_count") or 0) >= 3 and _roles(s.get("character")) & plays:
+            if (s.get("episode_count") or 0) >= 3 and _plays_same(_roles(s.get("character")), plays):
                 actors.setdefault(s.get("id"), set()).add(who)
     return [s for s in shows if len(actors.get(s.get("tmdb"), ())) >= 3 and not left_alone(s["name"])
             and not (film.get("year") and s.get("year") and film["year"] < s["year"] - 1)]
@@ -365,11 +391,22 @@ def _ask_ahead(cfg, found: list, fetch, asked: dict, stop) -> None:
         *((f"tv/{s['tmdb']}", f"tv/{s['tmdb']}/aggregate_credits") if s.get("tmdb") else ()))}, fetch, asked, stop)
 
 
-def _an_episode(film: dict, show: dict, asked: dict) -> bool:
-    """TMDB has it as an episode too, first shown the same day (the Beck films): you have it as one, or will."""
+def _an_episode(cfg, film: dict, show: dict, fetch, asked: dict, stop=lambda: False) -> bool:
+    """TMDB has it as an episode of a season too, by its first day or its title (the Beck films): you have it as one, or
+    will."""
+    if not show.get("tmdb"):
+        return False
+    its = f"tv/{show['tmdb']}"
+    _ahead(cfg, {f"{its}/season/{s['season_number']}" for s in asked.get(its, {}).get("seasons") or [] if s.get("season_number")},
+           fetch, asked, stop)
     day = asked.get(f"movie/{film.get('tmdb')}", {}).get("release_date")
-    return bool(day) and any(e.get("air_date") == day for path, got in asked.items()
-                             if path.startswith(f"tv/{show['tmdb']}/season/") for e in got.get("episodes") or [])
+    title = [" ".join(words(n)) for n in _names(film)]
+    for path, got in asked.items():
+        for e in (got.get("episodes") or []) if path.startswith(f"{its}/season/") else []:
+            name = words("x " + (e.get("name") or ""))[1:]       # with its "the"
+            if day and e.get("air_date") == day or len(name) > 1 and name != ["the", "movie"] and any(n.endswith(" ".join(name)) for n in title):
+                return True
+    return False
 
 
 def _own(cfg, queue) -> tuple[list[dict], list[dict]]:
@@ -412,17 +449,20 @@ def _merged(*lists) -> list[dict]:
 def not_had(cfg, shows: list[dict], films: list[dict], fetch=None, stop=lambda: False) -> list[dict]:
     """Films of these shows that you don't have. TMDB has no list of a show's films, so it is asked for films with the
     show's name; few-voted ones (a making-of, a fan film) are left out. Those DiscRip knows are added."""
-    out = []
+    out, known = [], []
     for s in shows:
         if left_alone(s["name"]) or stop():
             continue
-        out += [item for name, year, *_ in KNOWN for item in [{"name": name, "year": year, "tmdb": None}] if _known(item, s)
+        known += [item for name, year, *_ in KNOWN for item in [{"name": name, "year": year, "tmdb": None}] if _known(item, s)
                 and not any(h.get("year") and abs(h["year"] - year) <= 1 and (
                     _known(h, s) or any(_by_name(s["name"], n) for n in _names(h))) for h in films)]
         hits = _tmdb(cfg.tmdb.api_key, "search/movie", fetch, query=s["name"]).get("results") or [] if cfg.tmdb.api_key else []
         out += [f for f in map(_film, hits) if f]
-    had = _merged(films)
-    return [f for f in _merged(had, out) if not any(f is h for h in had) and _among(f, had) is None]
+    had, new = _merged(films), []
+    for f in out + known:
+        if _among(f, had) is None and _among(f, new) is None:
+            new.append(f)
+    return new
 
 
 def _among(film: dict, films: list[dict]) -> dict | None:
@@ -456,6 +496,9 @@ def look(cfg, queue=None, show: str = "", film: str = "", fetch=None, missing: b
         if mine is None:
             new.append(f)
         f = mine or f
+        its_own = pairs([f], shows)                      # its name or DiscRip's list tells of another show of yours
+        if its_own and not any(b is s for _, b in its_own):
+            continue
         crew.add((id(f), id(s)))
         if not _inside(f, s) and not any(a is f and b is s for a, b in found):
             found.append((f, s))
@@ -466,14 +509,17 @@ def look(cfg, queue=None, show: str = "", film: str = "", fetch=None, missing: b
                  and (not _bare(film)[1] or p[0].get("year") in (None, _bare(film)[1]))]
     _ask_ahead(cfg, found, fetch, asked, stop)
     for f, s in found:
-        unseen, story = any(f is n for n in new), (id(f), id(s)) in crew or _its_story(cfg, f, s, fetch, asked)
+        unseen, (story, certain) = any(f is n for n in new), _its_story(cfg, f, s, fetch, asked)
+        named = _known(f, s) or any(_by_name(a, b) for a in _names(s) for b in _names(f))
+        if (id(f), id(s)) in crew and not (story and named):      # only the actors tell: always a question
+            story, certain = True, False
         if unseen and not story:                         # one you don't have must surely be the show's
             continue
         place, sure, seasons = supposed(cfg, f, s, fetch, asked)
-        if unseen and _an_episode(f, s, asked):
+        if unseen and _an_episode(cfg, f, s, fetch, asked, stop):
             continue
         out.append(Found(f["name"], f.get("year"), s["name"], s.get("year"), place, sure, seasons,
-                         missing=unseen, story=story, tmdb=f.get("tmdb"), show_tmdb=s.get("tmdb")))
+                         missing=unseen, story=story, certain=certain, tmdb=f.get("tmdb"), show_tmdb=s.get("tmdb")))
     if not show and not film:                            # those you put in a show yourself
         have = {_pair(f.film, f.year, f.show) for f in out}
         out += [Found(a["film"], a.get("year"), a["show"], a.get("show_year"), Place(**a["place"]), True, story=True)
@@ -539,7 +585,7 @@ def _folder(dirs: list[dict], name: str, year: int | None, tmdb: int | None = No
     same = [d for d in dirs if tmdb and d["tmdb"] == tmdb]
     if len(same) == 1:
         return same[0]["path"]
-    fits = [d for d in dirs if words(d["name"]) == words(name) and not (year and d["year"] and d["year"] != year)]
+    fits = [d for d in dirs if _plain(d["name"]) == _plain(name) and not (year and d["year"] and d["year"] != year)]
     exact = [d for d in fits if year and d["year"] == year]
     fits = exact or fits
     return fits[0]["path"] if len(fits) == 1 else None

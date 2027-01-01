@@ -316,7 +316,7 @@ More in the window:
   next time DiscRip opens. For a new show it also asks TMDB for movies
   with the show's name that you don't have yet, so their place is ready when you get them; tick **Also movies I don't have
   yet** to see those for all your shows. Then a movie with quite another name is found too, when at least three of the
-  show's main actors play their own characters in it.
+  show's main actors play their own characters in it; that is always a question.
   After you have moved both the movie and the show to your server, press **Make the links on my server**. Choose your
   server's Movies folder and TV folder in Settings → Behaviour first (`server_movies_folder`, `server_tv_folder`; both on
   the same shared folder). They are only opened when you press the button.
