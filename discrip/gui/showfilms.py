@@ -8,8 +8,8 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
-                               QLineEdit, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
+                               QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
 from discrip import serverfilms, showlinks
 from discrip.jobqueue import DONE, HELD, PENDING, RUNNING
@@ -159,7 +159,8 @@ class ShowFilmsDialog(QDialog):
                 f.answered, f.answer = False, None
             else:
                 f.answered, f.answer = True, None if data == NOT else data
-                showlinks.remember(self.cfg.state_dir, f.film, f.year, f.show, f.answer, f.show_year)
+                showlinks.remember(self.cfg.state_dir, f.film, f.year, f.show, f.answer, f.show_year,
+                                   tmdb=f.tmdb, show_tmdb=f.show_tmdb)
         except OSError as exc:
             QMessageBox.warning(self, "Not saved", str(exc))
         self._options(r)
@@ -211,12 +212,45 @@ class ShowFilmsDialog(QDialog):
         except showlinks.Problem as exc:
             QMessageBox.information(self, "Movies in shows", str(exc))
             return
+        chosen = self._sure(showlinks.to_do(self.cfg.state_dir))
+        if chosen is None:
+            return
         self._stop.clear()
 
         def say(text):
             self._said = text
         self.stop_btn.show()
-        self._run(lambda: showlinks.fix(self.cfg, say, self._stop.is_set), self._linked, "Looking at your server's folders…")
+        self._run(lambda: showlinks.fix(self.cfg, say, self._stop.is_set, chosen), self._linked, "Looking at your server's folders…")
+
+    def _sure(self, answers: list[dict]) -> list[dict] | None:
+        """What will be done, before anything is: untick what shouldn't be. None: Cancel."""
+        d = QDialog(self)
+        d.setWindowTitle("Make these links?")
+        d.resize(620, 420)
+        lay = QVBoxLayout(d)
+        text = QLabel(("Nothing has been changed on your server yet. Untick the ones you don't want now; those that aren't on your server "
+                       "yet are left waiting." if answers else "There is no new movie to link.")
+                      + " DiscRip also looks for movies that are stored twice, and makes the second one a link when every "
+                        "byte is the same.")
+        text.setWordWrap(True)
+        lay.addWidget(text)
+        rows = QListWidget()
+        for a in answers:
+            what = showlinks.title_of(a) + (f", {Place(**a['place']).text()}" if a["place"] else f", out of {a['show']}")
+            row = QListWidgetItem(what + (" (DiscRip chose this place)" if a.get("itself") and a["place"] else ""))
+            row.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
+            row.setCheckState(Qt.Checked)
+            rows.addItem(row)
+        rows.setVisible(bool(answers))
+        lay.addWidget(rows, 1)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(d.accept)
+        bb.rejected.connect(d.reject)
+        lay.addWidget(bb)
+        d.rows = rows
+        if d.exec() != QDialog.Accepted:
+            return None
+        return [a for i, a in enumerate(answers) if rows.item(i).checkState() == Qt.Checked]
 
     def _linked(self, report):
         self.stop_btn.hide()
@@ -330,7 +364,8 @@ class ShowFilms:
     def _place_itself(self, f) -> bool:
         """A film from right before or after a season needs no question; Movies in shows can still move it."""
         try:
-            showlinks.remember(self.cfg.state_dir, f.film, f.year, f.show, f.place, f.show_year)
+            showlinks.remember(self.cfg.state_dir, f.film, f.year, f.show, f.place, f.show_year,
+                               tmdb=f.tmdb, show_tmdb=f.show_tmdb, itself=True)
         except OSError as exc:
             log.warning("The place of %s wasn't kept: %s", f.film, exc)
             return False

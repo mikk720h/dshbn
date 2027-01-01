@@ -313,10 +313,12 @@ More in the window:
   list. You are asked when it came out in the middle of a season, or when DiscRip can't tell. One where nobody does is
   marked "maybe another story" in the list and not asked about. You can always move it in this window. For a new show it also asks TMDB for movies
   with the show's name that you don't have yet, so their place is ready when you get them; tick **Also movies I don't have
-  yet** to see those for all your shows.
+  yet** to see those for all your shows. Then a movie with quite another name is found too, when at least three of the
+  show's main actors play their own characters in it.
   After you have moved both the movie and the show to your server, press **Make the links on my server**. Choose your
   server's Movies folder and TV folder in Settings → Behaviour first (`server_movies_folder`, `server_tv_folder`; both on
-  the same shared folder). They are only opened when you press the button. The show's folder there gets the movie's file under
+  the same shared folder). They are only opened when you press the button.
+  DiscRip first shows what it will link, and which places it chose itself: untick what you don't want, then press OK. The show's folder there gets the movie's file under
   a second name, as `S0.E101 ∙ Serenity`, which takes no extra space, and a small `.nfo` file that tells Jellyfin its place.
   When a link can't be made DiscRip says so; it never makes a copy. Movies you put in a show as a file of their own, the
   same byte for byte, become links too, with the name they have. A show with "chronological" in its name is never touched.

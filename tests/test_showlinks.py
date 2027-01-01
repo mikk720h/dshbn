@@ -77,6 +77,10 @@ class Pairs(unittest.TestCase):
         got = showlinks.pairs([item("Battlestar Galactica: Razor", 2007)], shows)
         self.assertEqual([s["year"] for _, s in got], [2003])
 
+    def test_the_name_comes_before_the_actors(self):
+        self.assertEqual(self.names([item("Spider-Man: Into the Spider-Verse", 2018), item("Spider-Man: Later", 2027)],
+                                    [show("Spider-Noir", 2018)]), [])        # Nicolas Cage is in both, as Spider-Noir
+
     def test_known_ones_the_name_doesnt_tell(self):
         shows = [show("Firefly", 2002), show("Batman: The Animated Series", 1992), show("Star Trek", 1966),
                  show("Star Trek: The Next Generation", 1987), show("Columbo", 1968), show("Jesus & Josefine", 2003),
@@ -110,6 +114,10 @@ class Places(Base):
         self.assertEqual(place("2000-08-01"), (Place("S", SEASON, 1), True))
         self.assertEqual(place("2000-08-01", (4, 5)), (Place("S", SEASON, 5), False))     # your own season numbers
         self.assertEqual(place(""), (Place("S", SEASON, 2), False))
+        answers["tv/1"]["seasons"][1]["air_date"] = None                                  # only its episodes have days
+        self.assertEqual(place("2002-01-01"), (Place("S", SEASON, 2), False))
+        answers["tv/1/season/2"] = {"episodes": [{"episode_number": 1, "air_date": "2001-01-01"}]}
+        self.assertEqual(place("2002-01-01"), (Place("S", SEASON, 2), True))
 
     def test_looking_and_what_was_answered(self):
         self.listed([item("Serenity", 2005), item("Teen Titans: Trouble in Tokyo", 2006)],
@@ -154,6 +162,11 @@ class NoQuestion(Base):
 
 
 class NotHad(Base):
+    def test_not_one_that_is_an_episode(self):
+        got = {"movie/5": {"release_date": "2001-02-03"}, "tv/1/season/2": {"episodes": [{"air_date": "2001-02-03"}]}}
+        self.assertTrue(showlinks._an_episode({"tmdb": 5}, {"tmdb": 1}, got))
+        self.assertFalse(showlinks._an_episode({"tmdb": 6}, {"tmdb": 1}, got))
+
     def test_films_you_dont_have(self):
         cfg = replace(self.cfg, tmdb=replace(self.cfg.tmdb, api_key="k"))
         hit = lambda i, title, day, votes=100, **m: {"id": i, "title": title, "release_date": day, "vote_count": votes, **m}
@@ -179,10 +192,30 @@ class NotHad(Base):
         self.assertEqual(len(showlinks.fix(cfg).linked), 1)
 
 
+    def test_found_by_who_is_in_it(self):
+        cfg = replace(self.cfg, tmdb=replace(self.cfg.tmdb, api_key="k"))
+        names = {1: "Mal", 2: "Zoe", 3: "Wash", 4: "Kaylee"}
+        crew = [{"id": n, "total_episode_count": 14, "roles": [{"character": c, "episode_count": 14}]} for n, c in names.items()]
+
+        def film(i, title, n, who=None, votes=900):
+            return {"id": i, "title": title, "release_date": "2005-09-30", "vote_count": votes, "character": who or names[n]}
+        asked = {"tv/3/aggregate_credits": {"cast": crew}}
+        for n in names:
+            asked[f"person/{n}/movie_credits"] = {"cast": [film(1, "Another Name", n), film(3, "Same Actors", n, "X"),
+                                                           film(4, "Fan Film", n, votes=1)]
+                                                  + ([film(2, "One Star", n)] if n == 1 else [])}
+        self.listed([item("Own Name For It", 2005, 1)], [show("Ship Show", 2002, 3)])
+        with mock.patch.object(showlinks, "_tmdb", lambda k, path, f, **p: asked.get(path, {})):
+            self.assertEqual([(f.film, f.missing, f.story) for f in showlinks.look(cfg, missing=True)],
+                             [("Own Name For It", False, True)])
+            self.listed([], [show("Ship Show", 2002, 3)])
+            self.assertEqual([(f.film, f.missing) for f in showlinks.look(cfg, missing=True)], [("Another Name", True)])
+
     def test_one_you_have_under_another_spelling(self):
         films = [item("Star Trek II: The Wrath of Khan", 1982), item("Oskar & Josefine", 2005)]
         new = showlinks.not_had(self.cfg, [show("Star Trek", 1966), show("Jesus & Josefine", 2003)], films)
         self.assertEqual(len(new), 5)
+        self.assertEqual(showlinks.not_had(self.cfg, [show("Doctor Who", 1963)], [item("Doctor Who - The Movie", 1996)]), [])
         self.assertNotIn(1982, [f["year"] for f in new])
 
 
@@ -207,6 +240,12 @@ class Links(Base):
         self.assertEqual(len(showlinks.fix(self.cfg).out), 1)
         self.assertEqual(sorted(p.name for p in folder.iterdir()), ["S0.E101 ∙ Other.mkv", "S1.E1 ∙ Serenity.mkv"])
         self.assertEqual(film.read_bytes(), b"film")
+
+    def test_found_by_its_number_whatever_the_folder_is_called(self):
+        self.film("Doctor Who - The Movie (1996) [tmdbid-12691]")
+        self.episodes("Doctor Who (1963) [tmdbid-121]", "S1.E1 ∙ A.mkv")
+        showlinks.remember(self.cfg.state_dir, "Doctor Who", 1996, "Dr Who", Place("Dr Who", SEASON, 26), tmdb=12691, show_tmdb=121)
+        self.assertEqual(len(showlinks.fix(self.cfg).linked), 1)
 
     def test_it_waits_until_both_are_there(self):
         self.answer("Serenity", 2005, "Firefly", Place("Firefly", SEASON, 1))
@@ -294,10 +333,29 @@ class WindowTests(Base):
         self.assertEqual(showlinks.load(self.cfg.state_dir)[0]["place"]["season"], 1)
         self.film("Serenity (2005)")
         self.episodes("Firefly", "S1.E1 ∙ A.mkv")
-        with mock.patch.object(showfilms.QMessageBox, "information") as told:
-            d.link()
-            self.wait(lambda: told.called)
-        self.assertIn("Linked:", told.call_args[0][2])
+        seen = []
+
+        def press(tick, answer):
+            def ex(s):
+                seen.extend(s.rows.item(i).text() for i in range(s.rows.count()))
+                for i in range(s.rows.count()):
+                    s.rows.item(i).setCheckState(tick)
+                return answer
+            with mock.patch.object(showfilms.QMessageBox, "information") as told, \
+                    mock.patch.object(showfilms.QDialog, "exec", ex):
+                d.link()
+                if answer:
+                    self.wait(lambda: told.called)
+                return told.call_args[0][2] if told.called else None
+        from PySide6.QtCore import Qt
+        folder = self.tv / "Firefly"
+        self.assertIsNone(press(Qt.Checked, 0))                                  # Cancel
+        self.assertEqual(press(Qt.Unchecked, 1), "There was nothing to do.")     # unticked
+        self.assertEqual(len(list(folder.iterdir())), 1)
+        self.assertIn("Linked:", press(Qt.Checked, 1))
+        self.assertEqual(len(list(folder.iterdir())), 3)
+        self.assertEqual(seen, ["Serenity (2005), at the end of Firefly season 1"] * 3)
+        self.assertEqual(showlinks.to_do(self.cfg.state_dir), [])
         d.close()
 
     def test_the_middle_of_a_season_is_asked(self):
