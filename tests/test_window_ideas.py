@@ -2,6 +2,9 @@
 the disc, the guide's window and asking Windows to wait with a restart."""
 
 import json
+import os
+import subprocess
+import sys
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -189,6 +192,43 @@ class WindowIdeasTests(_Base):
         self.assertEqual(len(POWER_CALLS), 2)                # the countdown is stopped ...
         self.assertTrue(win.shutdown_box.isChecked())        # ... and comes back later
         win.shutdown_box.setChecked(False)
+
+    @unittest.skipUnless(os.name == "nt" and os.environ.get("QT_QPA_PLATFORM") == "windows",
+                         "needs real windows: set QT_QPA_PLATFORM=windows")
+    def test_the_answer_windows_itself_gets(self):
+        """Windows' own question, sent only to this test's window: nothing is shut down."""
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.WinDLL("user32")
+        user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        user32.SendMessageW.restype = ctypes.c_ssize_t
+        user32.ShutdownBlockReasonQuery.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+        win = self.working()
+        hwnd = int(win.winId())
+        with mock.patch.object(power, "idle_seconds", return_value=1.0):
+            for how in (win.show, win.hide):                            # also while DiscRip is only a tray icon
+                how()
+                self.app.processEvents()
+                self.assertEqual(user32.SendMessageW(hwnd, 0x0011, 0, 0), 0)
+        self.app.processEvents()
+        self.assertTrue(win.shutdown_box.isChecked())
+        text, size = ctypes.create_unicode_buffer(512), wintypes.DWORD(512)
+        self.assertTrue(user32.ShutdownBlockReasonQuery(hwnd, text, ctypes.byref(size)))
+        self.assertIn("encoding", text.value)
+        win.shutdown_box.setChecked(False)
+        self.busy = False
+        self.assertEqual(user32.SendMessageW(hwnd, 0x0011, 0, 0), 1)
+
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_discrip_is_asked_before_the_programs_it_starts(self):
+        code = ("import ctypes; from ctypes import wintypes as w; a, b = w.DWORD(), w.DWORD(); "
+                "ctypes.windll.kernel32.GetProcessShutdownParameters(ctypes.byref(a), ctypes.byref(b)); print(a.value)")
+        asked = "from discrip import power; power.asked_first(); "
+        run = lambda c: subprocess.run([sys.executable, "-c", c], capture_output=True, text=True).stdout.split()  # noqa: E731
+        mine, child = run(asked + code + f"; import subprocess, sys; print(subprocess.run([sys.executable, '-c', {code!r}],"
+                          " capture_output=True, text=True).stdout)")
+        self.assertEqual(int(mine), 0x3FF)
+        self.assertLess(int(child), 0x3FF)
 
     def test_nothing_to_finish_lets_windows_go(self):
         win = self.open()
