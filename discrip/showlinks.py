@@ -35,8 +35,8 @@ SHORT = 40                         # minutes: less is a short or a making-of, no
 RECAP = re.compile(r"\bvolume \d|\bspecial edition\b|\blego\b", re.I)     # the show's own episodes again, or a toy's
 MANY = 4                           # a show with so many films: each is a story of its own (Justice League)
 
-# The same people in a film don't make it a part of the show: it must carry on or finish the show's story, and that can only
-# be judged. Those judged to be, which go into the show without a question:
+# The same people in a film don't make it a part of the show: it must carry the show on, or add something to it, and fit in
+# its time. That can only be judged. Those judged to be, which go into the show without a question:
 # (film, its year, show, the show's year, where, season, its TMDB number when its name isn't enough)
 KNOWN = (
     ("Battlestar Galactica", 2003, "Battlestar Galactica", 2004, START, 1),              # the miniseries it begins with
@@ -67,28 +67,31 @@ KNOWN = (
     ("Downton Abbey", 2019, "Downton Abbey", 2010, SEASON, 6),
     ("Downton Abbey: A New Era", 2022, "Downton Abbey", 2010, SEASON, 6),
     ("Downton Abbey: The Grand Finale", 2025, "Downton Abbey", 2010, SEASON, 6),
-)
-# ... and those of the show where you may think either way: you are asked. Without a place, it goes by the day it came out.
-# One of a show you don't have isn't offered for another: Dragon Ball Super's aren't Dragon Ball Z's.
-MAYBE = (
+    # a story of their own that adds something, with the show's people in the show's time
     ("Batman: Mask of the Phantasm", 1993, "Batman: The Animated Series", 1992, SEASON, 1),
     ("Batman & Mr. Freeze: SubZero", 1998, "Batman: The Animated Series", 1992, SEASON, 4),
     ("Batman: Mystery of the Batwoman", 2003, "The New Batman Adventures", 1997, SEASON, 2),
     ("Oskar og Josefine", 2005, "Jesus & Josefine", 2003, SEASON, 1),
     ("Doctor Who", 1996, "Doctor Who", 1963, SEASON, 26),
     ("Doctor Who: The Movie", 1996, "Doctor Who", 1963, SEASON, 26),
-    ("Battlestar Galactica: Blood & Chrome", 2012, "Battlestar Galactica", 2004, SEASON, 4, 257368),
-    ("Blackadder's Christmas Carol", 1988, "Blackadder the Third", 1987, SEASON, 1),
-    ("Blackadder: The Cavalier Years", 1988, "Blackadder the Third", 1987, SEASON, 1),
-    ("Blackadder: Back & Forth", 1999, "Blackadder Goes Forth", 1989, SEASON, 1, 194113),
     ("Ballade på Christianshavn", 1971, "Huset på Christianshavn", 1970, None, 0, 52549),
     ("Guldhornene", 2007, "Jul i Valhal", 2005, SEASON, 1, 25173),
     ("Pyrus på pletten", 2000, "Pyrus: Alletiders julemand", 1997, SEASON, 1),
-    ("Rejseholdet: Det første mord", 2025, "Rejseholdet", 2000, SEASON, 4, 1387190),
-    ("Red vs. Blue: Restoration", 2024, "Red vs. Blue", 2003, None, 0, 1266068),
     ("Sherlock: Many Happy Returns", 2013, "Sherlock", 2010, SEASON, 2),
     ("Sherlock: The Abominable Bride", 2016, "Sherlock", 2010, SEASON, 3),
     ("Those Who Kill - Shadow of the Past", 2012, "Den som dræber", 2011, SEASON, 1),
+    *((f"Star Trek: {name}", year, "Star Trek: The Next Generation", 1987, SEASON, 7)
+      for name, year in (("Generations", 1994), ("First Contact", 1996), ("Insurrection", 1998), ("Nemesis", 2002))),
+    ("Daria: Is It Fall Yet?", 2000, "Daria", 1997, SEASON, 4),
+    ("Daria: Is It College Yet?", 2002, "Daria", 1997, SEASON, 5),
+)
+# ... and those of the show where you may think either way: you are asked. Without a place, it goes by the day it came out.
+# One of a show you don't have isn't offered for another: Dragon Ball Super's aren't Dragon Ball Z's.
+MAYBE = (
+    ("Blackadder's Christmas Carol", 1988, "Blackadder the Third", 1987, SEASON, 1),
+    ("Blackadder: The Cavalier Years", 1988, "Blackadder the Third", 1987, SEASON, 1),
+    ("Blackadder: Back & Forth", 1999, "Blackadder Goes Forth", 1989, SEASON, 1, 194113),
+    ("Red vs. Blue: Restoration", 2024, "Red vs. Blue", 2003, None, 0, 1266068),
     ("A Parks and Recreation Special", 2020, "Parks and Recreation", 2009, SEASON, 7),
     ("Justice League x RWBY: Super Heroes & Huntsmen, Part One", 2023, "RWBY", 2012, SEASON, 9),
     ("Justice League x RWBY: Super Heroes & Huntsmen, Part Two", 2023, "RWBY", 2012, SEASON, 9),
@@ -102,13 +105,20 @@ MAYBE = (
       for n, name, year, tmdb in ((1, "The Wyvern Arrives", 2012, 185526), (2, "The Wyvern Divided", 2013, 212161),
                                   (3, "The Brightness Falls", 2015, 347200), (4, "From the Memories of Hatred", 2015, 347187),
                                   (5, "To Beloved Ones", 2016, 372751))),
-    ("Avatar Aang: The Last Airbender", 2026, "Avatar: The Last Airbender", 2005, SEASON, 3),
     *((f"Star Trek: {name}", year, show, 1966, SEASON, 3) for show in ("Star Trek", "Star Trek: The Original Series")
       for name, year in (("The Motion Picture", 1979), ("The Wrath of Khan", 1982), ("The Search for Spock", 1984),
                          ("The Voyage Home", 1986), ("The Final Frontier", 1989), ("The Undiscovered Country", 1991))),
-    *((f"Star Trek: {name}", year, "Star Trek: The Next Generation", 1987, SEASON, 7)
-      for name, year in (("Generations", 1994), ("First Contact", 1996), ("Insurrection", 1998), ("Nemesis", 2002))),
 )
+# ... and those that are quite their own thing or don't fit in the show's time: never offered. Avatar is about Aang at twelve, and
+# the grown-up Aang would spoil its ending.
+OWN = (
+    ("Battlestar Galactica: Blood & Chrome", 2012, "Battlestar Galactica", 2004, SEASON, 4, 257368),
+    ("Rejseholdet: Det første mord", 2025, "Rejseholdet", 2000, SEASON, 4, 1387190),
+    ("Avatar Aang: The Last Airbender", 2026, "Avatar: The Last Airbender", 2005, SEASON, 3),
+    ("The Legend of Aang: The Last Airbender", 2026, "Avatar: The Last Airbender", 2005, SEASON, 3),
+    ("Hercules and Xena - The Animated Movie: The Battle for Mount Olympus", 1998, "Xena: Warrior Princess", 1995, None, 0),
+)
+BOTH = KNOWN + MAYBE + OWN
 ROMAN = {"ii", "iii", "iv", "v", "vi"}
 
 
@@ -262,9 +272,6 @@ def _starts_with(show: dict, film: dict) -> bool:
     """A show of one word, and the film's name only begins with it: Jackass Number Two, but also Lost in Translation. Two
     of its actors must tell which."""
     return any(len(words(a)) == 1 and words(b)[:1] == words(a) and not _by_name(a, b) for a in _names(show) for b in _names(film))
-
-
-BOTH = KNOWN + MAYBE
 
 
 def _is(film: dict, entry: tuple) -> bool:
@@ -684,6 +691,11 @@ def _among(film: dict, films: list[dict]) -> dict | None:
          and {_plain(n) for n in _names(h)} & {_plain(n) for n in _names(film)}), None)
 
 
+def _found(film: dict, show: dict, place: tuple, **more) -> Found:
+    return Found(film["name"], film.get("year"), show["name"], show.get("year"), *place, tmdb=film.get("tmdb"),
+                 show_tmdb=show.get("tmdb"), **more)
+
+
 def look(cfg, queue=None, show: str = "", film: str = "", fetch=None, missing: bool = False, stop=lambda: False) -> list[Found]:
     """The films that belong in a show, those you answered too. `show`/`film`: only for that one (a folder's name).
     `missing`: also the films you don't have. Nothing is opened but the list of your server DiscRip saved and your own
@@ -730,6 +742,10 @@ def look(cfg, queue=None, show: str = "", film: str = "", fetch=None, missing: b
                 and _its_story(cfg, f, s, fetch, asked, 2)[0] is not True:
             continue
         named = _known(f, s) or any(_by_name(a, b) for a in _names(s) for b in _names(f))
+        if _known(f, s, OWN):
+            if not unseen:
+                out.append(_found(f, s, supposed(cfg, f, s, fetch, asked), story=False))
+            continue
         if (id(f), id(s)) in crew and not (story and named):      # only the actors tell: always a question
             story = True
         certain = _known(f, s, KNOWN) is not None
@@ -747,8 +763,7 @@ def look(cfg, queue=None, show: str = "", film: str = "", fetch=None, missing: b
             if unseen:
                 continue
             story = False
-        out.append(Found(f["name"], f.get("year"), s["name"], s.get("year"), place, sure, seasons,
-                         missing=unseen, there=there, story=story, certain=certain, tmdb=f.get("tmdb"), show_tmdb=s.get("tmdb")))
+        out.append(_found(f, s, (place, sure, seasons), missing=unseen, there=there, story=story, certain=certain))
     if not show and not film:                            # those you put in a show yourself
         have = {_pair(f.film, f.year, f.show) for f in out}
         out += [Found(a["film"], a.get("year"), a["show"], a.get("show_year"), Place(**a["place"]), True, story=True)

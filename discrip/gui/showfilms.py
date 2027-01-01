@@ -40,10 +40,10 @@ class ShowFilmsDialog(QDialog):
         self.setWindowTitle("Movies in shows")
         self.resize(820, 300 if self.asking else 600)
         lay = QVBoxLayout(self)
-        hint = QLabel("Are these part of the show's story? Choose where you want to watch each one, or Not in the show. Nothing waits for your answer, and new "
+        hint = QLabel("Do these carry on the show, or add something to it? Choose where you want to watch each one, or Not in the show. Nothing waits for your answer, and new "
                       "ones are added here while you are away. What you leave is asked again the next time DiscRip opens."
                       if self.asking else
-                      "These movies may be part of the story of one of your shows. Choose where you want to watch each one; nothing happens "
+                      "These movies may carry on one of your shows, or add something to it. Choose where you want to watch each one; nothing happens "
                       "to those you leave. A movie stays under your movies too. After you have moved the movie and the show to "
                       "your server, the button makes the links there. A link takes no extra space.")
         hint.setWordWrap(True)

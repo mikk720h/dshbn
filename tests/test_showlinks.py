@@ -102,6 +102,15 @@ class AlreadyAnEpisode(Base):
         self.assertEqual(len(showlinks.fix(self.cfg).linked), 1)
 
 
+class NotItsTime(Base):
+    def test_the_grown_up_aang(self):
+        its = show("Avatar: The Last Airbender", 2005)
+        self.listed([item("Avatar Aang: The Last Airbender", 2026)], [its])
+        self.assertEqual([(f.story, f.itself) for f in showlinks.look(self.cfg)], [(False, False)])
+        self.listed([], [its])
+        self.assertEqual(showlinks.look(self.cfg, missing=True), [])
+
+
 class Pairs(unittest.TestCase):
     def test_another_shows_film(self):
         """Dragon Ball Super's films aren't Dragon Ball's, also when you don't have Super."""
