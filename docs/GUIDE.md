@@ -296,6 +296,8 @@ More in the window:
 * **Rip later…** starts the rip at a clock time or after a wait (`--at` / `--in` on the command line).
 * **Add files…** (or drop files and folders on the window) encodes video files you already have. Drag
   entries in the queue to change the order; double-click a finished one to play it.
+  Which sound and subtitles an added `.mkv` keeps follows your settings, like a disc's (the best of each language,
+  commentary or not).
 * **Posters** of the movie or show while it rips and encodes. The bars turn **green** when everything is done
   and **red** when something looks wrong (a failed or flagged encode, or no progress for a long time).
 * **Shut down the PC when everything is done** (60-second warning you can cancel) and
