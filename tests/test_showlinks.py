@@ -136,6 +136,21 @@ class MoreEpisodes(unittest.TestCase):
         self.assertIn("specials", says("The crew is back.", "Firefly: Dawn"))
 
 
+class NewActors(Base):
+    def test_the_same_makers(self):
+        cfg = replace(self.cfg, tmdb=replace(self.cfg.tmdb, api_key="k"))
+        cast = lambda *ids: [{"id": i, "character": who, "roles": [{"character": who, "episode_count": 9}]} for i, who in zip(ids, ("Gus", "Shawn"))]
+        asked = {"tv/1/aggregate_credits": {"cast": cast(1, 2), "crew": [{"id": 9, "jobs": [{"job": "Writer"}]}]}}
+        self.listed([item("Psych: The Movie", 2007, 5)], [show("Psych", 2006, 1)])
+        with mock.patch.object(showlinks, "_tmdb", lambda k, path, f, **p: asked.get(path, {})):
+            for crew, want in (([{"id": 9, "job": "Director"}], [True]), ([{"id": 9, "job": "Characters"}], [False]), ([{"id": 8, "job": "Writer"}], [False])):
+                asked["movie/5/credits"] = {"cast": cast(3, 4), "crew": crew}
+                found = showlinks.look(cfg)
+                self.assertEqual([f.story for f in found], want, crew)
+                self.assertFalse(found[0].itself)
+                self.assertEqual("Other actors" in found[0].says, want[0])
+
+
 class NotItsTime(Base):
     def test_the_grown_up_aang(self):
         its = show("Avatar: The Last Airbender", 2005)

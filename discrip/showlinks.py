@@ -431,6 +431,23 @@ def _tmdb(api_key: str, path: str, fetch, **params) -> dict:
         return {}
 
 
+NEW_ACTORS = "Other actors play the roles, but it has the same makers and characters."
+MAKERS = {"Director", "Co-Director", "Series Director", "Writer", "Screenplay", "Story", "Teleplay", "Series Composition"}
+
+
+def _new_actors(film: dict, show: dict, asked: dict) -> bool:
+    """Others play the roles, but it is still the show's: two of its characters are in it, and one who wrote or directed the
+    show wrote or directed the film. Spider-Man's films have the cartoon's characters, but quite other makers."""
+    here, there = asked.get(f"movie/{film.get('tmdb')}/credits", {}), asked.get(f"tv/{show.get('tmdb')}/aggregate_credits", {})
+    roles = {r for c in there.get("cast") or [] for x in c.get("roles") or [] if (x.get("episode_count") or 0) >= 3
+             for r in _roles(x.get("character"))}
+    if len({r for c in here.get("cast") or [] for r in _roles(c.get("character"))} & roles) < 2:
+        return False
+    made = {c.get("id") for c in there.get("crew") or [] if MAKERS & {j.get("job") for j in c.get("jobs") or []}} \
+        | {c.get("id") for c in asked.get(f"tv/{show.get('tmdb')}", {}).get("created_by") or []}
+    return any(c.get("id") in made and c.get("job") in MAKERS for c in here.get("crew") or [])
+
+
 def supposed(cfg, film: dict, show: dict, fetch=None, asked: dict | None = None) -> tuple[Place, bool, list[int]]:
     """(where the film goes, whether that is known, the show's seasons): the known place, else by the day it came out
     among the episodes, else last in the show."""
@@ -818,7 +835,9 @@ def look(cfg, queue=None, show: str = "", film: str = "", fetch=None, missing: b
         if (id(f), id(s)) in crew and not (story and named):      # only the actors tell: always a question
             story = True
         certain = _known(f, s, KNOWN) is not None
-        if f.get("few") and not _known(f, s) and _its_story(cfg, f, s, fetch, asked, 2)[0] is not True:
+        others = story is False and named and _new_actors(f, s, asked)
+        story = story or others
+        if f.get("few") and not others and not _known(f, s) and _its_story(cfg, f, s, fetch, asked, 2)[0] is not True:
             continue
         if unseen and not story:                         # one you don't have must surely be the show's
             continue
@@ -838,7 +857,8 @@ def look(cfg, queue=None, show: str = "", film: str = "", fetch=None, missing: b
                 continue
             story = False
         out.append(_found(f, s, (place, sure, seasons), missing=unseen, there=there, story=story, certain=certain,
-                          says="" if certain or story is False else _says(f, s, asked)))
+                          says="" if certain or story is False else " ".join(
+                              t for t in (NEW_ACTORS if others else "", _says(f, s, asked)) if t)))
     if not show and not film:                            # those you put in a show yourself
         have = {_pair(f.film, f.year, f.show) for f in out}
         out += [Found(a["film"], a.get("year"), a["show"], a.get("show_year"), Place(**a["place"]), True, story=True)
