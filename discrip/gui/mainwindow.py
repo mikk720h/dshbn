@@ -2106,11 +2106,13 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         elif not self._disc_plans:
             menu.addAction("Add to the queue").triggered.connect(lambda: self._add_title(title))
         else:
-            menu.addAction("Add to the queue as an extra").triggered.connect(lambda: self._add_title(title))
+            menu.addAction("Add to the queue as an extra of this season").triggered.connect(lambda: self._add_title(title))
+            menu.addAction("Add to the queue as an extra of the whole show").triggered.connect(
+                lambda: self._add_title(title, whole_show=True))
             menu.addAction("Add to the queue as an episode…").triggered.connect(
                 lambda: self._add_title(title, as_episode=True))
 
-    def _add_title(self, title, as_episode: bool = False) -> None:
+    def _add_title(self, title, as_episode: bool = False, whole_show: bool = False) -> None:
         """Rip `title` too, when the disc's own titles are done."""
         adds, plans = self._add_titles, self._disc_plans
         episode, season = None, 1
@@ -2125,7 +2127,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         if adds is None or adds is not self._add_titles or not self._can_add_titles():      # it ended meanwhile
             added = False
         elif plans:
-            added = adds.add_to_series(plans, title, season, episode)
+            added = adds.add_to_series(plans, title, season, episode, whole_show)
         else:
             added = adds.add_film_title(title)
         if added:
@@ -3936,13 +3938,15 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
             [job.id] if job.status == PENDING else [])
         top.setEnabled(bool(waiting))
         ren = menu.addAction("Rename…")
-        as_extra = menu.addAction("It's an extra…")
+        as_extra = menu.addAction("It's an extra of this season…")
         as_extra.setToolTip("This isn't an episode but a bonus feature: give it a name, and it goes in the season's Extras "
-                            "folder, where Jellyfin shows it as one")
+                            "folder, where Jellyfin shows it with that season only")
+        for_show = menu.addAction("It's an extra of the whole show…")
+        for_show.setToolTip("The same, but Jellyfin shows it with the show itself, not with one season")
         as_cut = menu.addAction("It's another cut of an episode…")
         as_cut.setToolTip("An alternative ending or a longer version: it gets the episode's number and name, with the "
                           "version after it")
-        for a in (as_extra, as_cut):
+        for a in (as_extra, for_show, as_cut):
             a.setVisible(job.kind == "episode")
             a.setEnabled(can_mark(job))
         undo = menu.addAction("Undo rename") if can_undo_rename(job) else None
@@ -3974,8 +3978,8 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         chosen = menu.exec(self.queue_table.viewport().mapToGlobal(pos))
         if chosen is ren:
             self.rename_job(job)
-        elif chosen in (as_extra, as_cut):
-            self.mark_job(job, cut=chosen is as_cut)
+        elif chosen in (as_extra, for_show, as_cut):
+            self.mark_job(job, cut=chosen is as_cut, whole_show=chosen is for_show)
         elif chosen is top:
             self.move_to_top(waiting)
         elif undo is not None and chosen is undo:
@@ -4919,7 +4923,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
             QMessageBox.warning(self, "Not renamed", str(exc))
         self.refresh_queue()
 
-    def mark_job(self, job, cut: bool = False) -> None:
+    def mark_job(self, job, cut: bool = False, whole_show: bool = False) -> None:
         """An episode in the queue that is an extra, or another version of an episode."""
         from discrip.gui.dialogs import CutDialog
         from discrip.jobqueue import cut_name, mark_job
@@ -4937,13 +4941,13 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
                 return
             kind, name = "cut", cut_name(self.queue, job, *d.answer(), self.cfg.series.naming)
         else:
-            start = f"Season {season} extra" if season is not None else ""
-            text, ok = QInputDialog.getText(self, "It's an extra", "What is it called?", text=start)
+            start = f"Season {season} extra" if season is not None and not whole_show else ""
+            text, ok = QInputDialog.getText(self, "An extra of the whole show" if whole_show else "It's an extra", "What is it called?", text=start)
             if not ok or not text.strip():
                 return
             kind, name = "extra", text
         try:
-            log.info("%s", mark_job(self.queue, job, kind, name))
+            log.info("%s", mark_job(self.queue, job, kind, name, whole_show))
         except (ValueError, OSError) as exc:
             QMessageBox.warning(self, "Not changed", str(exc))
         self.refresh_queue()
@@ -5783,7 +5787,8 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
                 t = Title(e["title_id"], {AP_DURATION: f"{d // 3600}:{d % 3600 // 60:02d}:{d % 60:02d}",
                                           AP_SOURCE_FILE: e["source_file"]})
                 plans.append(series.EpisodePlan(t, True, e["season"], e["episode"], e.get("episode_title", ""),
-                                                e.get("kind", "episode"), "unattended rip"))
+                                                e.get("kind", "episode"), "unattended rip",
+                                                whole_show=bool(e.get("whole_show"))))
             dlg = EpisodeReviewDialog(plans, s.show, self.cfg.series.naming, series.first_number(plans, 1), s, self,
                                       self.cfg.state_dir)
             dlg.setWindowTitle(f"Review {entry.get('label', '')}")

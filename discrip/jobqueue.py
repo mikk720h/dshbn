@@ -477,7 +477,8 @@ def undo_rename(queue: EncodeQueue, job: Job) -> str:
         raise ValueError("There is no rename to undo")
     old, label, new = job.renamed[:3]
     was, now = Path(old).parent, Path(new).parent
-    levels = len(now.relative_to(was).parts) if now.is_relative_to(was) else 1      # the folders made for it go again
+    # the folders made for it go again, when they are empty
+    levels = 0 if was == now else len(now.relative_to(was).parts) if now.is_relative_to(was) else 1
     said = move_output(queue, job, Path(old), label=label, cleanup_levels=levels)
     if job.dst != old:
         raise ValueError(said)                 # another file has the old name now
@@ -490,8 +491,9 @@ def can_mark(job: Job) -> bool:
     return job.kind == "episode" and job.status != RUNNING and not job.review
 
 
-def mark_job(queue: EncodeQueue, job: Job, kind: str, name: str) -> str:
-    """An episode that turns out to be an extra (kind "extra": its file goes in Extras as `name`), or another version of
+def mark_job(queue: EncodeQueue, job: Job, kind: str, name: str, whole_show: bool = False) -> str:
+    """An episode that turns out to be an extra (kind "extra": its file goes in its season's Extras as `name`, or
+    in the show's with whole_show), or another version of
     an episode ("cut": it is called `name`, which has the episode's number). Undo rename takes it back."""
     from discrip.naming import safe_name
     name = safe_name(name.strip())
@@ -501,8 +503,10 @@ def mark_job(queue: EncodeQueue, job: Job, kind: str, name: str) -> str:
     folder = old.parent
     if kind == "extra":                         # as series.episode_path: in its season's folder, so only that shows it
         from discrip.series import file_episodes
-        code = file_episodes(old.name)
-        if code and not re.match(r"(?i)season\s*\d+$", folder.name):
+        code, in_season = file_episodes(old.name), re.match(r"(?i)season\s*\d+$", folder.name)
+        if whole_show:
+            folder = folder.parent if in_season else folder
+        elif code and not in_season:
             folder = folder / f"Season {code[0]:02d}"
         folder = folder / "Extras"
     new = folder / f"{name}{old.suffix}"

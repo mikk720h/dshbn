@@ -602,7 +602,8 @@ def _series_review(cfg, store) -> int:
             t = Title(e["title_id"], {AP_DURATION: f"{d // 3600}:{d % 3600 // 60:02d}:{d % 60:02d}",
                                       AP_SOURCE_FILE: e["source_file"]})
             plans.append(series.EpisodePlan(t, True, e["season"], e["episode"], e.get("episode_title", ""),
-                                            e.get("kind", "episode"), "unattended rip"))
+                                            e.get("kind", "episode"), "unattended rip",
+                                            whole_show=bool(e.get("whole_show"))))
         log.info("Disc '%s'", entry.get("label", entry["disc_key"]))
         first = series.first_number(plans, sess.next_episode)
         ok = cliui.review_episodes(plans, sess.show, cfg.series.naming, first, sess)

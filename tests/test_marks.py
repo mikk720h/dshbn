@@ -6,7 +6,7 @@ from unittest import mock
 
 from discrip import duplicates, pipeline, series
 from discrip.jobqueue import DONE, HELD, RUNNING, EncodeQueue, Job, can_mark, can_undo_rename, cut_name, mark_job, undo_rename
-from tests.helpers import make_title
+from tests.helpers import make_config, make_title
 from tests.test_gui import HAVE_QT
 from tests.test_pipeline import SERIES_DISC, Base, ScriptedUI
 
@@ -38,6 +38,17 @@ class MarkTests(unittest.TestCase):
         series.undo_mark(p, p[0])
         series.undo_mark(p, p[1])
         self.assertEqual([(x.kind, x.episode, x.episode_title) for x in p], [("episode", n, "") for n in (1, 2, 3, 5)])
+
+    def test_an_extra_of_the_whole_show(self):
+        p = plans_for(1, 2, 3)
+        series.mark_extra(p, p[1], True)
+        self.assertEqual((p[1].whole_show, p[1].episode_title, p[2].episode), (True, "Extra 1", 2))
+        cfg = make_config(Path("/tmp"), series={"season_folders": True})
+        self.assertEqual(series.episode_path(cfg, "HIMYM", p[1], "mkv").parts[-3:], ("HIMYM", "Extras", "Extra 1.mkv"))
+        entry = pipeline._plan_entry(p[1])
+        self.assertTrue(entry["whole_show"])
+        series.undo_mark(p, p[1])
+        self.assertEqual((p[1].kind, p[1].whole_show, p[1].episode, p[2].episode), ("episode", False, 2, 3))
 
     def test_numbers_that_came_with_names_stay(self):
         p = plans_for(1, 2, 3, title_from="thediscdb", episode_title="Name")
@@ -137,6 +148,15 @@ class QueueTests(Base):
         undo_rename(q, j)
         self.assertEqual((j.kind, j.dst, Path(old).is_file(), new.parent.parent.exists()), ("episode", old, True, False))
 
+    def test_extra_of_the_whole_show_and_back(self):
+        j = self.file("S9.E24 ∙ No Such")
+        old = j.dst
+        mark_job(self.queue, j, "extra", "Gag Reel", whole_show=True)
+        new = self.dir / "TV" / "HIMYM" / "Extras" / "Gag Reel.mkv"
+        self.assertEqual((j.dst, new.is_file()), (str(new), True))
+        undo_rename(self.queue, j)
+        self.assertEqual((j.dst, Path(old).is_file(), new.parent.exists()), (old, True, False))
+
     def test_cut_gets_the_episodes_name(self):
         self.file("S9.E23 ∙ Last Forever")
         j = self.file("S9.E24 ∙ No Such")
@@ -191,7 +211,11 @@ class WindowTests(unittest.TestCase):
         d.tree.topLevelItem(0).setSelected(True)
         d.extra_btn.click()
         self.assertEqual([p.episode for p in d.plans], [None, 21, 22, 23])
+        self.assertEqual(d.tree.topLevelItem(0).text(d.COL_NAME), "Season 09/Extras/Season 9 extra 1")
+        d.show_extra_btn.click()                                 # the wrong one pressed: the other puts it right
         self.assertEqual(d.tree.topLevelItem(0).text(d.COL_NAME), "Extras/Season 9 extra 1")
+        self.assertEqual((d.extra_btn.isEnabled(), d.show_extra_btn.isEnabled()), (True, False))
+        self.assertEqual([p.episode for p in d.plans], [None, 21, 22, 23])
         self.assertFalse(d.unmark_btn.isHidden())
         d.tree.clearSelection()
         d.tree.topLevelItem(3).setSelected(True)

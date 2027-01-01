@@ -31,8 +31,9 @@ class AddTitles:
         """An extra of the film. False: too late, the rip is over."""
         return self._add(Added(title))
 
-    def add_to_series(self, plans: list, title, season: int, episode: int | None = None) -> bool:
-        """As episode `episode`, or as an extra (None). `plans` is the rip's own list: its plan changes at once,
+    def add_to_series(self, plans: list, title, season: int, episode: int | None = None,
+                      whole_show: bool = False) -> bool:
+        """As episode `episode`, or as an extra (None; of the whole show or its season). `plans` is the rip's own list: its plan changes at once,
         so the window shows the title as waiting. False: too late, the rip is over."""
         plan = next((p for p in plans if p.title.id == title.id), None)
         before = dict(vars(plan)) if plan is not None else None
@@ -49,7 +50,7 @@ class AddTitles:
                 if new.kind != "episode" or new.episode != episode:
                     new.episode_title, new.title_from = "", ""
                 new.kind, new.season, new.episode = "episode", season, episode
-            new.episode_last, new.note = None, "added by you"
+            new.episode_last, new.note, new.whole_show = None, "added by you", whole_show
             new.added, new.include = self._count, True
             if plan is None:
                 plans.append(new)

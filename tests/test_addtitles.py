@@ -193,7 +193,7 @@ class MenuTests(unittest.TestCase):
         self.assertTrue(self.status("t01").startswith("Ripping"))
         self.menu("t00")["Take it out of the queue again"].trigger()
         self.assertEqual(self.status("t00"), "left out")
-        self.menu("t00")["Add to the queue as an extra"].trigger()
+        self.menu("t00")["Add to the queue as an extra of this season"].trigger()
         self.assertEqual(plans[0].kind, "extra")
 
     def test_film(self):

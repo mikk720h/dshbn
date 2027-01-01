@@ -2062,7 +2062,7 @@ def _plan_entry(plan) -> dict:
     """A title's plan as kept with the disc (known discs, titles skipped for now)."""
     return {"source_file": plan.title.source_file, "duration": plan.title.duration, "season": plan.season,
             "episode": plan.episode, "episode_last": plan.episode_last, "episode_title": plan.episode_title,
-            "kind": plan.kind}
+            "kind": plan.kind, "whole_show": plan.whole_show}
 
 
 def _skipped_plans(sc, entries, parts: dict | None = None) -> list | None:
@@ -2077,7 +2077,8 @@ def _skipped_plans(sc, entries, parts: dict | None = None) -> list | None:
             return None
         plans.append(series.EpisodePlan(t, True, e["season"], e.get("episode"), e.get("episode_title", ""),
                                         e.get("kind", "episode"), "skipped for now last time",
-                                        "user" if e.get("episode_title") else "", episode_last=e.get("episode_last")))
+                                        "user" if e.get("episode_title") else "", episode_last=e.get("episode_last"),
+                                        whole_show=bool(e.get("whole_show"))))
     return plans or None
 
 
@@ -2096,7 +2097,8 @@ def _known_episode_plans(cfg, sc, parts: dict | None = None) -> list | None:
         plans.append(series.EpisodePlan(t, True, e["season"], e.get("episode"), title,
                                         e.get("kind", "episode"), "known disc",
                                         "known" if wrong else "user" if title else "",
-                                        episode_last=e.get("episode_last")))
+                                        episode_last=e.get("episode_last"), whole_show=bool(e.get("whole_show"))))
+    series.specials_as_extras(plans, cfg.series, entry.get("season") or 0)      # remembered by an older DiscRip
     return plans
 
 
@@ -2666,7 +2668,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
                                        "duration": plan.title.duration, "season": plan.season,
                                        "episode": plan.episode, "episode_last": plan.episode_last,
                                        "episode_title": plan.episode_title,
-                                       "kind": plan.kind, "job_id": job.id, "raw": str(raw)})
+                                       "kind": plan.kind, "whole_show": plan.whole_show, "job_id": job.id, "raw": str(raw)})
 
     _forget_at_once(sc)
     todo = [p for p in todo if not any(p is q for q in failed)]
@@ -2705,7 +2707,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
     else:
         known_discs = KnownDiscs(cfg.state_dir / "known_discs.json")
         episodes = [{k: e.get(k) for k in ("source_file", "duration", "season", "episode", "episode_last",
-                                           "episode_title", "kind")} for e in pending_entry["plans"]]
+                                           "episode_title", "kind", "whole_show")} for e in pending_entry["plans"]]
         have_already = {e["source_file"] for e in episodes}
         episodes = [_plan_entry(p) for p in resumed if p.title.source_file not in have_already] + episodes
         if again_plans or gaps:                      # the rest of the disc was ripped last time: kept
@@ -3001,7 +3003,7 @@ def apply_review(cfg: Config, queue: EncodeQueue, session: series.Session, entry
             "name": session.show, "season": session.season,
             "episodes": [{"source_file": p.title.source_file, "duration": p.title.duration, "season": p.season,
                           "episode": p.episode, "episode_last": p.episode_last, "episode_title": p.episode_title,
-                          "kind": p.kind}
+                          "kind": p.kind, "whole_show": p.whole_show}
                          for p in plans if p.include]})
     staging = series.staging_dir(cfg, session.show, session.season, *_ids(session))
     show_folder = series.show_dir(cfg, session.show, *_ids(session))

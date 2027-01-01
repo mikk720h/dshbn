@@ -616,6 +616,7 @@ class EpisodePlan:
     suggested: str = ""
     suggest_ok: bool = False          # TMDB and IMDb agree on it
     looked_up: bool = False
+    whole_show: bool = False          # an extra of the whole show, not of its season only
     added: int = 0                    # added by you while the disc ripped: 1 = the first one (addtitles)
 
     @property
@@ -1149,13 +1150,13 @@ def _expand_parts(plans: list[EpisodePlan], parts: dict, sc: SeriesConfig, seaso
     return out
 
 
-def _specials_as_extras(plans: list[EpisodePlan], sc: SeriesConfig, season: int) -> None:
+def specials_as_extras(plans: list[EpisodePlan], sc: SeriesConfig, season: int) -> None:
     """TheDiscDB counts a bonus film as an episode of season 0 (Lost season 6: "New Man in Charge", 12 min, S0E16).
     One far shorter than an episode is an extra of this season. It is ripped, as it was; one of an episode's
     length (a Christmas special) stays an episode."""
     eps = [p for p in plans if p.kind == "episode"]
     usual = sorted(full_length(p.title) for p in eps if p.season)
-    if not usual:
+    if not usual or not season:
         return
     limit = min(sc.min_episode_seconds, 0.6 * usual[len(usual) // 2])
     for p in eps:
@@ -1189,7 +1190,7 @@ def _plan_titles(info: DiscInfo, sc: SeriesConfig, season: int, first_episode: i
                 plans.append(EpisodePlan(t, sc.rip_extras, dt_season, None, dt.item_title, "extra",
                                          "TheDiscDB extra", "thediscdb"))
         if any(p.kind == "episode" for p in plans):
-            _specials_as_extras(plans, sc, season)
+            specials_as_extras(plans, sc, season)
             plans.sort(key=lambda p: (p.kind != "episode", p.season, p.episode or 0, _playlist_order(p.title)))
             return plans, "thediscdb"
         if films_disc(db):
@@ -1434,7 +1435,7 @@ def validate_plan(plans: list[EpisodePlan]) -> list[str]:
     names: dict[tuple, int] = {}
     for p in plans:                             # two files can't have one name: the second would replace the first
         if p.include and p.kind in ("extra", "cut") and p.episode_title:
-            key = (p.kind, p.season, p.episode if p.kind == "cut" else None, p.episode_title.casefold())
+            key = (p.kind, None if p.whole_show else p.season, p.episode if p.kind == "cut" else None, p.episode_title.casefold())
             if key in names:
                 problems.append(f"titles {names[key]} and {p.title.id} are both called \"{p.episode_title}\"")
             names[key] = p.title.id
@@ -1477,21 +1478,27 @@ def _remember(plans: list[EpisodePlan], plan: EpisodePlan) -> None:
     """Keep what the title was, so undo_mark can put it back."""
     if getattr(plan, "was", None) is None:
         was = {k: getattr(plan, k) for k in ("kind", "include", "episode", "episode_last", "episode_title",
-                                             "title_from", "note")}
+                                             "title_from", "note", "whole_show")}
         plan.was = (was, _close_gap(plans, plan), len(plan.numbers))
 
 
-def mark_extra(plans: list[EpisodePlan], plan: EpisodePlan) -> None:
+def mark_extra(plans: list[EpisodePlan], plan: EpisodePlan, whole_show: bool = False) -> None:
     """You say this title is a bonus feature: it is ripped into Extras, and the episodes after it move down. A name you
-    typed or TheDiscDB gave stays; the name of an episode doesn't, as it isn't that one."""
+    typed or TheDiscDB gave stays; the name of an episode doesn't, as it isn't that one. whole_show: Jellyfin shows it
+    with the show, not only with its season."""
+    if plan.kind == "extra" and getattr(plan, "was", None) is not None:       # only where it belongs changes
+        plan.whole_show = whole_show
+        return
     named = plan.episode_title if plan.title_from in ("user", "thediscdb") and plan.kind != "cut" else ""
     _remember(plans, plan)
     taken = {p.episode_title.casefold() for p in plans if p is not plan and p.kind == "extra"}
     n = 1
-    while (name := f"Season {plan.season} extra {n}").casefold() in taken:
+    start = "Extra" if whole_show else f"Season {plan.season} extra"
+    while (name := f"{start} {n}").casefold() in taken:
         n += 1
     plan.kind, plan.include, plan.episode, plan.episode_last = "extra", True, None, None
     plan.episode_title, plan.title_from, plan.note = named or name, "user", "an extra (you said)"
+    plan.whole_show = whole_show
 
 
 def mark_cut(plans: list[EpisodePlan], plan: EpisodePlan, episode: int, version: str, titles: dict | None = None) -> None:
@@ -1783,7 +1790,9 @@ def episode_path(cfg: Config, show: str, plan: EpisodePlan, ext: str, year: int 
     season_dir_ = season_dir(cfg, show, plan.season, year, tmdb_id, imdb_id)
     if plan.kind == "extra":
         name = plan.episode_title or f"{plan.title.source_file or 'title'} {plan.title.id}"
-        if not cfg.series.season_folders:         # only its season shows it: Jellyfin goes by this folder
+        if plan.whole_show:
+            season_dir_ = show_dir(cfg, show, year, tmdb_id, imdb_id)
+        elif not cfg.series.season_folders:       # only its season shows it: Jellyfin goes by this folder
             season_dir_ = season_dir_ / f"Season {plan.season:02d}"
         return season_dir_ / "Extras" / f"{safe_name(name)}.{ext}"
     title = plan.episode_title

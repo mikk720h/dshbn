@@ -372,12 +372,17 @@ class EpisodeReviewDialog(QDialog):
         lay.addLayout(row)
         row = QHBoxLayout()
         row.addWidget(QLabel("Not an episode?"))
-        self.extra_btn = QPushButton("It's an extra")
+        self.extra_btn = QPushButton("Extra of this season")
         self.extra_btn.setToolTip("Select a title that isn't an episode but a bonus feature, and press this. It goes in "
                                   "the season's Extras folder, and the episodes after it move down a number. Type its "
                                   "name, or keep the one it gets")
-        self.extra_btn.clicked.connect(self._mark_extra)
+        self.extra_btn.clicked.connect(lambda: self._mark_extra())
         row.addWidget(self.extra_btn)
+        self.show_extra_btn = QPushButton("Extra of the whole show")
+        self.show_extra_btn.setToolTip("The same, but it goes in the show's own Extras folder: Jellyfin shows it with the "
+                                       "show itself, not with one season. Also changes an extra of this season into one")
+        self.show_extra_btn.clicked.connect(lambda: self._mark_extra(True))
+        row.addWidget(self.show_extra_btn)
         self.cut_btn = QPushButton("Another cut of an episode…")
         self.cut_btn.setToolTip("Select a title that is an alternative ending or a longer version of an episode, and "
                                 "press this. It gets that episode's number and name, with the version after it")
@@ -564,7 +569,9 @@ class EpisodeReviewDialog(QDialog):
 
     def _mark_state(self):
         picked = self._picked_plans()
-        self.extra_btn.setEnabled(any(getattr(p, "was", None) is None for p in picked))
+        free = [p for p in picked if getattr(p, "was", None) is None or p.kind == "extra"]
+        self.extra_btn.setEnabled(any(getattr(p, "was", None) is None or p.whole_show for p in free))
+        self.show_extra_btn.setEnabled(any(getattr(p, "was", None) is None or not p.whole_show for p in free))
         self.cut_btn.setEnabled(len(picked) == 1 and getattr(picked[0], "was", None) is None)
         self.unmark_btn.setVisible(any(getattr(p, "was", None) is not None for p in picked))
 
@@ -576,11 +583,11 @@ class EpisodeReviewDialog(QDialog):
             it.setSelected(any(it.data(0, Qt.UserRole) is p for p in picked))
         self._mark_state()
 
-    def _mark_extra(self):
+    def _mark_extra(self, whole_show: bool = False):
         self._read_back()
-        picked = [p for p in self._picked_plans() if getattr(p, "was", None) is None]
+        picked = [p for p in self._picked_plans() if getattr(p, "was", None) is None or p.kind == "extra"]
         for p in picked:
-            series.mark_extra(self.plans, p)
+            series.mark_extra(self.plans, p, whole_show)
         self._show_marked(picked)
         if len(picked) == 1:                             # its name is ready to type over
             it = self.tree.topLevelItem(self.plans.index(picked[0]))
@@ -629,7 +636,8 @@ class EpisodeReviewDialog(QDialog):
                 it.setText(self.COL_NAME, series.episode_name(self.naming, self.show_name, p.season, p.episode,
                                                              p.episode_title, p.episode_last))
             else:
-                it.setText(self.COL_NAME, f"Extras/{p.episode_title}" if p.kind == "extra" and p.include
+                where = "Extras" if p.whole_show else f"Season {p.season:02d}/Extras"
+                it.setText(self.COL_NAME, f"{where}/{p.episode_title}" if p.kind == "extra" and p.include
                            and p.episode_title else "")
         self._filling = False
         self._mark_season()
