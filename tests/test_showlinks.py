@@ -229,12 +229,22 @@ class NotHad(Base):
         got = {"movie/5": {"release_date": "2001-02-03"}, "tv/1/season/2": {"episodes": [{"air_date": "2001-02-03"}]}}
         got["tv/1/season/2"]["episodes"].append({"name": "The Loner", "air_date": "2001-09-01"})
         got["movie/6"] = {"release_date": "2002-01-01"}
-        known = lambda name, n: showlinks._an_episode(self.cfg, item(name, 2001, n), {"name": "Beck", "tmdb": 1}, None, got)
+        about = {}
+        known = lambda name, n: showlinks._an_episode(self.cfg, item(name, 2001, n), {"name": "Beck", "tmdb": 1}, None, {**got, "tv/1": about})
         self.assertEqual([known("Beck", 5), known("Beck", 6), known("Beck 12 - The Loner", 6)], [True, False, True])
         got["movie/6"]["release_date"] = "2010-01-01"                 # years later: only the same name
         self.assertFalse(known("Beck 12 - The Loner", 6))
         got["tv/1/season/2"]["episodes"][0]["runtime"] = 24           # One Piece's weekly episode, the day a film came out
+        self.assertTrue(known("The Broken Ear", 5))                    # Tintin's episodes are short too
+        about |= {"original_language": "ja", "genres": [{"id": 16}]}
         self.assertFalse(known("Chopper's Kingdom", 5))
+
+    def test_not_a_film(self):
+        its = show("RWBY", 2012, 1)
+        for name, about, want in (("RWBY: Volume 1", {}, True), ("RWBY: Party", {"runtime": 7}, True), ("RWBY: Film", {"runtime": 80}, False),
+                                  ("RWBY: Look Back", {"runtime": 60, "genres": [{"id": 99}]}, True)):
+            self.assertEqual(showlinks._not_a_film(item(name, 2013), its, about), want, name)
+        self.assertFalse(showlinks._known(item("Sex and the City: Fergie in the Studio", 2008), show("Sex and the City", 1998)))
 
     def test_a_new_film_has_few_votes(self):
         """Two of the show's actors in their own roles tell it from a fan film. More than one page is read."""

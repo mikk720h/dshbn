@@ -29,7 +29,9 @@ DIRECTLY = 5                       # years: a film this soon after a season came
 VOTES = 20                         # a film TMDB's users hardly know isn't asked about
 _lock = threading.RLock()
 
-ANIMATION = 16                     # TMDB's number for the genre
+ANIMATION, DOCUMENTARY = 16, 99    # TMDB's numbers for the genres
+SHORT = 40                         # minutes: less is a short or a making-of, not a film
+RECAP = re.compile(r"\bvolume \d|\bspecial edition\b", re.I)          # the show's own episodes again
 MANY = 4                           # a show with so many films: each is a story of its own (Justice League)
 
 # The same people in a film don't make it a part of the show: it must carry on or finish the show's story, and that can only
@@ -82,9 +84,12 @@ MAYBE = (
     ("Pyrus på pletten", 2000, "Pyrus: Alletiders julemand", 1997, SEASON, 1),
     ("Rejseholdet: Det første mord", 2025, "Rejseholdet", 2000, SEASON, 4, 1387190),
     ("Red vs. Blue: Restoration", 2024, "Red vs. Blue", 2003, None, 0, 1266068),
+    ("Sherlock: Many Happy Returns", 2013, "Sherlock", 2010, SEASON, 2),
+    ("Sherlock: The Abominable Bride", 2016, "Sherlock", 2010, SEASON, 3),
     ("Roots: The Gift", 1988, "Roots", 1977, SEASON, 1, 88655),
     ("Mater and the Ghostlight", 2006, "Mater's Tall Tales", 2006, START, 1),
     ("Dragon Ball: Sleeping Princess in Devil's Castle", 1987, "Dragon Ball", 1986, None, 0, 39145),
+    ("Dragon Ball GT: A Hero's Legacy", 1997, "Dragon Ball GT", 1996, None, 0),
     ("Dragon Ball Super: Broly", 2018, "Dragon Ball Super", 2015, None, 0, 503314),
     ("Dragon Ball Super: Super Hero", 2022, "Dragon Ball Super", 2015, None, 0),
     *((f"Code Geass: Akito the Exiled {n}: {name}", year, "Code Geass: Lelouch of the Rebellion", 2006, SEASON, 2, tmdb)
@@ -254,7 +259,8 @@ def _is(film: dict, entry: tuple) -> bool:
     if film.get("year") and abs(film["year"] - year) > 1:
         return False
     its = _plain(name)                                   # "Oskar og Josefine - Heksen fra nutiden" too
-    return any(n == its or len(its) > 2 and n[:len(its)] == its for n in map(_plain, _names(film)))
+    longer = len(its) > 2 and words(name) != words(entry[2])        # not Sex and the City: Fergie in the Studio
+    return any(n == its or longer and n[:len(its)] == its for n in map(_plain, _names(film)))
 
 
 def _known(film: dict, show: dict, films: tuple | None = None) -> tuple | None:
@@ -508,13 +514,13 @@ def _an_episode(cfg, film: dict, show: dict, fetch, asked: dict, stop=lambda: Fa
     _ahead(cfg, {f"{its}/season/{s['season_number']}" for s in asked.get(its, {}).get("seasons") or [] if s.get("season_number")},
            fetch, asked, stop)
     day = asked.get(f"movie/{film.get('tmdb')}", {}).get("release_date")
-    title = [" ".join(words(n)) for n in _names(film)]
+    title, weekly = [" ".join(words(n)) for n in _names(film)], _anime(asked.get(its, {}))
     for path, got in asked.items():
         for e in (got.get("episodes") or []) if path.startswith(f"{its}/season/") else []:
             name = words("x " + (e.get("name") or ""))[1:]       # with its "the"
             near = day and abs(int(day[:4]) - int((e.get("air_date") or "0")[:4])) <= 1      # First Contact is an episode's name too
             # One Piece is shown every week: another episode came the same day as the film
-            if day and e.get("air_date") == day and (e.get("runtime") or 60) >= 40 or near and len(name) > 1 and name != ["the", "movie"] and any(n.endswith(" ".join(name)) for n in title):
+            if day and e.get("air_date") == day and (not weekly or (e.get("runtime") or 60) >= SHORT) or near and len(name) > 1 and name != ["the", "movie"] and any(n.endswith(" ".join(name)) for n in title):
                 return True
     return False
 
@@ -583,20 +589,28 @@ def _with_episodes(cfg, queue, shows: list[dict], own: list[dict]) -> list[dict]
 def not_had(cfg, shows: list[dict], films: list[dict], fetch=None, stop=lambda: False) -> list[dict]:
     """Films of these shows that you don't have. TMDB has no list of a show's films, so it is asked for films with the
     show's name; few-voted ones (a making-of, a fan film) are left out. Those DiscRip knows are added."""
-    out, known = [], []
+    searched, known = [], []
     for s in shows:
         if left_alone(s["name"]) or stop():
             continue
         known += [item for name, year, _, _, _, _, *n in KNOWN + MAYBE for item in [{"name": name, "year": year, "tmdb": n[0] if n else None}] if _known(item, s)
                 and not any(h.get("year") and abs(h["year"] - year) <= 1 and (
                     _known(h, s) or any(_by_name(s["name"], n) for n in _names(h))) for h in films)]
-        for page in range(1, 4) if cfg.tmdb.api_key else ():             # Dragon Ball has more than one page
+        searched.append(s)
+
+    def search(s: dict) -> list[dict]:
+        found = []
+        for page in range(1, 4) if cfg.tmdb.api_key and not stop() else ():        # Dragon Ball has more than one page
             got = _tmdb(cfg.tmdb.api_key, "search/movie", fetch, query=s["name"], **({"page": page} if page > 1 else {}))
             hits = [f for f in (_film(h, True) for h in got.get("results") or [])
                     if f and (not f["few"] or any(_by_name(s["name"], n) for n in _names(f)))]
-            out += hits
+            found += hits
             if page >= (got.get("total_pages") or 1) or not any(_by_name(s["name"], n) for f in hits for n in _names(f)):
                 break
+        return found
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(6) as pool:
+        out = [f for found in pool.map(search, searched) for f in found]
     had, new = _merged(films), []
     for f in out + known:
         if any(f is k for k in known) and any(h["year"] == f["year"] and _plain(f["name"])[:len(_plain(h["name"]))]
@@ -614,20 +628,33 @@ def _genres(about: dict) -> set:
     return {g.get("id") for g in about.get("genres") or []}
 
 
+def _anime(about: dict) -> bool:
+    return about.get("original_language") == "ja" and ANIMATION in _genres(about)
+
+
+def _not_a_film(film: dict, show: dict, about: dict) -> bool:
+    """A short, a making-of or the show's episodes again, among those you don't have. Not for one on DiscRip's lists."""
+    return not _known(film, show) and (
+        0 < (about.get("runtime") or 0) < SHORT or DOCUMENTARY in _genres(about) or bool(RECAP.search(film["name"]))
+        or bool(film.get("few")) and any(words(a) == words(b) for a in _names(film) for b in _names(show)))
+
+
 def _on_its_own(cfg, film: dict, show: dict, films: list[dict], fetch, asked: dict, count: dict) -> bool:
     """A story of its own, with the show's people: one of many films of the show, or from years after it ended. The films
     of an anime are a fun pause all the same, and are asked about; only one with real people isn't the anime's."""
-    its = asked.get(f"tv/{show.get('tmdb')}", {})
-    if its.get("original_language") == "ja" and ANIMATION in _genres(its):
+    if _anime(asked.get(f"tv/{show.get('tmdb')}", {})):
         genres = _genres(asked.get(f"movie/{film.get('tmdb')}", {}))
         return bool(genres) and ANIMATION not in genres
     last = str(asked.get(f"tv/{show.get('tmdb')}", {}).get("last_air_date") or "")[:4]
     if last.isdigit() and film.get("year") and film["year"] - int(last) > DIRECTLY:
         return True
     if id(show) not in count:
-        every = _merged(films, not_had(cfg, [show], films, fetch))
-        count[id(show)] = sum(any(_by_name(a, b) for a in _names(show) for b in _names(f)) and not _known(f, show)
-                              and not (f.get("year") and show.get("year") and f["year"] < show["year"] - 1) for f in every)
+        every = [f for f in _merged(films, not_had(cfg, [show], films, fetch))
+                 if any(_by_name(a, b) for a in _names(show) for b in _names(f)) and not _known(f, show)
+                 and not (f.get("year") and show.get("year") and f["year"] < show["year"] - 1)]
+        _ask_ahead(cfg, [(f, show) for f in every], fetch, asked, lambda: False)
+        count[id(show)] = sum(_its_story(cfg, f, show, fetch, asked)[0] is not False
+                              and not _not_a_film(f, show, asked.get(f"movie/{f.get('tmdb')}", {})) for f in every)
     return count[id(show)] >= MANY
 
 
@@ -695,7 +722,7 @@ def look(cfg, queue=None, show: str = "", film: str = "", fetch=None, missing: b
         there, surely = _an_own_episode(f, s, 60 * (asked.get(f"movie/{f.get('tmdb')}", {}).get("runtime") or 0))
         if surely:
             continue
-        if unseen and _an_episode(cfg, f, s, fetch, asked, stop):
+        if unseen and (_not_a_film(f, s, asked.get(f"movie/{f.get('tmdb')}", {})) or _an_episode(cfg, f, s, fetch, asked, stop)):
             continue
         if story and not _known(f, s) and _on_its_own(cfg, f, s, films, fetch, asked, count):
             if unseen:
