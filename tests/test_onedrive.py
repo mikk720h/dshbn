@@ -91,6 +91,26 @@ class RealFileTests(unittest.TestCase):
             self.assertEqual(warnline.drop_warnings(self.tool, self.done), 0)
         self.assertEqual(subcheck.line_counts(self.tool, self.rip), {1: 500, 2: 300, 3: 200})        # as before
 
+    def test_dvd_subtitles_are_counted_by_the_index(self):
+        """Lost S06E14: 11 minutes of reading to count them, and the next files waited for it."""
+        from discrip import playlist
+        dvd = self.dir / "dvd.mkv"                       # written by ffmpeg's own library, as HandBrake does
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-i", str(self.done), "-map", "0", "-c:v", "copy", "-c:s", "dvdsub",
+                        str(dvd)], check=True)
+        with mock.patch.object(mkvsubs, "times", return_value=None):
+            slow = playlist.count_subtitles(self.tool, dvd)
+        playlist._COUNTED.clear()
+        with mock.patch.object(subcheck.proc, "capture", side_effect=self.no_extract(subcheck.proc.capture)):
+            fast = playlist.count_subtitles(self.tool, dvd)
+            self.assertEqual(subcheck.vobsub_counts(self.tool, dvd), {t.number: t.lines for t in fast})
+        self.assertEqual([(t.id, t.lang, t.codec, t.number) for t in fast],
+                         [(t.id, t.lang, t.codec, t.number) for t in slow])
+        for a, b in zip(fast, slow):
+            self.assertAlmostEqual(a.sample, b.sample, places=2)
+            self.assertIn(b.lines - a.lines, (0, 1))     # mkvextract adds the moment the last one goes away
+        self.assertGreater(min(t.lines for t in fast), 100)
+        self.assertIsNone(mkvsubs.times(self.rip, self.numbers))         # a rip is read as before
+
     def no_extract(self, real):
         def run(cmd, *a, **kw):
             self.assertNotIn("mkvextract", str(cmd[0]))

@@ -47,6 +47,8 @@ def status_tip(job, *, ahead: int = 0, disc_first: bool = False, paused: bool = 
         return "On hold: it waits for your answer before it goes on."
     if paused:
         return "Paused by you: press Resume to carry on."
+    if job.status == RUNNING and getattr(job, "step", None):
+        return ("Encoded. Now: " if job.stage else "Getting ready to encode. Now: ") + job.step.text
     if job.status == RUNNING:
         return {"encoded": "Encoded. Waiting to be checked.",
                 "checking": "Encoded. Checking that the file plays and has the right tracks.",
