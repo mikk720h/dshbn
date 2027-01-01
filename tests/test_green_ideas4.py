@@ -190,7 +190,7 @@ class RestartTests(unittest.TestCase):
                               DeleteValue=lambda k, n: store.pop(n))
         with mock.patch.dict(sys.modules, {"winreg": reg}), mock.patch.object(power.sys, "platform", "win32"):
             power.open_after_restart(True)
-            self.assertIn("Start DiscRip.bat", store["DiscRip"])
+            self.assertIn("Start DiscRip.bat", store[power.OPENS_AS])
             power.open_after_restart(False)
         self.assertEqual(store, {})
 
