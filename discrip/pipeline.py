@@ -795,14 +795,15 @@ def _rip_and_verify(cfg: Config, tools: Toolset, sc, title, raw_dir: Path, extra
         # stop before encoding if the rip is wrong (VerifyError propagates)
         p = verify_probe(raw, cfg.languages, tools.mkvmerge, tools.ffprobe, f"rip of title {title.id}",
                          title.duration, rip_tolerance(sc.kind, title.duration))
-    choice = tracks.check_against_file(choice, p.tracks if p else None)
+    found = p.tracks if p else None
+    choice = tracks.check_against_file(tracks.fit_forced(choice, title, cfg.languages, found), found)
     if choice and choice.by_lines:
         check_cancel(ui)
         choice = tracks.apply_line_counts(choice, *subtitle_evidence(cfg, tools, raw))
     if sc.kind == "dvd":
         check_cancel(ui)
         choice = tracks.drop_empty_subtitles(choice, subcheck.vobsub_counts(tools.mkvmerge, raw))
-    tracknames.mark_commentary(tools.mkvmerge, raw, tracks.kept_streams(title, cfg.languages))
+    tracknames.mark_commentary(tools.mkvmerge, raw, tracks.streams_in_file(title, cfg.languages, found))
     return raw, choice
 
 
@@ -924,11 +925,14 @@ def _rip_piece(cfg: Config, tools: Toolset, sc, part, todo, raw_dir: Path, extra
     waiting.discard(part.id)
     if whole is not None and not waiting:
         whole.unlink(missing_ok=True)       # every wanted piece is its own, checked file now
-    choice = tracks.check_against_file(choice, p.tracks if p else None)
+    found = p.tracks if p else None
+    if sc.kind != "dvd":                    # a DVD's subtitles were sorted out before the cut
+        choice = tracks.fit_forced(choice, part, cfg.languages, found)
+    choice = tracks.check_against_file(choice, found)
     if choice and choice.by_lines:
         choice = tracks.apply_line_counts(choice, *cut.get(("lines", part.parent_id), (None, None)))
     choice = tracks.drop_empty_subtitles(choice, cut.get(("pictures", part.parent_id)))
-    tracknames.mark_commentary(tools.mkvmerge, piece, tracks.kept_streams(part, cfg.languages))
+    tracknames.mark_commentary(tools.mkvmerge, piece, tracks.streams_in_file(part, cfg.languages, found))
     return piece, choice
 
 
@@ -1671,7 +1675,7 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
         rawdir.keep(raw)                      # finished: kept if the rip stops later
         job = Job(src=str(raw), dst=str(dst), preset_file=str(preset_file), disc_key=_disc_key(sc),
                   original_language=o["original"], title_tag=o["title_tag"],
-                  title_key=title_key(title), layout=tracks.layout_key(title, cfg.languages),
+                  title_key=title_key(title), layout=tracks.file_layout(choice, title, cfg.languages),
                   preset_name=preset_name, expected_duration=title.duration,
                   delete_raw=cfg.behavior.delete_raw_after_encode, label=dst.stem, kind="movie",
                   flag=o["flag"], extra_languages=list(opts.extra_languages), **_track_fields(choice),
@@ -2497,7 +2501,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
             skipped_plans.append(plan)
             continue
         if memory is not None and choice and choice.decided in ("lines", "timing", "ask") and choice.signature:
-            memory[choice.signature] = {"audio": choice.audio, "subtitles": choice.subtitles}
+            memory[choice.signature] = tracks.remembered(choice)
         result.ripped.append(raw)
         rawdir.keep(raw)                      # finished: kept if the rip stops later
         picked = opts.show_choice.take() if opts.show_choice else None
@@ -2520,7 +2524,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
             job = Job(src=str(raw), dst=str(dst), preset_file=str(film["preset_file"]),
                       preset_name=film["preset_name"], disc_key=key, title_key=title_key(plan.title),
                       original_language=film["original"], title_tag=film["title_tag"],
-                      layout=tracks.layout_key(plan.title, cfg.languages), expected_duration=plan.title.duration,
+                      layout=tracks.file_layout(choice, plan.title, cfg.languages), expected_duration=plan.title.duration,
                       delete_raw=cfg.behavior.delete_raw_after_encode, label=dst.stem, kind="movie",
                       flag=film["flag"], extra_languages=list(opts.extra_languages), **_track_fields(choice))
             if film["flag"]:
@@ -2537,7 +2541,7 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
             continue
         job = Job(src=str(raw), dst=str(dst), preset_file=str(preset_file), preset_name=preset_name,
                   disc_key=key, title_key=title_key(plan.title), original_language=session.original_language,
-                  title_tag=_episode_title_tag(session, plan), layout=tracks.layout_key(plan.title, cfg.languages),
+                  title_tag=_episode_title_tag(session, plan), layout=tracks.file_layout(choice, plan.title, cfg.languages),
                   expected_duration=plan.title.duration, delete_raw=cfg.behavior.delete_raw_after_encode,
                   label=f"{session.show} {plan.code}" + (f" {plan.episode_title}" if plan.episode_title else ""),
                   kind=plan.kind, review=key if hold else "", extra_languages=list(opts.extra_languages),

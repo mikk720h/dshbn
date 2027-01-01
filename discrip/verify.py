@@ -32,6 +32,7 @@ class Track:
     type: str       # video | audio | subtitle
     lang: str       # normalised ISO 639-2/B, "" if untagged
     codec: str = ""
+    forced: bool = False    # marked as forced, or MakeMKV's forced part of the track before it
 
 
 @dataclass
@@ -76,11 +77,16 @@ def probe_tracks(path: Path, mkvmerge: Tool | None, ffprobe: Tool | None) -> lis
 
 def parse_mkvmerge(data: dict) -> list[Track]:
     out = []
+    source = ""             # the disc's stream of the subtitle before: MakeMKV marks a forced part only by the same one
     for t in data.get("tracks", []):
         typ = {"subtitles": "subtitle"}.get(t.get("type", ""), t.get("type", ""))
         props = t.get("properties", {})
         lang = norm_lang(props.get("language") or props.get("language_ietf"))
-        out.append(Track(typ, "" if lang in UNTAGGED else lang, t.get("codec", "")))
+        forced = bool(props.get("forced_track")) or "forced only" in (props.get("track_name") or "").lower()
+        if typ == "subtitle":
+            before, source = source, str(props.get("tag_source_id") or "")
+            forced = forced or bool(source) and source == before
+        out.append(Track(typ, "" if lang in UNTAGGED else lang, t.get("codec", ""), forced))
     return out
 
 
@@ -91,7 +97,9 @@ def parse_ffprobe(data: dict) -> list[Track]:
         if typ == "attachment" or (typ == "video" and s.get("disposition", {}).get("attached_pic")):
             continue
         lang = norm_lang((s.get("tags") or {}).get("language"))
-        out.append(Track(typ, "" if lang in UNTAGGED else lang, s.get("codec_name", "")))
+        forced = bool((s.get("disposition") or {}).get("forced")) \
+            or "forced only" in ((s.get("tags") or {}).get("title") or "").lower()
+        out.append(Track(typ, "" if lang in UNTAGGED else lang, s.get("codec_name", ""), forced))
     return out
 
 

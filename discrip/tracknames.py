@@ -70,6 +70,7 @@ def audio_name(language: str, codec: str, channels=None) -> str:
 
 
 GENERIC_NAME = re.compile(r"^(surround|stereo|mono|dolby|digital|dts|truehd|atmos|aac|ac-?3|lpcm|pcm|hd|ma|"
+                          r"master|high|resolution|plus|khz|kbps|kb/s|bit|lossless|"
                           r"\d\.\d|\d+\s*ch|audio|track|\s|[\d.:/()-])+$", re.I)
 
 

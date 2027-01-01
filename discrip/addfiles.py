@@ -3,11 +3,15 @@
 
 from __future__ import annotations
 
+import json
 import re
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from discrip import proc, tracks
 from discrip.jobqueue import Job
+from discrip.logsetup import log
 from discrip.naming import clean_label, id_tag, movie_name, plan_movie_outputs, safe_name
 
 VIDEO_EXTS = {".mkv", ".mp4", ".m4v", ".m2ts", ".mts", ".ts", ".avi", ".mov", ".vob", ".wmv", ".webm", ".mpg",
@@ -107,7 +111,24 @@ def _film_tag(cfg, name: str, year: int | None) -> str:
     return id_tag(cfg.behavior.folder_ids, found, film_imdb_id(cfg, name, year, found))
 
 
-def make_job(cfg, entry: FileEntry, delete_source: bool = False, duration: float | None = None, ids=None) -> Job:
+def track_fields(cfg, mkvmerge, path: Path, ext: str) -> dict:
+    """Which of the file's tracks to keep, by the same settings as for a disc (MKV only; {} = all in your languages)."""
+    if mkvmerge is None or Path(path).suffix.lower() != ".mkv":
+        return {}
+    try:
+        info = json.loads(proc.capture(mkvmerge.cmd("-J", path), timeout=120).stdout)
+        choice = tracks.choose_in_file(info, cfg.languages, text_subtitles=ext in ("mp4", "m4v"))
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        log.warning("Couldn't read the tracks of %s (%s): all tracks in your languages are kept", Path(path).name, exc)
+        return {}
+    if choice is None:
+        return {}
+    log.info("%s: keeping %s, by your settings", Path(path).name, choice.summary())
+    return {"audio_tracks": choice.audio, "subtitle_tracks": choice.subtitles}
+
+
+def make_job(cfg, entry: FileEntry, delete_source: bool = False, duration: float | None = None, ids=None,
+             mkvmerge=None) -> Job:
     from discrip import handbrake
     disc = "dvd" if entry.disc == "dvd" else None
     pf, pn = cfg.handbrake.series_preset(disc) if entry.kind == "episode" else cfg.handbrake.movie_preset(disc)
@@ -116,4 +137,4 @@ def make_job(cfg, entry: FileEntry, delete_source: bool = False, duration: float
     label = dst.stem if entry.kind == "episode" else movie_name(cfg.behavior.naming, override=entry.name.strip())[0]
     return Job(src=str(entry.path), dst=str(dst), preset_file=str(pf), preset_name=pn,
                expected_duration=int(duration) if duration else None, delete_raw=delete_source,
-               label=label, kind=entry.kind)
+               label=label, kind=entry.kind, **track_fields(cfg, mkvmerge, entry.path, ext))

@@ -487,6 +487,7 @@ def _clean_file_title(stem: str) -> str:
 
 def cmd_encode(cfg, args) -> int:
     from discrip import handbrake, verify
+    from discrip.addfiles import track_fields
     from discrip.jobqueue import Job
     from discrip.naming import movie_name, movie_path
     tools = detect_tools(cfg)
@@ -509,7 +510,7 @@ def cmd_encode(cfg, args) -> int:
         queue.add(Job(src=str(f), dst=str(movie_path(cfg.paths.output_dir, display, ext)),
                       preset_file=str(cfg.handbrake.preset_file), preset_name=cfg.handbrake.preset_name,
                       expected_duration=int(probe.duration) if probe and probe.duration else None,
-                      delete_raw=args.delete, label=display))
+                      delete_raw=args.delete, label=display, **track_fields(cfg, tools.mkvmerge, f, ext)))
     return _then_shutdown(args, _run_queue_foreground(cfg, tools, queue))
 
 

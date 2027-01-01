@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from discrip.config import LanguagesConfig
 from discrip.logsetup import log
 from discrip.robot import (AP_AUDIO_CHANNELS, AP_BITRATE, AP_CHANNEL_LAYOUT, AP_CODEC_ID, FLAG_DERIVED,
-                           FLAG_SECONDARY_AUDIO, FLAG_VISUALLY_IMPAIRED, Stream, Title)
+                           FLAG_SECONDARY_AUDIO, FLAG_VISUALLY_IMPAIRED, UNTAGGED, Stream, Title)
 from discrip.selection import predict_tracks
 from discrip.verify import Track, norm_lang
 
@@ -58,6 +58,7 @@ class TrackChoice:
     by_lines: list[list[int]] = field(default_factory=list)
     first_full: bool = False  # "best": the first track with every line, not the one with the most lines
     signature: str = ""       # the title's track layout (same layout on every disc of a box set)
+    forced_extra: dict[int, int] = field(default_factory=dict)   # see fit_forced: {its number in the file: the full track it belongs to}
     decided: str = ""         # "lines" / "timing" / "ask" (worth remembering for the show), "memory", "" (rules)
 
     def get(self, kind: str) -> list[int] | None:
@@ -92,6 +93,89 @@ def kept_streams(title: Title, langs: LanguagesConfig) -> dict[str, list[Stream]
     return out
 
 
+def _align_forced(title: Title, langs: LanguagesConfig, tracks: list[Track]) -> list[tuple[Stream, bool]] | None:
+    """The scan's subtitle streams as they are in the ripped file: [(stream, it is a forced one MakeMKV gave
+    a track of its own)], or None when the file can't be read in just one way.
+
+    Most discs list a forced stream after every full one, and MakeMKV leaves it out as a track. But when it does
+    hold lines it can become a track of its own (Lost season 6: eng, eng, dan, dan for a scan that promises
+    eng, eng, dan), which the scan can't tell."""
+    scan = [(d.stream, d.merged) for d in predict_tracks(title, langs) if d.keep and d.stream.type == "subtitle"]
+    subs = [t for t in tracks if t.type == "subtitle"]
+    marked = any(t.forced for t in subs)          # the file says itself which ones are forced
+
+    def ways(i: int, j: int) -> list[list[tuple[Stream, bool]]]:
+        if i == len(scan):
+            return [[]] if j == len(subs) else []
+        stream, merged = scan[i]
+        found = ways(i + 1, j) if merged else []
+        if len(found) < 2 and j < len(subs) and subs[j].lang == _lang(stream) \
+                and (not marked or subs[j].forced == merged or stream.forced and not merged):
+            found = found + [[(stream, merged), *rest] for rest in ways(i + 1, j + 1)]
+        return found[:2]
+    if len(subs) > len(scan):
+        return None
+    found = ways(0, 0)
+    return found[0] if len(found) == 1 else None
+
+
+def streams_in_file(title: Title, langs: LanguagesConfig, tracks: list[Track] | None) -> dict[str, list[Stream]]:
+    """kept_streams, with the forced subtitles that turned out to be tracks of their own in the ripped file."""
+    kept = kept_streams(title, langs)
+    found = _align_forced(title, langs, tracks) if tracks else None
+    if found:
+        kept["subtitle"] = [s for s, _ in found]
+    return kept
+
+
+def fit_forced(choice: TrackChoice | None, title: Title, langs: LanguagesConfig,
+               tracks: list[Track] | None) -> TrackChoice | None:
+    """Forced subtitles that turned out to be tracks of their own in the ripped file (see _align_forced): the
+    choice gets the file's numbers, and they are dropped (keep_forced_subtitles = false) or stay with the
+    full track they belong to. Anything else that differs is left to check_against_file."""
+    found = _align_forced(title, langs, tracks) if tracks else None
+    if not found or not any(extra for _, extra in found):
+        return choice
+    number: dict[int, int] = {}                  # the scan's number -> the file's
+    extras: dict[int, int] = {}
+    for n, (_, extra) in enumerate(found, 1):
+        if extra:
+            extras[n] = max(number.values())     # right after the full track of its language
+        else:
+            number[len(number) + 1] = n
+    if choice is None:
+        if langs.keep_forced_subtitles:
+            return None
+        choice = TrackChoice(signature=layout_key(title, langs),
+                             expected={"audio": [_lang(s) for s in kept_streams(title, langs)["audio"]]})
+    keep = [number[n] for n in (choice.subtitles if choice.subtitles is not None else number)]
+    if langs.keep_forced_subtitles:
+        keep = sorted(keep + [n for n, full in extras.items() if full in keep])
+    choice.by_lines = [[number[n] for n in g] for g in choice.by_lines]
+    choice.subtitles = keep if len(keep) < len(found) else None
+    choice.expected["subtitle"] = [_lang(s) for s, _ in found]
+    choice.forced_extra = extras
+    log.info("The ripped file has %d forced subtitle track(s) of its own (%s) the scan didn't tell of: %s",
+             len(extras), ", ".join(map(str, extras)),
+             "kept with the full one" if langs.keep_forced_subtitles else "dropped (keep_forced_subtitles = false)")
+    return choice
+
+
+def remembered(choice: TrackChoice) -> dict:
+    """What a show's memory keeps of a choice: in the scan's numbers, as the next disc is chosen from its scan."""
+    subs = choice.subtitles
+    if subs is not None and choice.forced_extra:
+        subs = [n - sum(1 for e in choice.forced_extra if e < n) for n in subs if n not in choice.forced_extra]
+    return {"audio": choice.audio, "subtitles": subs}
+
+
+def file_layout(choice: TrackChoice | None, title: Title, langs: LanguagesConfig) -> str:
+    """layout_key of a ripped file: another one when it has forced tracks of its own, as its numbers differ
+    from those of the disc's other files."""
+    extra = choice.forced_extra if choice else {}
+    return layout_key(title, langs) + ("+" + ",".join(map(str, extra)) if extra else "")
+
+
 def duplicate_groups(title: Title, langs: LanguagesConfig, kinds=KINDS) -> list[TrackGroup]:
     kept = kept_streams(title, langs)
     groups: list[TrackGroup] = []
@@ -113,11 +197,11 @@ def _audio_format_rank(s: Stream) -> int:
     text = f"{s.codec} {s.attrs.get(AP_CODEC_ID, '')}".upper()
     if any(k in text for k in ("TRUEHD", "DTS-HD MA", "DTSHD MA", "MLP", "LPCM", "A_PCM", "FLAC")):
         return 4
-    if any(k in text for k in ("DTS-HD", "DTSHD", "DD+", "E-AC3", "EAC3")):
+    if any(k in text for k in ("DTS-HD", "DTSHD", "DD+", "E-AC3", "EAC3", "E-AC-3")):
         return 3
     if "DTS" in text:
         return 2
-    if any(k in text for k in ("AC3", "DD", "DOLBY")):
+    if any(k in text for k in ("AC3", "AC-3", "DD", "DOLBY")):
         return 1
     return 0
 
@@ -359,6 +443,7 @@ def apply_line_counts(choice: TrackChoice | None, counts: dict[int, int] | None,
             winner = group[0]
             log.info("Could not count subtitle lines: keeping the first of %s", ", ".join(map(str, group)))
         keep = [n for n in keep if n == winner or n not in group]
+    keep = [n for n in keep if choice.forced_extra.get(n, n) in keep]      # a forced one goes with its full track
     choice.subtitles = keep if len(keep) < total else None
     choice.by_lines = []
     return choice if (choice.audio is not None or choice.subtitles is not None) else None
@@ -381,6 +466,52 @@ def drop_empty_subtitles(choice: TrackChoice | None, counts: dict[int, int] | No
     choice = choice or TrackChoice()
     choice.subtitles = [n for n in keep if n not in empty]
     return choice
+
+
+def choose_in_file(info: dict, langs: LanguagesConfig, text_subtitles: bool = False) -> TrackChoice | None:
+    """The same rules for a file you added, from what is in it (`info`: mkvmerge -J): your languages, no
+    commentary or forced subtitles when Settings says so, and one track per language with "best" or "first".
+    "ask", "most" and "dub" keep them all. None: nothing to drop.
+    Of two equal subtitles "best" takes the pictures, as on a disc (the text with text_subtitles, for MP4)."""
+    from discrip.tracknames import COMMENTARY_RE, SDH_RE
+    choice = TrackChoice()
+    for kind, name, wanted in (("audio", "audio", langs.audio), ("subtitle", "subtitles", langs.subtitles)):
+        rows = []                                # (number, language, commentary, forced, how good)
+        for n, t in enumerate([t for t in info.get("tracks") or [] if t.get("type") == name], 1):
+            p = t.get("properties") or {}
+            label, codec = p.get("track_name") or "", t.get("codec") or ""
+            lang = norm_lang(p.get("language") or p.get("language_ietf"))
+            lang = "" if lang in UNTAGGED else lang
+            if not (lang in wanted if lang else langs.keep_untagged and wanted):
+                continue
+            commentary = bool(p.get("flag_commentary") or COMMENTARY_RE.search(label))
+            forced = kind == "subtitle" and bool(p.get("forced_track") or "forced only" in label.lower())
+            if kind == "audio":
+                special = bool(p.get("flag_visual_impaired"))
+                good = (_audio_format_rank(Stream(0, {AP_CODEC_ID: codec})), p.get("audio_channels") or 0)
+            else:
+                special = bool(p.get("flag_hearing_impaired") or SDH_RE.search(label))
+                picture = any(k in codec.upper() for k in ("PGS", "VOBSUB"))
+                good = (picture != text_subtitles,)
+            rows.append((n, lang, commentary, forced, (not commentary, not special, *good, -n)))
+        keep = list(rows)
+        if not langs.keep_commentary:
+            plain = {r[1] for r in rows if not r[2]}
+            keep = [r for r in keep if not r[2] or (r[1] not in plain if kind == "subtitle" else not plain)]
+        if kind == "subtitle" and not langs.keep_forced_subtitles:
+            full = {r[1] for r in keep if not r[3]}
+            keep = [r for r in keep if not r[3] or r[1] not in full]
+        mode = _mode(langs, kind)
+        if mode in ("best", "first"):
+            one: dict[tuple, tuple] = {}
+            for r in keep:
+                old = one.setdefault((r[1], r[3]), r)
+                if mode == "best" and r[4] > old[4]:
+                    one[(r[1], r[3])] = r
+            keep = sorted(one.values())
+        if len(keep) < len(rows):
+            choice.set(kind, [r[0] for r in keep])
+    return choice if (choice.audio is not None or choice.subtitles is not None) else None
 
 
 def _only_tail_missing(actual: list[str], expected: list[str], choice: TrackChoice, kind: str) -> bool:

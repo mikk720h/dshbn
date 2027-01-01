@@ -4317,7 +4317,8 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
             probe = verify.probe(entry.path, self.tools.mkvmerge, self.tools.ffprobe)
             try:
                 job = addfiles.make_job(self.cfg, entry, dlg.delete_box.isChecked(),
-                                        probe.duration if probe else None, lambda _cfg, *show: ids(*show))
+                                        probe.duration if probe else None, lambda _cfg, *show: ids(*show),
+                                        mkvmerge=self.tools.mkvmerge)
             except ValueError as exc:
                 log.warning("Not added: %s", exc)
                 continue
