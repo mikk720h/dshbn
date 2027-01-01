@@ -32,7 +32,7 @@ _lock = threading.RLock()
 
 ANIMATION, DOCUMENTARY = 16, 99    # TMDB's numbers for the genres
 SHORT = 40                         # minutes: less is a short or a making-of, not a film
-RECAP = re.compile(r"\bvolume \d|\bspecial edition\b", re.I)          # the show's own episodes again
+RECAP = re.compile(r"\bvolume \d|\bspecial edition\b|\blego\b", re.I)     # the show's own episodes again, or a toy's
 MANY = 4                           # a show with so many films: each is a story of its own (Justice League)
 
 # The same people in a film don't make it a part of the show: it must carry on or finish the show's story, and that can only
@@ -60,6 +60,13 @@ KNOWN = (
     ("El Camino: A Breaking Bad Movie", 2019, "Breaking Bad", 2008, SEASON, 5),
     ("Deadwood: The Movie", 2019, "Deadwood", 2004, SEASON, 3),
     ("Veronica Mars", 2014, "Veronica Mars", 2004, SEASON, 3),
+    # they go on with the same people's lives after the last season
+    ("The X-Files: I Want to Believe", 2008, "The X-Files", 1993, SEASON, 9),
+    ("Sex and the City 2", 2010, "Sex and the City", 1998, SEASON, 6),
+    ("The Inbetweeners 2", 2014, "The Inbetweeners", 2008, SEASON, 3),
+    ("Downton Abbey", 2019, "Downton Abbey", 2010, SEASON, 6),
+    ("Downton Abbey: A New Era", 2022, "Downton Abbey", 2010, SEASON, 6),
+    ("Downton Abbey: The Grand Finale", 2025, "Downton Abbey", 2010, SEASON, 6),
 )
 # ... and those of the show where you may think either way: you are asked. Without a place, it goes by the day it came out.
 # One of a show you don't have isn't offered for another: Dragon Ball Super's aren't Dragon Ball Z's.
@@ -68,12 +75,6 @@ MAYBE = (
     ("Batman & Mr. Freeze: SubZero", 1998, "Batman: The Animated Series", 1992, SEASON, 4),
     ("Batman: Mystery of the Batwoman", 2003, "The New Batman Adventures", 1997, SEASON, 2),
     ("Oskar og Josefine", 2005, "Jesus & Josefine", 2003, SEASON, 1),
-    ("The X-Files: I Want to Believe", 2008, "The X-Files", 1993, SEASON, 9),
-    ("Sex and the City 2", 2010, "Sex and the City", 1998, SEASON, 6),
-    ("The Inbetweeners 2", 2014, "The Inbetweeners", 2008, SEASON, 3),
-    ("Downton Abbey", 2019, "Downton Abbey", 2010, SEASON, 6),
-    ("Downton Abbey: A New Era", 2022, "Downton Abbey", 2010, SEASON, 6),
-    ("Downton Abbey: The Grand Finale", 2025, "Downton Abbey", 2010, SEASON, 6),
     ("Doctor Who", 1996, "Doctor Who", 1963, SEASON, 26),
     ("Doctor Who: The Movie", 1996, "Doctor Who", 1963, SEASON, 26),
     ("Battlestar Galactica: Blood & Chrome", 2012, "Battlestar Galactica", 2004, SEASON, 4, 257368),
@@ -89,6 +90,8 @@ MAYBE = (
     ("Sherlock: The Abominable Bride", 2016, "Sherlock", 2010, SEASON, 3),
     ("Those Who Kill - Shadow of the Past", 2012, "Den som dræber", 2011, SEASON, 1),
     ("A Parks and Recreation Special", 2020, "Parks and Recreation", 2009, SEASON, 7),
+    ("Justice League x RWBY: Super Heroes & Huntsmen, Part One", 2023, "RWBY", 2012, SEASON, 9),
+    ("Justice League x RWBY: Super Heroes & Huntsmen, Part Two", 2023, "RWBY", 2012, SEASON, 9),
     ("Roots: The Gift", 1988, "Roots", 1977, SEASON, 1, 88655),
     ("Mater and the Ghostlight", 2006, "Mater's Tall Tales", 2006, START, 1),
     ("Dragon Ball: Sleeping Princess in Devil's Castle", 1987, "Dragon Ball", 1986, None, 0, 39145),
