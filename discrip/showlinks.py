@@ -13,6 +13,7 @@ import re
 import threading
 import unicodedata
 from dataclasses import asdict, dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 from discrip import series
@@ -86,6 +87,8 @@ MAYBE = (
     ("Red vs. Blue: Restoration", 2024, "Red vs. Blue", 2003, None, 0, 1266068),
     ("Sherlock: Many Happy Returns", 2013, "Sherlock", 2010, SEASON, 2),
     ("Sherlock: The Abominable Bride", 2016, "Sherlock", 2010, SEASON, 3),
+    ("Those Who Kill - Shadow of the Past", 2012, "Den som dræber", 2011, SEASON, 1),
+    ("A Parks and Recreation Special", 2020, "Parks and Recreation", 2009, SEASON, 7),
     ("Roots: The Gift", 1988, "Roots", 1977, SEASON, 1, 88655),
     ("Mater and the Ghostlight", 2006, "Mater's Tall Tales", 2006, START, 1),
     ("Dragon Ball: Sleeping Princess in Devil's Castle", 1987, "Dragon Ball", 1986, None, 0, 39145),
@@ -177,12 +180,18 @@ def forget(state_dir, film: str, year: int | None, show: str) -> None:
 # --------------------------------------------------------------------------- which films belong to which show
 
 def words(name: str) -> list[str]:
+    return list(_words(name))
+
+
+@lru_cache(20000)                      # asked for every film and show over and over
+def _words(name: str) -> tuple:
     plain = unicodedata.normalize("NFKD", strip_id(name).casefold().replace("&", " and "))
     plain = "".join(c for c in plain if not unicodedata.combining(c)).replace("'", "").replace("’", "")
     found = ["and" if w == "og" else w for w in re.findall(r"\w+", plain)]
-    return found[1:] if found[:1] == ["the"] and len(found) > 1 else found
+    return tuple(found[1:] if found[:1] == ["the"] and len(found) > 1 else found)
 
 
+@lru_cache(20000)
 def _plain(name: str) -> tuple:
     """Star Trek II: The Wrath of Khan is also called Star Trek: The Wrath of Khan (the year tells sequels apart)."""
     return tuple(w for w in words(name) if w not in ROMAN)
@@ -199,7 +208,7 @@ def _names(item: dict) -> list[str]:
 
 def _by_name(show: str, film: str) -> int:
     """How many words of the film's name are the show's name (0: it isn't one of the show's, by its name)."""
-    s, f = words(show), words(film)
+    s, f = _words(show), _words(film)
     if not s or len(s) > len(f):
         return 0
     if len(s) > 1:
@@ -252,6 +261,9 @@ def _starts_with(show: dict, film: dict) -> bool:
     return any(len(words(a)) == 1 and words(b)[:1] == words(a) and not _by_name(a, b) for a in _names(show) for b in _names(film))
 
 
+BOTH = KNOWN + MAYBE
+
+
 def _is(film: dict, entry: tuple) -> bool:
     name, year = entry[:2]
     if film.get("tmdb") and film["tmdb"] in entry[6:]:
@@ -263,19 +275,23 @@ def _is(film: dict, entry: tuple) -> bool:
     return any(n == its or longer and n[:len(its)] == its for n in map(_plain, _names(film)))
 
 
+@lru_cache(5000)
+def _of_show(name: tuple) -> list[tuple]:
+    return [e for e in BOTH if _words(e[2]) == name]
+
+
 def _known(film: dict, show: dict, films: tuple | None = None) -> tuple | None:
     """(where, season) of a film on DiscRip's own lists; where is None when the day it came out tells. `films`: only on
     that one."""
-    for entry in KNOWN + MAYBE if films is None else films:
-        if not (show.get("year") and abs(show["year"] - entry[3]) > 3) and any(words(n) == words(entry[2]) for n in _names(show)) \
-                and _is(film, entry):
+    for entry in {e: 1 for n in _names(show) for e in _of_show(_words(n))}:
+        if not (show.get("year") and abs(show["year"] - entry[3]) > 3) and (films is None or entry in films) and _is(film, entry):
             return entry[4], entry[5]
     return None
 
 
 def _others(film: dict, show: dict) -> bool:
     """It belongs to quite another show by DiscRip's own lists."""
-    return not _known(film, show) and any(_is(film, e) for e in KNOWN + MAYBE)
+    return not _known(film, show) and any(_is(film, e) for e in BOTH)
 
 
 def _inside(film: dict, show: dict) -> bool:
@@ -290,7 +306,7 @@ def pairs(films: list[dict], shows: list[dict]) -> list[tuple[dict, dict]]:
     out = []
     for film in films:
         known = [s for s in shows if _known(film, s)]
-        if not known and not any(_is(film, e) for e in KNOWN + MAYBE):
+        if not known and not any(_is(film, e) for e in BOTH):
             fits = [(max(_by_name(a, b) for a in _names(s) for b in _names(film)), s) for s in shows
                     if not (film.get("year") and s.get("year") and film["year"] < s["year"] - 1)]
             best = max((n for n, _ in fits), default=0)
@@ -517,10 +533,10 @@ def _an_episode(cfg, film: dict, show: dict, fetch, asked: dict, stop=lambda: Fa
     title, weekly = [" ".join(words(n)) for n in _names(film)], _anime(asked.get(its, {}))
     for path, got in asked.items():
         for e in (got.get("episodes") or []) if path.startswith(f"{its}/season/") else []:
-            name = words("x " + (e.get("name") or ""))[1:]       # with its "the"
-            near = day and abs(int(day[:4]) - int((e.get("air_date") or "0")[:4])) <= 1      # First Contact is an episode's name too
+            name = words("x " + PART.sub("", e.get("name") or ""))[1:]       # with its "the"
+            near = day and abs(int(day[:4]) - int((e.get("air_date") or "0")[:4])) <= 1 or film.get("few")      # First Contact is an episode's name too
             # One Piece is shown every week: another episode came the same day as the film
-            if day and e.get("air_date") == day and (not weekly or (e.get("runtime") or 60) >= SHORT) or near and len(name) > 1 and name != ["the", "movie"] and any(n.endswith(" ".join(name)) for n in title):
+            if day and e.get("air_date") == day and (not weekly or (e.get("runtime") or 60) >= SHORT) or near and (len(name) > 1 or name and film.get("few")) and name != ["the", "movie"] and any(n.endswith(" ".join(name)) for n in title):
                 return True
     return False
 
@@ -635,7 +651,7 @@ def _anime(about: dict) -> bool:
 def _not_a_film(film: dict, show: dict, about: dict) -> bool:
     """A short, a making-of or the show's episodes again, among those you don't have. Not for one on DiscRip's lists."""
     return not _known(film, show) and (
-        0 < (about.get("runtime") or 0) < SHORT or DOCUMENTARY in _genres(about) or bool(RECAP.search(film["name"]))
+        0 < (about.get("runtime") or 0) < SHORT or film.get("few") and about.get("runtime") == 0 or DOCUMENTARY in _genres(about) or bool(RECAP.search(film["name"]))
         or bool(film.get("few")) and any(words(a) == words(b) for a in _names(film) for b in _names(show)))
 
 
@@ -654,7 +670,7 @@ def _on_its_own(cfg, film: dict, show: dict, films: list[dict], fetch, asked: di
                  and not (f.get("year") and show.get("year") and f["year"] < show["year"] - 1)]
         _ask_ahead(cfg, [(f, show) for f in every], fetch, asked, lambda: False)
         count[id(show)] = sum(_its_story(cfg, f, show, fetch, asked)[0] is not False
-                              and not _not_a_film(f, show, asked.get(f"movie/{f.get('tmdb')}", {})) for f in every)
+                              for f in every)
     return count[id(show)] >= MANY
 
 

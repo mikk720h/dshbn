@@ -235,6 +235,9 @@ class NotHad(Base):
         got["movie/6"]["release_date"] = "2010-01-01"                 # years later: only the same name
         self.assertFalse(known("Beck 12 - The Loner", 6))
         got["tv/1/season/2"]["episodes"][0]["runtime"] = 24           # One Piece's weekly episode, the day a film came out
+        got["tv/1/season/2"]["episodes"].append({"name": "Scorpion (1)", "air_date": "1997-05-21"})
+        video = item("Voyager - Scorpion", 2010, 6, few=True)         # its episodes on a tape of their own, years later
+        self.assertTrue(showlinks._an_episode(self.cfg, video, {"name": "Voyager", "tmdb": 1}, None, {**got, "tv/1": {}}))
         self.assertTrue(known("The Broken Ear", 5))                    # Tintin's episodes are short too
         about |= {"original_language": "ja", "genres": [{"id": 16}]}
         self.assertFalse(known("Chopper's Kingdom", 5))
