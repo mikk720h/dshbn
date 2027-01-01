@@ -152,6 +152,7 @@ class NotesWindowTests(WindowFitTests):
         self.assertEqual(win.discrip_notes_btn.text(), "DiscRip's notes (1)")
         win.discrip_notes_btn.click()
         d = win._discrip_notes
+        self.addCleanup(d.close)                                          # a left-over window holds other tests up
         self.assertEqual(len(d.boxes), 1)
         d.boxes[0].click()
         self.assertEqual(win.discrip_notes_btn.text(), "DiscRip's notes")
@@ -169,6 +170,7 @@ class NotesWindowTests(WindowFitTests):
         self.assertFalse(win.notes_mark.isHidden())
         win.notes_mark.clicked.emit()                                     # opens the one with something in it
         d = win._discrip_notes
+        self.addCleanup(d.close)                                          # a left-over window holds other tests up
         self.assertTrue(d.isVisible())
         self.assertIsNone(win._notes)
         self.assertTrue(d.back_btn.isHidden())
@@ -183,6 +185,7 @@ class NotesWindowTests(WindowFitTests):
         self.assertTrue(win.notes_mark.isHidden())
         self.assertFalse(d.cut_btn.isEnabled())
         win.show_notes()
+        self.addCleanup(win._notes.close)
         win._notes.edit.setPlainText("mine")
         self.assertFalse(win.notes_mark.isHidden())                       # now for your own notes
         notes.add(folder, "New one.")
