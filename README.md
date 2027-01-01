@@ -164,7 +164,7 @@ it rips, ejects and encodes in the background while you put in the next one.
 - **Skip for now**: stuck on a bad spot? Skip that title and go on; put the disc in again later and only the
   skipped titles are ripped.
 - **Cleans up after itself**: a cancelled or interrupted rip leaves no half files behind.
-- **Tells you when it's done**: a sound, a notification, an e-mail, or shutting the PC down.
+- **Tells you when it's done**: a sound (as loud as you choose), a notification, an e-mail, or shutting the PC down.
 - **Keeps the PC awake** while it works, and **puts your MakeMKV settings back** afterwards.
 
 ---
@@ -291,7 +291,9 @@ be named, run `discrip series review` afterwards to name its episodes.
 - **Wrong film?** and **Add XXX warning** by the film's name on the disc card (the XXX button is also in the
   encode queue and its right-click menu).
 - **Notes…**: a little notepad for mistakes you spot, to fix later; **Note the disc** starts a line with the
-  time and the disc in the drive, and **Copy all** copies everything, to paste to Claude.
+  time and the disc in the drive, and **Copy all** copies everything, to paste to Claude. **Cut** copies it and
+  empties the notes (**Put back** undoes that), and a question mark keeps popping up while something is written.
+  **DiscRip's notes** have the same.
 - **Make things bigger to read**: drag a column's edge, drag the gaps between the panes, or hold Ctrl and
   scroll (Ctrl + / Ctrl − / Ctrl 0) for bigger text. It goes back to normal when you change tab, unless
   **Settings → Behaviour → Keep my column widths, pane sizes and text size** is on (`keep_sizes`, off by

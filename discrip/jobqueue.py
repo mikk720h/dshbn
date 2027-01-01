@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import queue as _queue_mod
+import re
 import shutil
 import threading
 import time
@@ -28,6 +29,7 @@ from discrip.tools import Toolset
 
 PENDING, RUNNING, DONE, FAILED, HELD = "pending", "running", "done", "failed", "held"
 NEEDS_YOU = (FAILED, HELD)
+CANCELLED = "Cancelled by you. The ripped file is kept: Retry failed encodes it after all."     # the error of a job you stopped
 
 
 @dataclass
@@ -39,7 +41,7 @@ class Job:
     expected_duration: int | None = None
     delete_raw: bool = True
     label: str = ""               # what to show in lists, e.g. "Alien (1979)" or "Matador S01E03"
-    kind: str = "movie"           # movie | episode | extra
+    kind: str = "movie"           # movie | episode | extra | cut (another version of an episode)
     flag: str = ""                # e.g. "several cuts ripped, check which is right"
     sure: str = ""                # how sure the film's name is, with the reason (sure.py): "A guess: only ..."
     first: bool = False           # Move to top: before the shorter ones too, with "shortest first" on
@@ -84,6 +86,11 @@ class Job:
     started: str = ""             # when the encode began (for "encoded in 18 min")
     finished: str = ""
     progress: float = 0.0         # not persisted meaningfully; for UIs
+    @property
+    def cancelled(self) -> bool:
+        """You stopped this encode yourself (Cancel encoding). Kept as a failed one, so Retry failed starts it again."""
+        return self.status == FAILED and self.error == CANCELLED
+
     step = None                   # step.Step: what is done with the encoded file right now (not a field: never saved)
 
 
@@ -165,6 +172,8 @@ class EncodeQueue:
     def _place(self, job: Job, was: str) -> None:
         """What needs you is on top: an encode that failed or waits for an answer goes there by itself, and back among
         the others, by when it was added, once it is going again."""
+        if job.cancelled:                            # your own doing: it stays where it was
+            return
         if (job.status in NEEDS_YOU) == (was in NEEDS_YOU) or not any(j is job for j in self.jobs):
             return
         rest = [j for j in self.jobs if j is not job]
@@ -222,6 +231,11 @@ class EncodeQueue:
     def is_ripping(self) -> bool:
         return self._ripping > 0
 
+    @property
+    def disc_first(self) -> bool:
+        """A disc rips and isn't paused: encoding waits for it (unless the settings let both run)."""
+        return self.is_ripping and not proc.user_paused(proc.RIP)
+
     def counts(self) -> dict[str, int]:
         with self._lock:
             out: dict[str, int] = {}
@@ -238,6 +252,15 @@ class EncodeQueue:
             self.save()
             self._changed.notify_all()
             return len(failed)
+
+    def cancel_waiting(self, jobs: list[Job]) -> int:
+        """Those of `jobs` that wait for their encode are cancelled; their ripped files stay."""
+        with self._lock:
+            waiting = [j for j in jobs if j.status == PENDING and not j.stage]
+            for job in waiting:
+                self.update(job, status=FAILED, error=CANCELLED)
+                log.info("Cancelled: %s (not encoded, the ripped file is kept)", job.label or Path(job.dst).name)
+            return len(waiting)
 
     def clear_failed(self) -> int:
         """Forget failed jobs. Their raw files (if any are left) stay on disk."""
@@ -371,7 +394,7 @@ def _renamed_to(gone: Path) -> list[Path]:
 def follow_show_folder(cfg: Config, queue: EncodeQueue, job: Job) -> None:
     """Before an episode is encoded: its show's folder may have been renamed since it was queued ("Lost (2004)
     [tmdbid-4607]" got its IMDb id too). Then it goes there, instead of making the old folder again."""
-    if job.kind != "episode":
+    if job.kind not in ("episode", "cut"):
         return
     try:
         root = Path(cfg.paths.series_dir)
@@ -445,20 +468,64 @@ def rename_job(queue: EncodeQueue, job: Job, new_name: str) -> str:
 
 def can_undo_rename(job: Job) -> bool:
     """Your last rename can be taken back: nothing else has moved the file since."""
-    return len(job.renamed) == 3 and job.dst == job.renamed[2] and job.status != RUNNING
+    return len(job.renamed) in (3, 4) and job.dst == job.renamed[2] and job.status != RUNNING
 
 
 def undo_rename(queue: EncodeQueue, job: Job) -> str:
     """Back to the name (and a film's own folder) from before the last rename."""
     if not can_undo_rename(job):
         raise ValueError("There is no rename to undo")
-    old, label, new = job.renamed
+    old, label, new = job.renamed[:3]
     own_folder = Path(old).parent != Path(new).parent
     said = move_output(queue, job, Path(old), label=label, cleanup_levels=1 if own_folder else 0)
     if job.dst != old:
         raise ValueError(said)                 # another file has the old name now
-    queue.update(job, renamed=[])
+    queue.update(job, renamed=[], **({"kind": job.renamed[3]} if len(job.renamed) == 4 else {}))
     return said
+
+
+def can_mark(job: Job) -> bool:
+    """An episode in the queue that can be made an extra or another cut of an episode."""
+    return job.kind == "episode" and job.status != RUNNING and not job.review
+
+
+def mark_job(queue: EncodeQueue, job: Job, kind: str, name: str) -> str:
+    """An episode that turns out to be an extra (kind "extra": its file goes in Extras as `name`), or another version of
+    an episode ("cut": it is called `name`, which has the episode's number). Undo rename takes it back."""
+    from discrip.naming import safe_name
+    name = safe_name(name.strip())
+    if not name:
+        raise ValueError("The name can't be empty")
+    old, label, was = Path(job.dst), job.label, job.kind
+    folder = old.parent / "Extras" if kind == "extra" else old.parent
+    new = folder / f"{name}{old.suffix}"
+    if new != old and (new.exists() or any(j is not job and Path(j.dst) == new for j in queue.jobs)):
+        raise ValueError(f"There is a file called {new.name} there already")
+    m = re.match(r"(.*?) S\d+E", label)                    # "Firefly S01E04 Shindig" -> "Firefly"
+    said = move_output(queue, job, new, label=f"{m[1]} {name}" if m else name, cleanup_levels=0)
+    if Path(job.dst) != new:
+        raise ValueError(said)
+    queue.update(job, kind=kind, renamed=[str(old), label, str(new), was], sure="", names_due=False, ask_with=[])
+    return said
+
+
+def cut_name(queue: EncodeQueue, job: Job, episode: int, version: str, naming: str) -> str:
+    """The file name of another version of `episode` of this job's season: that episode's own name with the version
+    after it, from the folder or the queue; else a new name in the [series] naming style, without a title."""
+    from discrip.series import episode_name, file_episodes
+    dst = Path(job.dst)
+    season, numbers = file_episodes(dst.name) or (None, [])
+    found = [Path(j.dst) for j in queue.jobs if j is not job and j.kind == "episode" and Path(j.dst).parent == dst.parent]
+    try:
+        found += [p for p in sorted(dst.parent.iterdir()) if p != dst and p.suffix.lower() in (".mkv", ".mp4", ".m4v")]
+    except OSError:
+        pass
+    for p in found:
+        if file_episodes(p.name) == (season, [episode]):
+            return f"{p.stem} - {version}"
+    if numbers == [episode]:
+        return f"{dst.stem} - {version}"
+    return episode_name(naming, re.split(r" S\d+E", job.label)[0], season, episode, version)
 
 
 def _remove_empty_dirs(path: Path, levels: int) -> None:
@@ -685,7 +752,7 @@ def finish_job(job: Job, cfg: Config, tools: Toolset, shared: Callable[[Job], bo
     tracknames.name_audio_tracks(tools.mkvmerge, work, job.original_language, danish)   # "English AAC 5.1 (dub)"
     if job.title_tag:
         tracknames.set_file_title(tools.mkvmerge, work, job.title_tag)
-    if cfg.languages.drop_warning_line and job.kind in ("movie", "episode"):    # "This film contains violence"
+    if cfg.languages.drop_warning_line and job.kind in ("movie", "episode", "cut"):    # "This film contains violence"
         from discrip import warnline
         warnline.drop_warnings(tools.mkvmerge, work)
     doing("Checking its subtitles")
@@ -761,7 +828,7 @@ _bw_by_disc: dict[str, bool | None] = {}     # one check per disc: every episode
 def _black_and_white(job: Job, cfg: Config, src: Path) -> bool:
     """[handbrake] grayscale_for_bw: is this film black and white (a few frames, looked at with VLC)?
     Checked once per disc; extras are never checked (a colour film's extras can be black and white)."""
-    if not cfg.handbrake.grayscale_for_bw or job.kind not in ("movie", "episode"):
+    if not cfg.handbrake.grayscale_for_bw or job.kind not in ("movie", "episode", "cut"):
         return False
     key = f"{job.disc_key}:{job.kind}" if job.disc_key and job.kind == "episode" else str(src)
     if key not in _bw_by_disc:
@@ -856,6 +923,7 @@ class EncodeWorker(threading.Thread):
         # (not "_stop": threading.Thread has a method of that name, which join() calls on Python 3.12)
         self._stop_event = threading.Event()
         self.current: Job | None = None     # being encoded
+        self._cancelled: set[str] = set()   # Cancel encoding was pressed for these while they ran
         self.waits_for = ""                 # "The next encode starts when ...", for the window
         self.checking: Job | None = None    # being checked and moved into the library
         self._left_at = 0.0                 # when left-over raw files are tried again
@@ -892,6 +960,24 @@ class EncodeWorker(threading.Thread):
             self._to_check.put(None)             # the checks of the file in hand finish; then it ends
         with self.queue._changed:
             self.queue._changed.notify_all()
+
+    def cancel(self, jobs: list[Job]) -> int:
+        """Cancel encoding: stop these encodes, the running one or ones that wait. Their ripped files stay, and
+        Retry failed starts them again. One that is already encoded is checked and filed as usual."""
+        with self.queue._lock:
+            n = self.queue.cancel_waiting(jobs)
+            running = self.current is not None and any(job is self.current for job in jobs)
+            if running:
+                self._cancelled.add(self.current.id)
+        if running:
+            proc.terminate_side(proc.ENCODE)
+        return n + running
+
+    def _progress(self, job: Job, *how) -> None:
+        if job.id in self._cancelled:                # cancelled just before HandBrake started
+            raise handbrake.HandBrakeError(CANCELLED)
+        if self.on_progress:
+            self.on_progress(job, *how)
 
     @property
     def stopping(self) -> bool:
@@ -1033,7 +1119,7 @@ class EncodeWorker(threading.Thread):
         from discrip.translator import GPU
         told, blocked, waits = False, 0, False
         while not self._stop_event.is_set():
-            if self.queue.is_ripping and not self.cfg.behavior.encode_while_ripping:
+            if self.queue.disc_first and not self.cfg.behavior.encode_while_ripping:
                 if not told and self.queue.next_pending():
                     log.info("Encoding starts when the disc is ripped (so it comes out sooner).")
                     told = True
@@ -1066,13 +1152,17 @@ class EncodeWorker(threading.Thread):
                 continue
             waits, self.waits_for = False, ""
             follow_show_folder(self.cfg, self.queue, job)
-            self.current = job
-            self.queue.update(job, status=RUNNING, attempts=job.attempts + 1, error="", stage="",
-                              started=time.strftime("%Y-%m-%d %H:%M:%S"))
+            with self.queue._lock:
+                if job.status != PENDING:                # cancelled just now
+                    GPU.end_encode()
+                    continue
+                self.current = job
+                self.queue.update(job, status=RUNNING, attempts=job.attempts + 1, error="", stage="",
+                                  started=time.strftime("%Y-%m-%d %H:%M:%S"))
             try:
                 from discrip import power
                 with power.keep_awake(self.cfg.behavior.keep_awake):
-                    work = encode_job(job, self.cfg, self.tools, self.on_progress)
+                    work = encode_job(job, self.cfg, self.tools, self._progress)
             except BaseException as exc:  # noqa: BLE001 - one job must never kill the worker
                 self.current = job.step = None
                 GPU.end_encode()
@@ -1080,6 +1170,12 @@ class EncodeWorker(threading.Thread):
                     self.queue.update(job, status=PENDING, work="")
                     log.info("Encode of %s interrupted; it will resume next time.", job.label)
                     return
+                if job.id in self._cancelled:
+                    self._cancelled.discard(job.id)
+                    self.queue.update(job, status=FAILED, error=CANCELLED, work="", started="")
+                    log.info("Cancelled the encode of %s (the ripped file is kept: %s)",
+                             job.label or Path(job.dst).name, job.src)
+                    continue
                 if isinstance(exc, proc.Blocked) and blocked < 5:
                     blocked += 1                  # Windows often lets it through a little later
                     self.queue.update(job, status=PENDING, work="", attempts=job.attempts - 1)
@@ -1098,6 +1194,7 @@ class EncodeWorker(threading.Thread):
                 continue
             GPU.end_encode()
             blocked = 0
+            self._cancelled.discard(job.id)              # it was done before Cancel could stop it
             self.queue.update(job, work=str(work), stage="encoded", progress=1.0)
             self.current = None
             self._check_later(job)

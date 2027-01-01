@@ -9,15 +9,17 @@ The pure helpers (disc_steps, disc_rows, box_states) take plain data and are tes
 from __future__ import annotations
 
 import re
+import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QIntValidator, QPainter, QPen
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QSizePolicy, QWidget
 
 from discrip.jobqueue import DONE, FAILED, PENDING, RUNNING
 
 DONE_C, WORK_C, WAIT_C, BAD_C = "#2e9d42", "#3b82f6", "#888888", "#d23f3f"
+MARK_C = "#f5b301"                  # yellow: something you wrote waits for you (not a state of a disc or file)
 STATE_COLORS = {"done": DONE_C, "now": WORK_C, "todo": WAIT_C, "failed": BAD_C}
 RUN_BAR_STYLE = ("QProgressBar { border: 1px solid #888; border-radius: 3px; text-align: center; }"
                  f"QProgressBar::chunk {{ background-color: {WORK_C}; }}")
@@ -58,7 +60,7 @@ def disc_steps(disc: dict | None, jobs) -> list[tuple[str, str]]:
     ident = bool(disc.get("identified"))
     mine = [j for j in jobs if j.id in (disc.get("jobs") or [])]
     finished = sum(j.status in (DONE, FAILED) for j in mine)
-    failed = any(j.status == FAILED for j in mine)
+    failed = any(j.status == FAILED and not j.cancelled for j in mine)
     past_scan = stage != "scan"
     steps = [("Scan", "done" if past_scan or ident or disc.get("ready") else "now"),
              ("Identify", "done" if ident or past_scan else "todo")]
@@ -100,6 +102,8 @@ def job_status(job, fraction: float | None = None) -> tuple[str, str]:
     """(text, state) of one encode job."""
     if job.status == DONE:
         return "In library", "done"
+    if getattr(job, "cancelled", False):
+        return "Ripped · encode cancelled", "todo"
     if job.status == FAILED:
         return "Encode failed", "failed"
     if job.status == RUNNING and getattr(job, "stage", "") in ("encoded", "checking"):
@@ -209,28 +213,37 @@ def _with_encoded_size(row: dict, job, disc_bytes: int = 0) -> dict:
 
 def _title_cells(t) -> dict:
     return {"tid": f"t{t.id:02d}", "length": fmt_length(t.duration), "size": fmt_size(t.size_bytes), "encoded": "",
-            "chapters": str(t.chapters or ""), "audio_streams": [s for s in t.streams if s.type == "audio"]}
+            "chapters": str(t.chapters or ""), "audio_streams": [s for s in t.streams if s.type == "audio"],
+            "disc_title": t}
 
 
-_NO_TITLE = {"tid": "", "length": "", "size": "", "encoded": "", "chapters": "", "audio_streams": []}
+_NO_TITLE = {"tid": "", "length": "", "size": "", "encoded": "", "chapters": "", "audio_streams": [],
+             "disc_title": None}
+
+
+def rip_order(plans, ripped, key) -> list:
+    """The ticked plans still to rip, in the rip's own order: episodes, then extras, then what you added."""
+    left = [p for p in plans if getattr(p, "include", False) and not (key and key(p.title) in ripped)]
+    return sorted(left, key=lambda p: (getattr(p, "added", 0), getattr(p, "kind", "") == "extra"))
 
 
 def disc_rows(plans, jobs, ripping: bool, rip_fraction: float = 0.0, enc_job_id: str = "",
               enc_fraction: float | None = None, key=None, show_all: bool = False, titles=(),
-              scanned: bool = False) -> list[dict]:
+              scanned: bool = False, film_titles=None, added=()) -> list[dict]:
     """One row per title of the current disc: {"ep", "title", "minutes", "status", "state", "note",
     "pick", "becomes", "tid", "length", "size", "chapters", "audio_streams"}.
     plans: the episode review's plans (empty for a film disc: then the disc's encode jobs are the
     rows); jobs: the encode jobs of this disc; key(title) -> the job's title_key. show_all: every
     title left out too (and, from `titles`, the clips too short to be in the plans). scanned: the disc is only scanned,
-    so its `titles` are the rows."""
+    so its `titles` are the rows. film_titles: the ids of a film disc's own titles (None = not known yet); added: the
+    titles you added to it while it ripped. Each row's "disc_title" is its title on the disc, for the right-click menu."""
     rows = []
     if scanned:
         return [{"ep": "", "title": "", "minutes": t.duration // 60, "status": "Not ripped", "state": "todo",
                  "note": "", "pick": False, "becomes": "Gets its name when you rip", **_title_cells(t)}
                 for t in sorted(titles, key=lambda t: t.id)]
     by_key = {j.title_key: j for j in jobs if j.title_key}
-    first_waiting, said_next = True, False
+    now, nxt = (rip_order(plans, by_key, key) + [None, None])[:2] if ripping else (None, None)
     for p in plans:
         if not p.include:
             if show_all or p.note.startswith("skipped") or p.kind == "extra":
@@ -248,12 +261,10 @@ def disc_rows(plans, jobs, ripping: bool, rip_fraction: float = 0.0, enc_job_id:
         note = "check length" if "check:" in (p.note or "") else ""
         if job is not None:
             text, state = job_status(job, enc_fraction if job.id == enc_job_id else None)
-        elif ripping and first_waiting:
+        elif p is now:
             text, state = f"Ripping {rip_fraction * 100:.0f}%", "now"
-            first_waiting = False
-        elif ripping and not said_next:
+        elif p is nxt:
             text, state = "Next to rip", "todo"
-            said_next = True
         else:
             text, state = "Waiting", "todo"
         if p.kind == "extra":
@@ -274,14 +285,29 @@ def disc_rows(plans, jobs, ripping: bool, rip_fraction: float = 0.0, enc_job_id:
                              "state": "skip", "note": "", "pick": False, "becomes": "Short clip",
                              **_title_cells(t)})
     if not plans:
+        by_title = {key(t): t for t in titles} if key else {}
         for j in jobs:
             text, state = job_status(j, enc_fraction if j.id == enc_job_id else None)
             rows.append(_with_encoded_size(
                 {"ep": "", "title": j.label, "minutes": (j.expected_duration or 0) // 60, "status": text,
                  "state": state, "note": j.flag and "check", "pick": True, "becomes": j.label,
-                 **_NO_TITLE, "length": fmt_length(j.expected_duration or 0)}, j))
-        if ripping:
-            rows.append({"ep": "", "title": "next title", "minutes": 0, "pick": True, "becomes": "next title",
+                 **_NO_TITLE, "disc_title": by_title.get(j.title_key),
+                 "length": fmt_length(j.expected_duration or 0)}, j))
+        ripped = {j.title_key for j in jobs}
+        own = [t for t in titles if t.id in (film_titles or ()) and key(t) not in ripped]
+        extra = [t for t in added if key(t) not in ripped]
+        for i, t in enumerate(extra):
+            first = ripping and not own and i == 0          # the film's own titles go first
+            rows.append({"ep": "", "title": "", "minutes": t.duration // 60, "pick": True, "note": "",
+                         "becomes": "Extra (added by you)", "state": "now" if first else "todo",
+                         "status": f"Ripping {rip_fraction * 100:.0f}%" if first else "Waiting", **_title_cells(t)})
+        if show_all and film_titles:
+            mine = {*film_titles, *(t.id for t in added)}
+            rows += [{"ep": "—", "title": "", "minutes": t.duration // 60, "status": "left out", "state": "skip",
+                      "note": "", "pick": False, "becomes": "Not picked", **_title_cells(t)}
+                     for t in sorted(titles, key=lambda t: t.id) if t.id not in mine and key(t) not in ripped]
+        if ripping and not (extra and film_titles and not own):
+            rows.insert(len(jobs), {"ep": "", "title": "next title", "minutes": 0, "pick": True, "becomes": "next title",
                          "status": f"Ripping {rip_fraction * 100:.0f}%", "state": "now", "note": "", **_NO_TITLE})
     return rows
 
@@ -602,6 +628,76 @@ def fmt_speed(bps: float | None) -> str:
 
 
 # --------------------------------------------------------------------------- widgets
+
+class PopMark(QWidget):
+    """A question mark that pops in, stays a moment and pops out again, over and over, so it isn't overlooked.
+    It keeps its place when it is out, so nothing beside it moves."""
+
+    clicked = Signal()
+    IN, STAY, OUT, GONE = 0.35, 1.4, 0.25, 0.6       # seconds
+
+    def __init__(self, size: int = 32, parent=None):
+        from PySide6.QtCore import QTimer
+        super().__init__(parent)
+        self.setFixedSize(size, size)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAccessibleName("Something is in your notes")
+        self.scale, self._start = 1.0, 0.0
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self._tick)
+
+    def showEvent(self, event):
+        self._start = time.monotonic()
+        self._tick()
+        super().showEvent(event)
+
+    def hideEvent(self, event):
+        self._timer.stop()
+        super().hideEvent(event)
+
+    def at(self, seconds: float) -> tuple[float, float]:
+        """(how big it is, 0 to a little over 1; seconds until it must be drawn again)."""
+        t = seconds % (self.IN + self.STAY + self.OUT + self.GONE)
+        if t < self.IN:
+            x = t / self.IN - 1
+            return max(1 + 2.7 * x ** 3 + 1.7 * x ** 2, 0.0), 0.03       # a little too big, then back
+        t -= self.IN
+        if t < self.STAY:
+            return 1.0, self.STAY - t
+        t -= self.STAY
+        if t < self.OUT:
+            return 1 - t / self.OUT, 0.03
+        return 0.0, self.GONE - (t - self.OUT)
+
+    def _tick(self) -> None:
+        self.scale, wait = self.at(time.monotonic() - self._start)
+        self._timer.start(max(int(wait * 1000), 10))
+        self.update()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
+
+    def paintEvent(self, _event):
+        if self.scale <= 0:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.translate(self.width() / 2, self.height() / 2)
+        p.scale(self.scale, self.scale)
+        r = self.width() / 2 * 0.86                       # room for the moment it is a little too big
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(MARK_C))
+        p.drawEllipse(QRectF(-r, -r, 2 * r, 2 * r))
+        f = p.font()
+        f.setPixelSize(int(r * 1.5))
+        f.setBold(True)
+        p.setFont(f)
+        p.setPen(QColor("#1b1b1b"))
+        p.drawText(QRectF(-r, -r, 2 * r, 2 * r), Qt.AlignCenter, "?")
+        p.end()
+
 
 class SpinningDisc(QWidget):
     """A live disc beside the Disc box: it turns while the drive reads the disc (scan and rip), stands

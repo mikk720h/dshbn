@@ -33,7 +33,7 @@ from discrip.progress import EtaEstimator, fmt_duration
 from discrip.robot import DRIVE_LOADING
 from discrip.tools import ToolNotFound, detect_tools
 
-STATUS_COLORS = {DONE: "#2e9d42", FAILED: "#d23f3f", RUNNING: "#3b82f6", PENDING: "#888", "held": "#b08a00"}
+STATUS_COLORS = {DONE: "#2e9d42", FAILED: "#d23f3f", RUNNING: "#3b82f6", PENDING: "#888", "cancelled": "#888", "held": "#b08a00"}
 DONE_BAR_STYLE = ("QProgressBar { border: 1px solid #888; border-radius: 3px; text-align: center; }"
                   "QProgressBar::chunk { background-color: #2e9d42; }")
 RIP_STUCK_SECONDS = 10 * 60      # no rip progress this long: it looks stuck (bars red)
@@ -66,7 +66,7 @@ def poster_key(job):
     """(name, year, kind) to look a job's poster up by, from its label; None when there is no name."""
     import re
     label = (job.label or Path(job.dst).stem).strip()
-    if job.kind == "episode":
+    if job.kind in ("episode", "cut"):
         m = re.match(r"^(.*?)\s+S\d+E\d+", label, re.IGNORECASE)
         name = (m.group(1) if m else label).strip()
         return (name, None, "tv") if name else None
@@ -364,9 +364,9 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         self.cancel_btn = QPushButton("Cancel")
         self.cancel_btn.setEnabled(False)
         self.pause_btn = QPushButton("Pause")
-        self.pause_btn.setCheckable(True)
         self.pause_btn.setEnabled(False)
-        self.pause_btn.setToolTip("Pause ripping and encoding where they are; Resume carries on from the same spot")
+        self.cancel_btn.setToolTip("Stop ripping, encoding or both. What is ripped already is kept")
+        self._make_side_menus()
         # One-time extra language (e.g. a German disc): only for the next "Rip disc".
         self.extra_languages: list[str] = []
         g.addWidget(QLabel("Languages:"), 2, 0)
@@ -465,6 +465,8 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         self.set_poster_size(self.cfg.behavior.poster_size)
         root.addWidget(prog)
         self._disc = None                  # timeline of the current/last disc
+        self._add_titles = None            # what you add to the disc that rips (addtitles.AddTitles)
+        self._disc_rows = []               # the rows of the This disc tab
         self._disc_plans = []              # the episode review's plans of that disc (This disc tab)
         self._info = {}                    # what the info card shows of that disc (film facts, episode list)
         self._rip_fraction = 0.0
@@ -524,10 +526,17 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         self.shutdown_box.setToolTip("When the rip and every encode are finished, Windows shuts down after a "
                                      "60-second warning (you can cancel it).")
         self._work_seen = False
+        self._shutdown_until = 0.0             # the countdown to the shutdown runs until then
+        self._shutdown_again = 0.0             # Windows didn't take it: asked again then
+        self._shutdown_tries = 0
         self.notes_btn = QPushButton("Notes…")
         self.notes_btn.setToolTip("A little notepad for mistakes you spot, to fix later (saved as you type)")
         self.notes_btn.clicked.connect(self.show_notes)
         self._notes = None
+        from discrip.gui.newview import PopMark
+        self.notes_mark = PopMark()                     # in the top bar while there is something in the notes
+        self.notes_mark.clicked.connect(self._open_marked)
+        self._marked = {"yours": False, "discrip": False}
         self.discrip_notes_btn = QPushButton("DiscRip's notes")
         self.discrip_notes_btn.setToolTip("What DiscRip has for you to do yourself, for example a DVD version to "
                                           "delete now that you have the film from Blu-ray")
@@ -654,7 +663,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
             return m
         add("&Disc", (("&Rip disc\tCtrl+R", self.rip_btn.click),
                       ("&Start / stop a series", self.series_btn.click),
-                      ("&Pause / Resume\tCtrl+P", self.pause_btn.click),
+                      ("&Pause / Resume both\tCtrl+P", self._press_pause),
                       ("Rip &later…", self.rip_later_btn.click),
                       (None, None), ("&Continue a show…", self.continue_show),
                       (None, None), ("Films and shows on my &server…", self.show_server_films),
@@ -709,10 +718,14 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
 
     # Keys that work anywhere in the window (shown in the menus too). A plain letter would go off while you type
     # in a box, so they all hold Ctrl; Delete only works while the encode queue has the focus.
-    SHORTCUTS = (("F1", "The guide"), ("Ctrl+R", "Rip disc"), ("Ctrl+P", "Pause / Resume"),
+    SHORTCUTS = (("F1", "The guide"), ("Ctrl+R", "Rip disc"), ("Ctrl+P", "Pause / Resume both"),
                  ("Ctrl+,", "Settings"), ("Ctrl+N", "Notes"), ("Ctrl+1 … Ctrl+6", "Go to a tab"),
                  ("Ctrl+F", "Search the encode queue"),
                  ("Delete", "Remove the selected encode from the queue"), ("Ctrl+Q", "Quit"))
+
+    def _press_pause(self):
+        if self.pause_btn.isEnabled():
+            self.toggle_pause()
 
     def _make_shortcuts(self):
         from PySide6.QtGui import QKeySequence, QShortcut
@@ -727,7 +740,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
                 button.click()
 
         key("Ctrl+R", lambda: press(self.rip_btn))
-        key("Ctrl+P", lambda: press(self.pause_btn))
+        key("Ctrl+P", self._press_pause)
         key("Ctrl+,", self.open_settings)
         key("Ctrl+N", self.show_notes)
         key("Ctrl+Q", self.quit_app)
@@ -754,10 +767,36 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
             def disc():
                 d = getattr(self, "_disc", None) or {}
                 return d.get("name") or d.get("label") or ""
-            self._notes = NotesDialog(self.cfg.state_dir / "notes.txt", disc, self)
+            self._notes = NotesDialog(self.cfg.state_dir / "notes.txt", disc, self, self._mark_notes)
         self._notes.show()
         self._notes.raise_()
         self._notes.activateWindow()
+
+    def _mark_notes(self, text: str | None = None):
+        """The question mark in the top bar pops in and out as long as there is something in your notes."""
+        if text is None:
+            try:
+                text = (self.cfg.state_dir / "notes.txt").read_text(encoding="utf-8")
+            except (OSError, ValueError):
+                text = ""
+        self._show_mark("yours", bool(text.strip()))
+
+    def _show_mark(self, whose: str, on: bool):
+        """The question mark is there for your notes, for DiscRip's notes, or for both."""
+        self._marked[whose] = on
+        names = [name for name, there in (("your notes", self._marked["yours"]),
+                                          ("DiscRip's notes", self._marked["discrip"])) if there]
+        self.notes_mark.setToolTip(f"There is something in {' and in '.join(names)}. Click to open; Cut there copies "
+                                   "it and empties the notes.")
+        self.notes_mark.setVisible(bool(names))
+
+    def _open_marked(self):
+        """The window with something in it; both when both have something."""
+        both = dict(self._marked)
+        if both["discrip"]:
+            self.show_discrip_notes()
+        if both["yours"]:
+            self.show_notes()
 
     def _put_shows_away(self):
         """Seasons that ended a while ago go into one archive file, so DiscRip has less to read."""
@@ -793,6 +832,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         from discrip import notes
         n = len(notes.load(self.cfg.state_dir))
         self.discrip_notes_btn.setText(f"DiscRip's notes ({n})" if n else "DiscRip's notes")
+        self._show_mark("discrip", bool(n))
         if self._discrip_notes is not None and self._discrip_notes.isVisible() \
                 and len(self._discrip_notes.boxes) != n:
             QTimer.singleShot(0, self._discrip_notes.fill)       # not while one of its boxes is being ticked
@@ -1191,6 +1231,8 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         self._title_lay.addWidget(self.version_btn)
         h.addWidget(self._title_box)
         h.addStretch()
+        h.addWidget(self.notes_mark)
+        self._mark_notes()
         self.studio_status = QLabel("")                  # Ripping from E: / Encoding / Idle
         self.studio_status.setObjectName("chip")
         self.studio_status.setTextFormat(Qt.RichText)
@@ -1379,9 +1421,14 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         here = next((d for d in self.drives if d.source == self.source), None)
         drive = (here.device or here.drive_name) if here is not None else ""
         drive = getattr(self, "_rip_file", "") or drive or self.source
-        reading = (getattr(self, "_disc", None) or {}).get("stage") == "rip" and not proc.user_paused()
-        if proc.user_paused():
-            text, colour = "Paused", WAIT_C
+        reading = (getattr(self, "_disc", None) or {}).get("stage") == "rip" and not proc.user_paused(proc.RIP)
+        rips, encodes = self.rip_thread is not None or self.scanning(), any(j.status == RUNNING for j in jobs)
+        held = [side for side, on in ((proc.RIP, rips), (proc.ENCODE, encodes)) if proc.user_paused(side)]
+        going = [side for side, on in ((proc.RIP, rips), (proc.ENCODE, encodes)) if on and side not in held]
+        if held:                                         # "Ripping, encoding paused": one goes on, the other stands still
+            text = f"{going[0].capitalize()}, {held[0]} paused" if going else \
+                "Paused" if len(held) == 2 else f"{held[0].capitalize()} paused"
+            colour = WORK_C if going else WAIT_C
         elif self.rip_thread is not None:
             text, colour = f"Ripping from {drive}", WORK_C
         elif self.scanning():
@@ -1438,7 +1485,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
             or f"<span style='color:{WAIT_C}'>Nothing finished yet</span>")
         mine = self._disc_jobs(jobs) if self._disc else []
         if mine:
-            colour = {DONE: DONE_C, RUNNING: WORK_C, FAILED: BAD_C}
+            colour = {DONE: DONE_C, RUNNING: WORK_C, FAILED: BAD_C, "cancelled": WAIT_C}
             folders = []
             for j in mine:
                 folder = str(Path(j.dst).parent)
@@ -1447,7 +1494,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
             parts = []
             for folder in folders:
                 parts.append(f"<b>{escape(folder)}</b>")
-                parts += [f"<span style='color:{colour.get(j.status, WAIT_C)}'>{escape(Path(j.dst).name)}</span>"
+                parts += [f"<span style='color:{colour.get('cancelled' if getattr(j, 'cancelled', False) else j.status, WAIT_C)}'>{escape(Path(j.dst).name)}</span>"
                           for j in mine if str(Path(j.dst).parent) == folder]
             self.studio_files.setText("<br>".join(parts))
         else:
@@ -1763,10 +1810,11 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         old_display, choice, ids, since = pick
         for job in list(self.queue.jobs):
             mine = job.id in ids if ids else bool(since and job.created >= since)
-            if mine and job.kind == "movie" and job.label.startswith(safe_name(old_display)):
+            if mine and job.kind in ("movie", "extra") and job.label.startswith(safe_name(old_display)):
                 try:
                     log.info("  %s", pipeline.rename_film(self.cfg, self.queue, job, old_display, choice))
-                    pipeline.remember_film(self.cfg, job, choice)
+                    if job.kind == "movie":
+                        pipeline.remember_film(self.cfg, job, choice)
                 except (OSError, ValueError) as exc:
                     log.warning("Wrong film: %s not renamed: %s", job.label, exc)
         if self.rip_thread is None:
@@ -1911,6 +1959,8 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         self.disc_tree.setUniformRowHeights(True)
         self.disc_tree.setItemDelegateForColumn(len(self.DISC_COLUMNS) - 1, make_pill_delegate(self.disc_tree))
         self.disc_tree.setStyleSheet("QTreeView::item { padding: 4px 2px; }")
+        self.disc_tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.disc_tree.customContextMenuRequested.connect(self._disc_menu)
         self.disc_tree.setMinimumHeight(170)            # about five titles before it scrolls
         self.disc_empty = QLabel("Put a disc in and press <b>Rip disc</b>: its titles show up here, each with "
                                  "its own status from ripping to <i>In library</i>.")
@@ -1968,7 +2018,9 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         show_all = self.disc_show_all.isChecked()
         rows = newview.disc_rows(self._disc_plans, self._disc_jobs(jobs), ripping, self._rip_fraction,
                                  enc_id, enc_f, key=pl.title_key, show_all=show_all,
-                                 titles=titles, scanned=bool((self._disc or {}).get("ready"))) if self._disc else []
+                                 titles=titles, scanned=bool((self._disc or {}).get("ready")),
+                                 film_titles=self._disc_details.get("film_titles") if self._disc_details else None,
+                                 added=self._add_titles.titles() if self._add_titles else ()) if self._disc else []
         all_rows = newview.disc_rows(self._disc_plans, [], False, show_all=True, titles=titles) \
             if self._disc and self._disc_plans else rows
         picked = sum(r["pick"] for r in all_rows)
@@ -1983,6 +2035,8 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         self.disc_show_all.setText("Picked only" if show_all else f"Show all {total}" if total else "Show all")
         self.disc_show_all.setVisible(bool(rows) and (left > 0 or show_all))
         self.disc_empty.setVisible(not rows)
+        self._disc_rows = rows                          # for the right-click menu
+        can_add = self._can_add_titles()
         self.disc_tree.setVisible(bool(rows))
         if self.disc_tree.topLevelItemCount() != len(rows):
             self.disc_tree.clear()
@@ -2003,7 +2057,10 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
             for c in (1, 3, 4, 5, 6, 7):
                 it.setFont(c, mono)
             it.setData(8, Qt.UserRole, r["state"])
-            it.setToolTip(2, r.get("why", "") or r["title"])
+            tip = r.get("why", "") or r["title"]
+            if can_add and r["state"] == "skip" and r["disc_title"] is not None:
+                tip = "\n".join(x for x in (tip, "Right-click to add it to the queue") if x)
+            it.setToolTip(2, tip)
             it.setToolTip(5, r.get("encoded_tip", ""))
         for c in range(len(self.DISC_COLUMNS)):
             self.disc_tree.resizeColumnToContents(c)
@@ -2018,6 +2075,87 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         self.box_squares.set_squares(squares)
         self.box_squares.setVisible(bool(squares))
         self.box_next.setText(nxt if squares else "")
+
+    def _can_add_titles(self) -> bool:
+        """A disc is ripping, and its titles are settled: one left out can still be added."""
+        return (self._add_titles is not None and self.rip_thread is not None and not self.stop.is_set()
+                and (self._disc or {}).get("stage") == "rip"
+                and bool(self._disc_plans or self._disc_details.get("film_titles")))
+
+    def _disc_menu(self, pos):
+        """Right-click on a title in This disc: add it to the queue while the disc rips."""
+        row = self.disc_tree.indexOfTopLevelItem(self.disc_tree.itemAt(pos)) if self.disc_tree.itemAt(pos) else -1
+        if 0 <= row < len(self._disc_rows):
+            menu = QMenu(self)
+            self._fill_disc_menu(menu, self._disc_rows[row])
+            menu.exec(self.disc_tree.viewport().mapToGlobal(pos))
+
+    def _fill_disc_menu(self, menu, row: dict) -> None:
+        title = row["disc_title"]
+
+        def only_say(text):
+            menu.addAction(text).setEnabled(False)
+        if not self._can_add_titles():
+            only_say("Add to the queue (only while the disc rips)")
+        elif title is not None and any(a.title.id == title.id for a in self._add_titles.waiting()):
+            menu.addAction("Take it out of the queue again").triggered.connect(lambda: self._take_title_out(title))
+        elif row["state"] != "skip" or title is None:
+            only_say("It is in the queue already")
+        elif str(row.get("why", "")).startswith("already"):
+            only_say("It is ripped already")
+        elif not self._disc_plans:
+            menu.addAction("Add to the queue").triggered.connect(lambda: self._add_title(title))
+        else:
+            menu.addAction("Add to the queue as an extra").triggered.connect(lambda: self._add_title(title))
+            menu.addAction("Add to the queue as an episode…").triggered.connect(
+                lambda: self._add_title(title, as_episode=True))
+
+    def _add_title(self, title, as_episode: bool = False) -> None:
+        """Rip `title` too, when the disc's own titles are done."""
+        adds, plans = self._add_titles, self._disc_plans
+        episode, season = None, 1
+        if plans:
+            eps = [p for p in plans if p.include and p.kind == "episode"]
+            session = self._store().active()
+            season = eps[0].season if eps else session.season if session else plans[0].season
+            if as_episode:
+                episode = self._ask_episode(title, season, [n for p in eps if p.season == season for n in p.numbers])
+                if episode is None:
+                    return
+        if adds is None or adds is not self._add_titles or not self._can_add_titles():      # it ended meanwhile
+            added = False
+        elif plans:
+            added = adds.add_to_series(plans, title, season, episode)
+        else:
+            added = adds.add_film_title(title)
+        if added:
+            log.info("Title %d is added to the queue: it is ripped after the disc's other titles", title.id)
+        else:
+            QMessageBox.information(self, "DiscRip", "The disc is done ripping, so the title couldn't be added.")
+        self._show_disc_boxes()
+        self._refresh_disc_tab()
+
+    def _ask_episode(self, title, season: int, taken: list[int]) -> int | None:
+        """Which episode of the season is this title? Not one that another title of the disc already is."""
+        number, why = max(taken, default=0) + 1, ""
+        while True:
+            number, ok = QInputDialog.getInt(
+                self, "Add to the queue", f"{why}Which episode of season {season} is title {title.id} "
+                f"({fmt_duration(title.duration)})?", number, 1, 999)
+            if not ok:
+                return None
+            if number not in taken:
+                return number
+            why = f"Another title on this disc is already episode {number}.\n"
+
+    def _take_title_out(self, title) -> None:
+        if self._add_titles is None or not self._add_titles.undo(title.id, self._disc_plans):
+            QMessageBox.information(self, "DiscRip", "The title is being ripped already. Skip for now or Cancel "
+                                                     "stops it.")
+        else:
+            log.info("Title %d is taken out of the queue again", title.id)
+        self._show_disc_boxes()
+        self._refresh_disc_tab()
 
     def _kept_streams_of(self, row):
         """The kept audio of a row's title (its streams when the title isn't known)."""
@@ -2124,8 +2262,6 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         b.notify.connect(self.notify)
         self.rip_btn.clicked.connect(lambda: self.start_rip())
         self.need_drive_btn.clicked.connect(self.look_for_drive)
-        self.cancel_btn.clicked.connect(self.cancel)
-        self.pause_btn.toggled.connect(self.toggle_pause)
         self.extra_lang_btn.clicked.connect(self.pick_extra_language)
         self.clear_lang_btn.clicked.connect(lambda: (self.set_extra_languages([]), self.set_subtitle_pick([])))
         self.disc_subs_btn.clicked.connect(self.check_disc_subtitles)
@@ -2168,7 +2304,6 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         why = "Finish setting up first: " + ", ".join(i.name for i in missing) if missing else ""
         self.rip_btn.setEnabled(not busy and not missing)
         self.rip_btn.setToolTip(why or "Rip the disc in the drive, then encode and file it")
-        self.cancel_btn.setEnabled(busy or self.scanning())
         self._update_pause_button()
         self._show_need_drive()
         if self._was_busy and not busy:
@@ -2186,9 +2321,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
                 # WM_DEVICECHANGE, DBT_DEVICEARRIVAL / DBT_DEVICEREMOVECOMPLETE, a volume (DBT_DEVTYP_VOLUME)
                 if msg.message == 0x0011:
                     self._windows_ends = time.monotonic()      # Windows restarts: DiscRip opens again after it
-                if msg.message == 0x0011 and self._restart_guard.active:      # WM_QUERYENDSESSION: not now
-                    log.warning("Windows wanted to restart or shut down; DiscRip asked it to wait (%s).",
-                                self._restart_guard.reason)
+                if msg.message == 0x0011 and self._windows_asks(int(msg.lParam or 0)):    # WM_QUERYENDSESSION: not now
                     return True, 0
                 if msg.message == 0x0219 and msg.wParam == 0x0007 and self.no_drive:   # DBT_DEVNODES_CHANGED:
                     self.poll_timer.start(3000)        # something was plugged in; maybe the missing drive
@@ -2418,7 +2551,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         log.info("New disc in %s: '%s'. Scanning it; press Rip disc to rip it.", drive.device or drive.source,
                  drive.disc_name or "no label")
         self._disc = {"label": drive.disc_name or "New disc", "stage": "scan", "jobs": []}
-        self._disc_plans, self._disc_details = [], {}
+        self._disc_plans, self._disc_details, self._add_titles = [], {}, None
         self._info = {"scanning": True}
         cfg, tool, bridge, source = self.cfg, self.tools.makemkvcon, self.bridge, drive.source
         if self.extra_languages:                         # the same track rule as the rip, so it can use this scan
@@ -2506,6 +2639,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         if (self._disc or {}).get("ready"):
             self.rip_label.setText("")
         self._disc, self._disc_plans, self._disc_details, self._info = None, [], {}, {}
+        self._add_titles = None
         self.rip_poster.clear()
         self.timeline_label.setText("Put a disc in and press <b>Rip disc</b>.")
         self._show_disc_boxes()
@@ -2529,7 +2663,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
     def _show_need_drive(self):
         """Without a disc drive there is nothing to rip: one wide Need disc drive takes the place of the top
         bar's buttons. A disc file dropped on the window still rips, with Pause and Cancel back for that long;
-        Pause is there too while something encodes."""
+        they are there too while something encodes."""
         if not hasattr(self, "studio_cpu") or not hasattr(self, "_drive_actions"):
             return                                       # the window is still being built
         busy, none, wide = self.busy(), self.no_drive, self.width() >= self.NARROWER
@@ -2542,7 +2676,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
                                        "on the window to rip that.")
         self.rip_btn.setVisible(not none)
         self.series_btn.setVisible(not none and (wide or self.series_on))      # else in the Disc menu
-        self.cancel_btn.setVisible(not need)
+        self.cancel_btn.setVisible(not need or self.cancel_btn.isEnabled())
         self.pause_btn.setVisible(not need or self.pause_btn.isEnabled())
         planned = self.rip_at is not None                # a delayed start stays in view
         self.rip_later_btn.setVisible(planned or (wide and not none))
@@ -2662,6 +2796,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
                                    show_choice=pipeline.ShowChoice(), skip_title=self._skip_title,
                                    series_only=series_only, in_turn=self.series_on, follows=self._series_follows)
         self._show_choice = opts.show_choice
+        self._add_titles = opts.add_titles = pipeline.AddTitles()
         self.episodes_spin.setValue(0)                  # next rip only
         self.film_only_btn.setChecked(False)
         drive = next((d for d in self.drives if d.source == opts.source), None)
@@ -2778,8 +2913,8 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         if (self._disc or {}).get("stage") != "rip" or not self._disc_plans:
             return None
         have = {j.title_key for j in self._disc_jobs(self.queue.jobs) if j.title_key}
-        now = next((p for p in self._disc_plans if getattr(p, "include", False)
-                    and pl.title_key(p.title) not in have), None)
+        from discrip.gui.newview import rip_order
+        now = next(iter(rip_order(self._disc_plans, have, pl.title_key)), None)
         size = getattr(getattr(now, "title", None), "size_bytes", 0)
         if not size:
             return None
@@ -3007,10 +3142,60 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
             self._count_notes()
         QTimer.singleShot(500, poll)
 
+    def _make_side_menus(self):
+        """Pause and Cancel each open three choices: ripping, encoding or both."""
+        self._pause_acts, self._cancel_acts = {}, {}
+        for button, acts, slot in ((self.pause_btn, self._pause_acts, self._pause_clicked),
+                                   (self.cancel_btn, self._cancel_acts, self._cancel_clicked)):
+            menu = QMenu(button)
+            for side in (*proc.SIDES, "both"):
+                acts[side] = menu.addAction("")
+                acts[side].triggered.connect(lambda _=False, side=side, slot=slot: slot(side))
+            button.setMenu(menu)
+        for side, act in self._cancel_acts.items():
+            act.setText(f"Cancel {side}")
+
+    def _pause_clicked(self, side: str):
+        if side == "both":
+            self.toggle_pause()
+        else:
+            self.set_paused(not proc.user_paused(side), side)
+
+    def _cancel_clicked(self, side: str):
+        if side == proc.RIP:
+            self.cancel()
+        elif side == proc.ENCODE:
+            self.cancel_encoding()
+        else:
+            self.cancel_both()
+
+    def _cancellable(self) -> tuple:
+        """(the encode that runs or None, the ones that wait). One that is encoded already is only checked and filed."""
+        now = self.worker.current if self.worker else None
+        return now, [j for j in list(self.queue.jobs) if j.status == PENDING and not j.stage]
+
     def _update_pause_button(self):
-        """Pause works while something rips or encodes (or waits to); Resume always while paused."""
-        working = self.busy() or any(j.status in (RUNNING, PENDING) for j in list(self.queue.jobs))
-        self.pause_btn.setEnabled(working or proc.user_paused())
+        """Pause works while something rips or encodes (or waits to); Resume always while paused. The same for
+        each of the choices in the two menus."""
+        rips = self.busy() or self.scanning()
+        encodes = any(j.status in (RUNNING, PENDING) for j in list(self.queue.jobs))
+        held = {side: proc.user_paused(side) for side in proc.SIDES}
+        for side, works in ((proc.RIP, rips), (proc.ENCODE, encodes)):
+            self._pause_acts[side].setText(f"{'Resume' if held[side] else 'Pause'} {side}")
+            self._pause_acts[side].setEnabled(works or held[side])
+        self._pause_acts["both"].setText(("Resume" if all(held.values()) else "Pause") + " both")
+        self._pause_acts["both"].setEnabled(rips or encodes or any(held.values()))
+        self.pause_btn.setEnabled(rips or encodes or any(held.values()))
+        self.pause_btn.setText("Resume" if any(held.values()) else "Pause")
+        self.pause_btn.setToolTip(
+            f"Paused: {' and '.join(s for s in proc.SIDES if held[s])}. Press to carry on from the same spot."
+            if any(held.values()) else
+            "Pause ripping, encoding or both where they are; Resume carries on from the same spot")
+        now, waiting = self._cancellable()
+        self._cancel_acts[proc.RIP].setEnabled(rips)
+        self._cancel_acts[proc.ENCODE].setEnabled(bool(now or waiting))
+        self._cancel_acts["both"].setEnabled(bool(rips or now or waiting))
+        self.cancel_btn.setEnabled(bool(rips or now or waiting))
         self._show_need_drive()
         self._update_disc_spin()
 
@@ -3019,38 +3204,101 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         if not hasattr(self, "disc_spin"):
             return
         d = next((d for d in getattr(self, "drives", []) if d.source == self.source), None)
-        if (self.rip_thread is not None or self.scanning()) and not proc.user_paused():
+        if (self.rip_thread is not None or self.scanning()) and not proc.user_paused(proc.RIP):
             self.disc_spin.set_state("spinning")
         elif self.rip_thread is not None or self.scanning() or (d is not None and d.has_disc):
             self.disc_spin.set_state("still")
         else:
             self.disc_spin.set_state("empty")
 
-    def toggle_pause(self, on: bool):
-        """Freeze ripping, encoding and cutting where they are; Resume carries on from the same spot."""
-        if on:
-            proc.pause_by_user()
-            self.pause_btn.setText("Resume")
-            self.pause_btn.setToolTip("Carry on ripping and encoding from where they were paused")
-            if self.busy():
-                self.rip_label.setText("Ripping: paused — press Resume to carry on")
-        else:
-            gap = proc.resume_by_user()
-            self.pause_btn.setText("Pause")
-            self.pause_btn.setToolTip("Pause ripping and encoding where they are; Resume carries on from the same spot")
+    def toggle_pause(self):
+        """Ctrl+P and "both": pause everything, or carry on with everything when all of it is paused."""
+        self.set_paused(not all(proc.user_paused(side) for side in proc.SIDES))
+
+    def set_paused(self, on: bool, *sides):
+        """Freeze ripping (and cutting), encoding or (neither named) both where they are; Resume carries on from the
+        same spot. While only the rip is paused, an encode that waited for the disc goes on."""
+        sides = sides or proc.SIDES
+        for side in sides:
+            if on:
+                proc.pause_by_user(side)
+                continue
+            gap = proc.resume_by_user(side)
             # the paused time is not "no progress": the stuck warnings start counting again from now
-            if self._rip_moved:
+            if side == proc.RIP and self._rip_moved:
                 self._rip_moved = (*self._rip_moved[:-1], self._rip_moved[-1] + gap)
-            if self._enc_moved:
+            if side == proc.ENCODE and self._enc_moved:
                 self._enc_moved = (*self._enc_moved[:-1], self._enc_moved[-1] + gap)
+        now = self.worker.current if self.worker else None
+        if not on and proc.ENCODE in sides and now is not None:
+            self.enc_label.setText(f"Encoding {now.label}")     # until HandBrake tells more
+        if on and proc.RIP in sides and self.busy():
+            self.rip_label.setText("Ripping: paused — press Resume to carry on")
         self.refresh_queue()
 
     def cancel(self):
         """Stop the rip: kills makemkvcon; MakeMKV settings are restored by the rip thread."""
         self.stop.set()
-        proc.terminate_matching("makemkvcon")   # encodes keep running; they're in the queue
-        proc.terminate_matching("mkvmerge")     # cutting a title into episodes
+        proc.terminate_side(proc.RIP)           # also cutting into episodes; encodes keep running, they're in the queue
+        if proc.user_paused(proc.RIP):
+            self.set_paused(False, proc.RIP)    # nothing left to hold: the next disc isn't paused from the start
         log.warning("Cancelling…")
+
+    def cancel_encoding(self):
+        """Cancel encoding: asks first, because hours of work can be lost, and whether the ones that wait go too."""
+        now, waiting = self._cancellable()
+        if now is None and not waiting:
+            return
+        box, no = self._cancel_box("Cancel encoding", now, waiting)
+        one = box.addButton("Cancel this one", QMessageBox.DestructiveRole) if now and waiting else None
+        n = len(waiting) + bool(now)
+        box.addButton("Cancel it" if n == 1 else f"Cancel all {n}", QMessageBox.DestructiveRole)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is None or clicked is no:
+            return
+        self._cancel_encodes(now, [] if one is not None and clicked is one else waiting)
+
+    def cancel_both(self):
+        now, waiting = self._cancellable()
+        rips = self.busy() or self.scanning()
+        if now or waiting:
+            box, no = self._cancel_box("Cancel ripping and encoding" if rips else "Cancel encoding", now, waiting)
+            box.addButton("Cancel both" if rips else "Cancel encoding", QMessageBox.DestructiveRole)
+            box.exec()
+            if box.clickedButton() in (None, no):
+                return
+        if self.busy() or self.scanning():
+            self.cancel()
+        self._cancel_encodes(now, waiting)
+
+    def _cancel_box(self, title, now, waiting):
+        """(the question before an encode is cancelled, its "Keep going" button)."""
+        lines = []
+        if now is not None:
+            at = self._enc_fraction[1] if self._enc_fraction[0] == now.id else None
+            lines.append(f"{now.label} is being encoded" + (f" and is {at * 100:.0f}% done." if at else "."))
+        if waiting:
+            lines.append(f"{len(waiting)} encode{'s' if len(waiting) != 1 else ''} "
+                         f"{'wait' if len(waiting) != 1 else 'waits'} in the queue.")
+        box = QMessageBox(self)
+        box.setWindowTitle(title)
+        box.setText(" ".join(lines))
+        box.setInformativeText("The ripped files are kept, so no disc has to be ripped again. Retry failed encodes them "
+                               "after all, from the beginning.")
+        no = box.addButton("Keep going", QMessageBox.RejectRole)
+        box.setDefaultButton(no)
+        box.setEscapeButton(no)
+        return box, no
+
+    def _cancel_encodes(self, now, waiting):
+        if self.worker is None:
+            self.queue.cancel_waiting(waiting)
+        else:
+            self.worker.cancel([*waiting, *([now] if now else [])])
+        if proc.user_paused(proc.ENCODE) and not self._cancellable()[1]:
+            self.set_paused(False, proc.ENCODE)
+        self.refresh_queue()
 
     # ------------------------------------------------------------------ dialogs requested by the core
     def on_request(self, req: Request):
@@ -3196,8 +3444,8 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         """The encode bar while HandBrake reports nothing: a new encode starts, it is paused, or the finished
         file is checked and moved. Without this the last encode's 100% stayed there."""
         current = self.worker.current if self.worker else None
+        waits = self.queue.disc_first and not self.cfg.behavior.encode_while_ripping
         step = getattr(current, "step", None)
-        waits = self.queue.is_ripping and not self.cfg.behavior.encode_while_ripping
         if current is not None:
             at = self._enc_fraction
             if at[0] != current.id or at[1] is None:
@@ -3206,8 +3454,8 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
                         else "Starting the encode")
             elif at[1] >= 0.9995:
                 return
-            elif proc.user_paused() or waits:                    # its "done around" is no longer true
-                fraction, text = at[1], f"{at[1] * 100:.1f}%  —  " + ("paused" if proc.user_paused()
+            elif proc.user_paused(proc.ENCODE) or waits:                    # its "done around" is no longer true
+                fraction, text = at[1], f"{at[1] * 100:.1f}%  —  " + ("paused" if proc.user_paused(proc.ENCODE)
                                                                       else "paused while the disc rips")
             else:
                 return
@@ -3680,7 +3928,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
                 self._season_menu(rows.pop(), pos)
             return
         menu = QMenu(self)
-        from discrip.jobqueue import can_undo_rename, find_moved
+        from discrip.jobqueue import can_mark, can_undo_rename, find_moved
         find_moved(self.queue, job)                # its folder may have been renamed outside DiscRip
         top = menu.addAction("Move to top")
         top.setToolTip("Encode this next (all the rows you selected)")
@@ -3688,6 +3936,15 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
             [job.id] if job.status == PENDING else [])
         top.setEnabled(bool(waiting))
         ren = menu.addAction("Rename…")
+        as_extra = menu.addAction("It's an extra…")
+        as_extra.setToolTip("This isn't an episode but a bonus feature: give it a name, and it goes in the show's Extras "
+                            "folder, where Jellyfin shows it as one")
+        as_cut = menu.addAction("It's another cut of an episode…")
+        as_cut.setToolTip("An alternative ending or a longer version: it gets the episode's number and name, with the "
+                          "version after it")
+        for a in (as_extra, as_cut):
+            a.setVisible(job.kind == "episode")
+            a.setEnabled(can_mark(job))
         undo = menu.addAction("Undo rename") if can_undo_rename(job) else None
         from discrip import epcheck
         unswap = menu.addAction("Undo name swap") if epcheck.can_undo_swap(self.queue, job) else None
@@ -3717,6 +3974,8 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         chosen = menu.exec(self.queue_table.viewport().mapToGlobal(pos))
         if chosen is ren:
             self.rename_job(job)
+        elif chosen in (as_extra, as_cut):
+            self.mark_job(job, cut=chosen is as_cut)
         elif chosen is top:
             self.move_to_top(waiting)
         elif undo is not None and chosen is undo:
@@ -3966,12 +4225,11 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
     def _stuck_why(self) -> str:
         """Ripping or encoding that has not moved for a long time."""
         now, why = time.monotonic(), []
-        if proc.user_paused():                     # paused by you: standing still is the point
-            return ""
         reading = (getattr(self, "_disc", None) or {}).get("stage") in ("scan", "rip")
-        if self.rip_thread is not None and reading and self._rip_moved                 and now - self._rip_moved[1] > RIP_STUCK_SECONDS:
+        if self.rip_thread is not None and reading and self._rip_moved \
+                and not proc.user_paused(proc.RIP) and now - self._rip_moved[1] > RIP_STUCK_SECONDS:
             why.append(f"Ripping looks stuck: no progress for {fmt_duration(now - self._rip_moved[1])}")
-        if self._enc_moved and now - self._enc_moved[2] > ENC_STUCK_SECONDS:
+        if self._enc_moved and not proc.user_paused(proc.ENCODE) and now - self._enc_moved[2] > ENC_STUCK_SECONDS:
             why.append(f"Encoding looks stuck: no progress for {fmt_duration(now - self._enc_moved[2])}")
         from discrip.step import STUCK_SECONDS
         step = getattr(self.worker.checking, "step", None) if self.worker else None
@@ -3989,6 +4247,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
                 j.status == FAILED or (_without_flag(j.flag) if j.ask_with else j.flag))]
         else:
             bad = [j for j in jobs if j.status == FAILED]
+        bad = [j for j in bad if not getattr(j, "cancelled", False)]               # your own doing: nothing went wrong
         self._enc_suspect = "; ".join(f"{j.label}: {'encode failed' if j.status == FAILED else j.flag}"
                                       for j in bad[:3])
         self._paint_bars()
@@ -4227,7 +4486,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
                 self._all_left = seconds
                 end = datetime.now() + timedelta(seconds=seconds)
                 text += f", about {fmt_duration(seconds)} — done around {end:%H:%M}"
-        if self.queue.is_ripping and not self.cfg.behavior.encode_while_ripping:
+        if self.queue.disc_first and not self.cfg.behavior.encode_while_ripping:
             text += " (encoding waits while the disc rips)"
         self.total_label.setText(text)
 
@@ -4386,24 +4645,43 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
     def _check_shutdown(self, jobs):
         """With the box ticked: once work has run (a rip, or encodes waiting/running) and nothing is
         left, schedule the shutdown (once) and offer to cancel it."""
+        working = bool(self._working_on()) or any(j.status in (PENDING, RUNNING) and not j.away for j in jobs)
+        if working and time.monotonic() < self._shutdown_until:      # new work during the countdown: not yet
+            self._shutdown_until = 0.0
+            if power.cancel_shutdown():
+                self._shutdown_notice.close()
+                self.shutdown_box.setChecked(True)
+                log.info("DiscRip has work again: the PC shuts down when that is done.")
         if not self.shutdown_box.isChecked():
-            self._work_seen = False
+            self._work_seen, self._shutdown_tries, self._shutdown_again = False, 0, 0.0
             return
-        if self.busy() or any(j.status in (PENDING, RUNNING) for j in jobs):
+        if working:
             self._work_seen = True
             return
-        if not self._work_seen:
+        if not self._work_seen or time.monotonic() < self._shutdown_again:
             return                              # ticked with nothing to wait for: wait for work
-        self._work_seen = False
-        self.shutdown_box.setChecked(False)
-        if power.schedule_shutdown():
+        if not power.schedule_shutdown():
+            self._shutdown_tries += 1           # e.g. Windows still shows that DiscRip stopped the last one
+            self._shutdown_again = time.monotonic() + 60
+            if self._shutdown_tries >= 10:
+                self._work_seen = False
+                self.shutdown_box.setChecked(False)
+        else:
+            self._work_seen, self._shutdown_tries = False, 0
+            self._shutdown_until = time.monotonic() + power.DELAY
+            self.shutdown_box.setChecked(False)
             box = QMessageBox(self)
             box.setWindowTitle("DiscRip")
             box.setIcon(QMessageBox.Warning)
             box.setText(f"Everything is done. The PC shuts down in {power.DELAY} seconds.")
             cancel = box.addButton("Cancel shutdown", QMessageBox.RejectRole)
             box.addButton("Shut down", QMessageBox.AcceptRole)
-            box.buttonClicked.connect(lambda b: power.cancel_shutdown() if b is cancel else None)
+
+            def clicked(b):
+                if b is cancel:
+                    self._shutdown_until = 0.0
+                    power.cancel_shutdown()
+            box.buttonClicked.connect(clicked)
             box.setModal(False)
             box.show()
             self._shutdown_notice = box
@@ -4639,6 +4917,35 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
             log.info("%s", rename_job(self.queue, job, text))
         except (ValueError, OSError) as exc:
             QMessageBox.warning(self, "Not renamed", str(exc))
+        self.refresh_queue()
+
+    def mark_job(self, job, cut: bool = False) -> None:
+        """An episode in the queue that is an extra, or another version of an episode."""
+        from discrip.gui.dialogs import CutDialog
+        from discrip.jobqueue import cut_name, mark_job
+        season, numbers = series.file_episodes(Path(job.dst).name) or (None, [])
+        if cut:
+            if season is None:
+                return
+            names = {}
+            for j in self.queue.jobs:
+                code = series.file_episodes(Path(j.dst).name)
+                if j.kind == "episode" and code and code[0] == season and Path(j.dst).parent == Path(job.dst).parent:
+                    names.setdefault(code[1][0], j.label)
+            d = CutDialog(season, names, max(1, numbers[0] - 1), self)
+            if d.exec() != QDialog.Accepted:
+                return
+            kind, name = "cut", cut_name(self.queue, job, *d.answer(), self.cfg.series.naming)
+        else:
+            start = f"Season {season} extra" if season is not None else ""
+            text, ok = QInputDialog.getText(self, "It's an extra", "What is it called?", text=start)
+            if not ok or not text.strip():
+                return
+            kind, name = "extra", text
+        try:
+            log.info("%s", mark_job(self.queue, job, kind, name))
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "Not changed", str(exc))
         self.refresh_queue()
 
     def undo_rename(self, job=None):
@@ -4988,18 +5295,19 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         raw, enc = self._job_sizes(j)
         length = newview.fmt_length(j.expected_duration) if j.expected_duration else ""
         encoded = newview.fmt_size(enc) + ("…" if enc and j.status == RUNNING else "")
-        cells = (j.status, j.label + ("  · a guess" if is_guess(j.sure) else ""), length, newview.fmt_size(raw), encoded,
+        status = "cancelled" if j.cancelled else j.status
+        cells = (status, j.label + ("  · a guess" if is_guess(j.sure) else ""), length, newview.fmt_size(raw), encoded,
                  j.dst, info, took(j))
         tips = [""] * len(cells)
         if enc and raw:
             tips[4] = (f"{enc / raw * 100:.0f}% of the {newview.fmt_size(raw)} rip"
                        + (" (written so far)" if j.status == RUNNING else ""))
-        tips[0] = status_tip(j, ahead=ahead, paused=proc.user_paused(), disc_first=self.queue.is_ripping
+        tips[0] = status_tip(j, ahead=ahead, paused=proc.user_paused(proc.ENCODE), disc_first=self.queue.disc_first
                              and not self.cfg.behavior.encode_while_ripping)
         for c in (1, 5, 6):
             tips[c] = cells[c]                  # the whole text, when the column cuts it short
         tips[1] += sure_tip(j)
-        return cells, STATUS_COLORS.get(j.status, "#000"), tuple(tips)
+        return cells, STATUS_COLORS.get(status, "#000"), tuple(tips)
 
     def _season_cells(self, jobs):
         """The cells of a season on one line: everything added up."""
@@ -5148,13 +5456,49 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
             out.append(bool(hide))
         return out
 
+    # threads that write to your files, by name
+    FILE_WORK = {"danish-subtitles": "adding subtitles", "xxx-warning": "joining the XXX warning on",
+                 "background": "working on your files", "episode-check": "checking episode names",
+                 "wrong-show": "fixing names", "pcsetup": "installing programs"}
+
+    def _working_on(self) -> str:
+        """What a shutdown would cut off ("ripping a disc and encoding"); "" when nothing goes on. Encodes that wait
+        for their turn count too, so nothing slips in between two of them."""
+        encoding = bool(self.worker and self.worker.busy) or (
+            self.worker is not None and any(j.status == PENDING and not j.away for j in list(self.queue.jobs)))
+        what = [w for w, on in (("ripping a disc", self.busy()), ("encoding", encoding)) if on]
+        names = {t.name for t in threading.enumerate()}
+        what += [w for name, w in self.FILE_WORK.items() if name in names]
+        return " and ".join(what)
+
+    def _windows_asks(self, flags: int) -> bool:
+        """Windows wants to shut down. True: "no, not now". When you asked for the shutdown, DiscRip remembers it and
+        shuts the PC down itself when everything is done."""
+        from discrip import power
+        self._hold_windows()                             # as it is right now, not two seconds ago
+        if not self._restart_guard.active or flags & power.CRITICAL:       # critical: Windows doesn't listen any more
+            return False
+        log.warning("Windows wanted to restart or shut down; DiscRip said no (%s).", self._restart_guard.reason)
+        if power.shutdown_by_hand(flags):
+            QTimer.singleShot(0, self._shut_down_later)
+        return True
+
+    def _shut_down_later(self):
+        self._work_seen = True
+        if self.shutdown_box.isChecked():
+            return
+        self.shutdown_box.setChecked(True)
+        text = ("DiscRip isn't done yet, so the PC stays on. It shuts down by itself when everything is done. To keep it "
+                "on, untick \"Shut down the PC\" in DiscRip.")
+        log.warning("%s", text)
+        self.notify("The shutdown waits for DiscRip", text)
+
     def _hold_windows(self):
-        """While something rips or encodes, ask Windows to wait with a restart (Settings: keep the PC awake)."""
-        ripping = self.rip_thread is not None and self.rip_thread.is_alive()
-        encoding = bool(self.worker and self.worker.busy)
-        what = " and ".join(w for w, on in (("ripping a disc", ripping), ("encoding", encoding)) if on)
-        reason = f"DiscRip is {what}. Restarting now would interrupt it." \
-            if what and self.cfg.behavior.keep_awake and not self._quitting else ""
+        """While DiscRip works, Windows may not shut down or restart."""
+        what = self._working_on() if not self._quitting else ""
+        reason = f"DiscRip is {what}. " + (
+            "It is paused: press Resume in DiscRip, or it never gets done." if proc.user_paused() else
+            "Press Cancel: DiscRip finishes first.") if what else ""
         self._restart_guard.hold(int(self.winId()), reason)
         waits = any(j.status in (PENDING, RUNNING) for j in self.queue.jobs) and not self._quitting
         if waits != self._opens_again:
@@ -5190,7 +5534,8 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
             pending = sum(j.status == PENDING for j in jobs)
             self.enc_label.setText(f"Encoding: idle" + (f" ({pending} waiting)" if pending else ""))
             stepped, self._enc_stepped = getattr(self, "_enc_stepped", False), False
-            all_done = not pending and (self.enc_bar.value() > 0 or stepped) and any(j.status == DONE for j in jobs)
+            last = self.queue.get(self._enc_fraction[0])
+            all_done = not pending and not (last and last.cancelled) and (self.enc_bar.value() > 0 or stepped) and any(j.status == DONE for j in jobs)
             if all_done:                    # everything encoded: a full, green bar
                 self.enc_bar.setRange(0, 1000)
                 self.enc_bar.setValue(1000)
@@ -5212,7 +5557,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         self._refresh_studio(jobs)
         self._show_encode_step(jobs)
         # last: while a disc rips, say why encoding stands still
-        if self.queue.is_ripping and not self.cfg.behavior.encode_while_ripping:
+        if self.queue.disc_first and not self.cfg.behavior.encode_while_ripping:
             current = self.worker.current if self.worker else None
             if current is not None:
                 self.enc_label.setText(f"Encoding {current.label}  —  paused while the disc rips")
@@ -5220,7 +5565,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
                 self.enc_label.setText("Encoding starts when the disc is ripped")
         elif self.worker and self.worker.waits_for and not any(j.status == RUNNING for j in jobs):
             self.enc_label.setText(f"The next encode starts when {self.worker.waits_for}")
-        if proc.user_paused():                    # last of all: paused by you
+        if proc.user_paused(proc.ENCODE):         # last of all: paused by you
             current = self.worker.current if self.worker else None
             self.enc_label.setText(f"Encoding {current.label}  —  paused, press Resume to carry on" if current
                                    else "Encoding: paused, press Resume to carry on")
@@ -5238,7 +5583,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         encoding = any(j.status == RUNNING for j in jobs)
         state, at = taskbar.progress_state(
             self.rip_bar.value() / 1000 if reading else None, max(0, self.enc_bar.value()) / 1000 if encoding else None,
-            scanning=reading and self.rip_bar.maximum() == 0, paused=proc.user_paused(),
+            scanning=reading and self.rip_bar.maximum() == 0, paused=proc.user_paused(proc.RIP if reading else proc.ENCODE),
             trouble=bool(self._stuck or (reading and self._rip_trouble)))
         self._taskbar.show(int(self.winId()), state, at)
         waiting = sum(j.status == PENDING for j in jobs)

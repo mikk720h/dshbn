@@ -49,9 +49,17 @@ def add(state_dir: Path, text: str, **about) -> bool:
     return ok
 
 
-def remove(state_dir: Path, text: str) -> None:
+def remove(state_dir: Path, *texts: str) -> bool:
+    """False when they couldn't be taken out."""
     with _lock:
         notes = load(state_dir)
-        left = [n for n in notes if n["text"] != text]
-        if len(left) != len(notes):
-            _save(state_dir, left)
+        left = [n for n in notes if n["text"] not in texts]
+        return len(left) == len(notes) or _save(state_dir, left)
+
+
+def put_back(state_dir: Path, cut: list[dict]) -> bool:
+    """Notes that were cut are there again, before the newer ones."""
+    with _lock:
+        notes = load(state_dir)
+        there = {n["text"] for n in notes}
+        return _save(state_dir, [*(n for n in cut if n["text"] not in there), *notes])

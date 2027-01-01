@@ -15,6 +15,8 @@ def run(cfg: Config) -> int:
     from discrip.gui.mainwindow import MainWindow
 
     _own_taskbar_button()
+    from discrip import power
+    power.asked_first()
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("DiscRip")
     if not _only_one(cfg):

@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from discrip import notes, pipeline, serverfilms
 from discrip.jobqueue import DONE
@@ -151,10 +152,50 @@ class NotesWindowTests(WindowFitTests):
         self.assertEqual(win.discrip_notes_btn.text(), "DiscRip's notes (1)")
         win.discrip_notes_btn.click()
         d = win._discrip_notes
+        self.addCleanup(d.close)                                          # a left-over window holds other tests up
         self.assertEqual(len(d.boxes), 1)
         d.boxes[0].click()
         self.assertEqual(win.discrip_notes_btn.text(), "DiscRip's notes")
         self.assertEqual(notes.load(win.cfg.state_dir), [])
+
+    def test_question_mark_cut_and_put_back(self):
+        from PySide6.QtWidgets import QApplication
+        win = self.open()
+        folder = win.cfg.state_dir
+        self.assertTrue(win.notes_mark.isHidden())
+        notes.add(folder, "Delete the DVD version of Alien (1979).", film=["Alien", 1979, 348])
+        notes.add(folder, "Look at Heat.")
+        before = notes.load(folder)
+        win.refresh_queue()
+        self.assertFalse(win.notes_mark.isHidden())
+        win.notes_mark.clicked.emit()                                     # opens the one with something in it
+        d = win._discrip_notes
+        self.addCleanup(d.close)                                          # a left-over window holds other tests up
+        self.assertTrue(d.isVisible())
+        self.assertIsNone(win._notes)
+        self.assertTrue(d.back_btn.isHidden())
+        with mock.patch.object(type(QApplication.clipboard()), "text", return_value="another program's"):
+            d.cut_btn.click()
+        self.assertEqual(notes.load(folder), before)                      # not on the clipboard: nothing goes
+        d.cut_btn.click()
+        text = QApplication.clipboard().text()
+        self.assertIn("Alien (1979).\n\n", text)
+        self.assertIn("Look at Heat.", text)
+        self.assertEqual((notes.load(folder), d.boxes), ([], []))
+        self.assertTrue(win.notes_mark.isHidden())
+        self.assertFalse(d.cut_btn.isEnabled())
+        win.show_notes()
+        self.addCleanup(win._notes.close)
+        win._notes.edit.setPlainText("mine")
+        self.assertFalse(win.notes_mark.isHidden())                       # now for your own notes
+        notes.add(folder, "New one.")
+        d.back_btn.click()
+        self.assertEqual(notes.load(folder)[:2], before)                  # with what DiscRip knows about them
+        self.assertEqual(len(d.boxes), 3)
+        self.assertEqual(win.discrip_notes_btn.text(), "DiscRip's notes (3)")
+        self.assertTrue(d.back_btn.isHidden())
+        win._notes.edit.setPlainText("")
+        self.assertFalse(win.notes_mark.isHidden())                       # DiscRip's are still there
 
     def test_film_list(self):
         win = self.open()

@@ -2,10 +2,14 @@
 the disc, the guide's window and asking Windows to wait with a restart."""
 
 import json
+import os
+import subprocess
+import sys
 import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+from tests import POWER_CALLS
 from tests.test_window_fit import HAVE_QT, WindowFitTests as _Base
 
 if HAVE_QT:
@@ -156,6 +160,110 @@ class WindowIdeasTests(_Base):
         win._hold_windows()
         self.assertFalse(win._restart_guard.active)
         win.worker = real
+
+    def asked(self, win, flags=0, idle=1.0):
+        """Windows asks to shut down: what DiscRip answers, once it has had a moment."""
+        with mock.patch.object(power, "idle_seconds", return_value=idle):
+            said_no = win._windows_asks(flags)
+        self.app.processEvents()
+        return said_no
+
+    def working(self):
+        win = self.open()
+        self.busy = True
+        patch = mock.patch.object(type(win.worker), "busy", property(lambda w: self.busy))
+        patch.start()
+        self.addCleanup(patch.stop)
+        return win
+
+    def test_shutdown_is_refused_and_done_later(self):
+        POWER_CALLS.clear()
+        win = self.working()
+        self.assertTrue(self.asked(win))
+        self.assertTrue(win.shutdown_box.isChecked())
+        win.refresh_queue()
+        self.assertEqual(POWER_CALLS, [])                    # still encoding
+        self.busy = False
+        win.refresh_queue()
+        self.assertEqual(len(POWER_CALLS), 1)                # done: DiscRip shuts the PC down
+        self.assertFalse(self.asked(win))                    # and doesn't stop its own shutdown
+        self.busy = True                               # new work during the countdown
+        win.refresh_queue()
+        self.assertEqual(len(POWER_CALLS), 2)                # the countdown is stopped ...
+        self.assertTrue(win.shutdown_box.isChecked())        # ... and comes back later
+        win.shutdown_box.setChecked(False)
+
+    @unittest.skipUnless(os.name == "nt" and os.environ.get("QT_QPA_PLATFORM") == "windows",
+                         "needs real windows: set QT_QPA_PLATFORM=windows")
+    def test_the_answer_windows_itself_gets(self):
+        """Windows' own question, sent only to this test's window: nothing is shut down."""
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.WinDLL("user32")
+        user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        user32.SendMessageW.restype = ctypes.c_ssize_t
+        user32.ShutdownBlockReasonQuery.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+        win = self.working()
+        hwnd = int(win.winId())
+        with mock.patch.object(power, "idle_seconds", return_value=1.0):
+            for how in (win.show, win.hide):                            # also while DiscRip is only a tray icon
+                how()
+                self.app.processEvents()
+                self.assertEqual(user32.SendMessageW(hwnd, 0x0011, 0, 0), 0)
+        self.app.processEvents()
+        self.assertTrue(win.shutdown_box.isChecked())
+        text, size = ctypes.create_unicode_buffer(512), wintypes.DWORD(512)
+        self.assertTrue(user32.ShutdownBlockReasonQuery(hwnd, text, ctypes.byref(size)))
+        self.assertIn("encoding", text.value)
+        win.shutdown_box.setChecked(False)
+        self.busy = False
+        self.assertEqual(user32.SendMessageW(hwnd, 0x0011, 0, 0), 1)
+
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_discrip_is_asked_before_the_programs_it_starts(self):
+        code = ("import ctypes; from ctypes import wintypes as w; a, b = w.DWORD(), w.DWORD(); "
+                "ctypes.windll.kernel32.GetProcessShutdownParameters(ctypes.byref(a), ctypes.byref(b)); print(a.value)")
+        asked = "from discrip import power; power.asked_first(); "
+        run = lambda c: subprocess.run([sys.executable, "-c", c], capture_output=True, text=True).stdout.split()  # noqa: E731
+        mine, child = run(asked + code + f"; import subprocess, sys; print(subprocess.run([sys.executable, '-c', {code!r}],"
+                          " capture_output=True, text=True).stdout)")
+        self.assertEqual(int(mine), 0x3FF)
+        self.assertLess(int(child), 0x3FF)
+
+    def test_nothing_to_finish_lets_windows_go(self):
+        win = self.open()
+        self.assertFalse(self.asked(win))
+        self.assertFalse(win.shutdown_box.isChecked())
+
+    def test_refused_without_a_shutdown_later(self):
+        win = self.working()
+        for flags, idle in ((power.LOGOFF, 1.0), (power.CLOSE_APP, 1.0), (0, 3600.0)):     # the last: an update at night
+            self.assertTrue(self.asked(win, flags, idle))
+            self.assertFalse(win.shutdown_box.isChecked())
+        self.assertFalse(self.asked(win, power.CRITICAL))    # "Shut down anyway"
+
+    def test_waiting_encodes_hold_the_shutdown_but_not_without_the_library(self):
+        j = job("Alien")
+        win = self.with_jobs(j)
+        win.worker.stop()
+        j.status, j.away = PENDING, False
+        self.assertIn("encoding", win._working_on())
+        j.away = True
+        self.assertEqual(win._working_on(), "")
+
+    def test_shutdown_windows_did_not_take_is_tried_again(self):
+        win = self.working()
+        self.asked(win)
+        self.busy = False
+        with mock.patch.object(power, "schedule_shutdown", return_value=False) as ask:
+            win.refresh_queue()
+            win.refresh_queue()
+            self.assertEqual(ask.call_count, 1)              # not every two seconds
+            self.assertTrue(win.shutdown_box.isChecked())
+            win._shutdown_again = 0.0
+            win.refresh_queue()
+            self.assertEqual(ask.call_count, 2)
+        win.shutdown_box.setChecked(False)
 
 
 for _name in [n for n in dir(_Base) if n.startswith("test_")]:      # the base class's own tests run in its module

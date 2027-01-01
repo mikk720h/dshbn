@@ -59,7 +59,7 @@ class PauseTests(unittest.TestCase):
         self.addCleanup(proc.resume_by_user)
         lines = self.start_counter()
         by_rip = proc.pause_matching("fake-handbrake-marker")
-        self.assertEqual(proc.pause_by_user(["fake-handbrake-marker"]), 1)
+        self.assertEqual(proc.pause_by_user(proc.ENCODE), 1)
         proc.resume(by_rip)                                            # the rip is done
         time.sleep(0.3)
         self.assertTrue(self.frozen(lines))
@@ -72,7 +72,7 @@ class PauseTests(unittest.TestCase):
         """You paused first, the rip froze it too; Resume while the rip still holds it: it stays frozen."""
         self.addCleanup(proc.resume_by_user)
         lines = self.start_counter()
-        proc.pause_by_user(["fake-handbrake-marker"])
+        proc.pause_by_user(proc.ENCODE)
         by_rip = proc.pause_matching("fake-handbrake-marker")
         proc.resume_by_user()
         time.sleep(0.3)
@@ -82,7 +82,7 @@ class PauseTests(unittest.TestCase):
 
     def test_started_while_paused_waits_too(self):
         self.addCleanup(proc.resume_by_user)
-        proc.pause_by_user(["fake-handbrake-marker"])
+        proc.pause_by_user(proc.ENCODE)
         lines = []
         cmd = [sys.executable, "-c", COUNTER, "fake-handbrake-marker"]
         threading.Thread(target=lambda: proc.stream(cmd, lines.append, check=False), daemon=True).start()

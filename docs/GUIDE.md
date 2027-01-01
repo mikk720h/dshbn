@@ -265,9 +265,14 @@ tracks). If verification fails, the encode is kept as `*.CHECK-ME.mkv` and the r
 On first start without a `config.toml` the GUI creates one from the example. Open Settings to fill it in.
 
 More in the window:
-* **Pause / Resume** freezes ripping, cutting and encoding exactly where they are; Resume carries on from the
-  same spot. Anything that would start while you're paused waits too. A pause is not counted as a stall, a
-  hard-to-read spot or in the time left.
+* **Pause** opens three choices: **Pause ripping** (and cutting), **Pause encoding** and **Pause both**. Each
+  freezes exactly where it is, and its **Resume** in the same menu carries on from the same spot. Anything of that
+  kind that would start while it's paused waits too. A pause is not counted as a stall, a hard-to-read spot or in
+  the time left. **Ctrl+P** pauses or resumes both. Encoding that waits for the disc goes on while only the
+  rip is paused.
+* **Cancel** has the same three choices. **Cancel ripping** stops the disc at once; what is ripped already is kept.
+  **Cancel encoding** asks first: only the encode that runs, or the waiting ones too. The ripped files are kept, the
+  encodes stay in the list as *cancelled* (grey), and **Retry failed** starts them from the beginning.
 * **Need disc drive** takes the place of the buttons along the top when DiscRip can't see a disc drive. Plug one
   in and it is found by itself, or press the bar to look again. An ISO file or disc folder dropped on the window
   still rips.
@@ -355,7 +360,10 @@ Three panes, with the buttons along the top (**Rip disc**, **Pause**, **Cancel**
   (*S01E05 Safe*), **Length**, **Size**, **Chapters**, **Audio** (the tracks kept, *EN 5.1 · DA 2.0*) and the
   **Status** as a coloured pill (*Ripping 62%*, *Encoding 38%*, *In library*, *Waiting*). Above it: "5 of 11
   picked · short clips and duplicates left out" and **Show all 11**, which also lists the titles left out
-  (grey, with why: *Same as t03*, *Play all*, *Short clip*). Under it, **Audio kept** and **Subtitles kept**:
+  (grey, with why: *Same as t03*, *Play all*, *Short clip*). While the disc rips you can still get one of those:
+  press **Show all**, right-click the title and pick **Add to the queue**. It is ripped after the disc's other
+  titles. On a series disc you say whether it is an extra or an episode (and its number); on a film disc it
+  becomes an extra in the film's **Extras** folder. Right-click it again to take it out. Under it, **Audio kept** and **Subtitles kept**:
   every track of the main title, ticked when the file keeps it, with the film's *original* language marked.
   What is kept comes from Settings → Languages. The **Encode queue** tab shows how many encodes are left.
 * **At the bottom:** the log's last three lines (warnings and errors in red). Click them for the Log tab.
@@ -366,7 +374,11 @@ Three panes, with the buttons along the top (**Rip disc**, **Pause**, **Cancel**
 **Notes…** (also File → Notes…) opens a little notepad for mistakes you spot while DiscRip works, to fix
 later. It saves as you type (`notes.txt` in DiscRip's data folder) and **Note the disc** starts a line with
 the time and the disc in the drive ("2026-11-30 21:14 · Firefly: "). **Copy all** copies everything in it,
-however long, so you can paste it to Claude.
+however long, so you can paste it to Claude. **Cut** copies everything too and empties the notes, so the same
+things aren't handed over twice; **Put back** brings the newest cut back, also after DiscRip was closed (the
+last 100 cuts are kept in `notes_cut.json`). As long as something is written there, a yellow question mark keeps
+popping in and out in the top bar, on every tab; click it to open the notes. **DiscRip's notes** have the same
+question mark, **Cut** and **Put back** (kept in `discrip_notes_cut.json`).
 
 **File → About DiscRip…:** DiscRip's version, who made it, links to the project page, new versions and
 reporting a problem, what it is built on, where your settings and data are kept, **Open the data folder**
@@ -501,10 +513,18 @@ complete v0.5.0 program is still the git tag `ui-classic-backup` and the v0.5.0 
 * **The time left of encodes still waiting** is learned: DiscRip remembers how fast each preset encoded the
   last few times and uses that for the queue's finish time.
 * **When it's done:** a sound (`sound_when_done`; your own `.wav` in `done_sound`, blank for
-  DiscRip's, `windows` for Windows' own), a notification, an e-mail
+  DiscRip's, `windows` for Windows' own; `done_volume`, 0-100, is how loud it is, whatever the file's own
+  volume, and **Play** under it in Settings lets you hear it), a notification, an e-mail
   (`[email]`, sent from your address to itself; for Gmail an app password, saved encrypted for your Windows
   user, never in the config file), or shutting the PC down.
 * **The PC stays awake** while ripping or encoding (`keep_awake`).
+* **The PC can't be shut down by accident** while DiscRip rips, encodes, checks or moves something, or has encodes
+  waiting. Windows then shows that DiscRip is working: press **Cancel** there and DiscRip carries on. It remembers
+  that you wanted to shut down (**Shut down the PC when done** is now ticked; untick it to keep the PC on) and shuts
+  the PC down itself when everything is done, after the 60-second warning. A restart you ask for becomes a shutdown
+  too; a restart Windows wants for an update, with nobody at the PC, is only refused. What no program can stop:
+  **Shut down anyway** on that screen, holding the power button, and a restart Windows forces. Then nothing half made
+  gets into your library: DiscRip opens again when you sign in, and the encode starts over.
 * **Portable mode:** an empty `portable.txt` next to DiscRip (or tick it in Settings) keeps the settings,
   queue and sessions in a `data` folder beside it.
 
@@ -677,6 +697,17 @@ More about series discs:
   title's number and the ones after, and the episodes after it move up. It is ripped once and cut into that
   many files at the chapter marks nearest the even cuts (however uneven the parts). **Undo split** on any row
   puts it back. To keep it one file holding both instead, type `23-24` as its number.
+* **It's an extra.** A title in the list that is a bonus feature, not an episode: select it (several with Ctrl+click)
+  and press the button. It is ripped into the show's `Extras` folder (the season's, when you use season folders),
+  where Jellyfin shows it as an extra, and the episodes after it move down a number. It is called *Season 9 extra 1*
+  until you type a better name over it. **Undo** makes it what it was.
+* **Another cut of an episode.** An alternative ending, or a longer version: select it, press the button, and say which
+  episode and which version. DiscRip guesses the episode: the one that plays the same pieces of the disc, else the one
+  before it. It becomes `S9.E23 ∙ Last Forever - Alternative Cut`, beside the episode itself. Jellyfin 12 and newer show
+  the two as one episode with two versions; an older Jellyfin shows two episodes with the same number.
+* **Found out after the rip?** Right-click the episode in the queue: **It's an extra…** and **It's another cut of an
+  episode…** do the same, also when it is encoded already. **Undo rename** takes it back. The other episodes keep
+  their numbers there.
 * **Length check.** An episode more than 20% longer or shorter than the disc's usual episode gets a note
   ("check: 52 min, 21% longer than the others"), so you look at it before ripping. A file holding two
   episodes is compared against twice the usual length, so a double-length pilot doesn't make the others look

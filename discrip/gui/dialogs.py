@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import tomllib
+from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import QTime, QTimer, Qt
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import (QApplication, QAbstractItemView, QCheckBox, QComb
 
 from discrip import series
 from discrip.config import ConfigError, handbrake_gui_presets, parse_config, parse_language_codes
+from discrip.logsetup import log
 from discrip.progress import fmt_duration
 from discrip.tomledit import update_toml
 
@@ -268,6 +270,36 @@ class TranslateDialog(QDialog):
 
 # --------------------------------------------------------------------------- episode review
 
+class CutDialog(QDialog):
+    """Another version of an episode: which episode, and what the version is called."""
+
+    def __init__(self, season: int, names: dict[int, str], guess: int | None, parent=None, text: str = ""):
+        super().__init__(parent)
+        self.setWindowTitle("Another cut of an episode")
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel((f"<b>{escape(text)}</b><br>" if text else "")
+                             + "Jellyfin 12 shows it as one more version of the episode, to pick when you press play."))
+        form = QFormLayout()
+        self.episode = QComboBox()
+        for n in sorted({*names, *([guess] if guess else [])}):
+            self.episode.addItem(f"{n}  {names.get(n, '')}".strip(), n)
+        self.episode.setCurrentIndex(max(0, self.episode.findData(guess)))
+        form.addRow(f"Episode of season {season}:", self.episode)
+        self.version = QComboBox()
+        self.version.setEditable(True)
+        self.version.addItems(series.CUT_NAMES)
+        self.version.setToolTip("Pick one, or type your own name")
+        form.addRow("This version is the:", self.version)
+        lay.addLayout(form)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def answer(self) -> tuple[int, str]:
+        return self.episode.currentData(), self.version.currentText().strip() or series.CUT_NAMES[0]
+
+
 class EpisodeReviewDialog(QDialog):
     """Drag rows to reorder, tick/untick, edit episode numbers and titles. Edits `plans` in place."""
 
@@ -336,6 +368,27 @@ class EpisodeReviewDialog(QDialog):
         self.tree.itemSelectionChanged.connect(self._split_state)
         row.addWidget(self.split_btn)
         row.addWidget(self.split_count)
+        row.addStretch()
+        lay.addLayout(row)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Not an episode?"))
+        self.extra_btn = QPushButton("It's an extra")
+        self.extra_btn.setToolTip("Select a title that isn't an episode but a bonus feature, and press this. It goes in "
+                                  "the show's Extras folder, and the episodes after it move down a number. Type its "
+                                  "name, or keep the one it gets")
+        self.extra_btn.clicked.connect(self._mark_extra)
+        row.addWidget(self.extra_btn)
+        self.cut_btn = QPushButton("Another cut of an episode…")
+        self.cut_btn.setToolTip("Select a title that is an alternative ending or a longer version of an episode, and "
+                                "press this. It gets that episode's number and name, with the version after it")
+        self.cut_btn.clicked.connect(self._mark_cut)
+        row.addWidget(self.cut_btn)
+        self.unmark_btn = QPushButton("Undo")
+        self.unmark_btn.setToolTip("Make it what it was before")
+        self.unmark_btn.clicked.connect(self._unmark)
+        row.addWidget(self.unmark_btn)
+        self.tree.itemSelectionChanged.connect(self._mark_state)
+        self._mark_state()
         row.addStretch()
         self.problems = QLabel()
         self.problems.setStyleSheet("color: #c0392b")
@@ -506,6 +559,62 @@ class EpisodeReviewDialog(QDialog):
         self._fill()
         self._split_state()
 
+    def _picked_plans(self) -> list:
+        return [it.data(0, Qt.UserRole) for it in sorted(self.tree.selectedItems(), key=self.tree.indexOfTopLevelItem)]
+
+    def _mark_state(self):
+        picked = self._picked_plans()
+        self.extra_btn.setEnabled(any(getattr(p, "was", None) is None for p in picked))
+        self.cut_btn.setEnabled(len(picked) == 1 and getattr(picked[0], "was", None) is None)
+        self.unmark_btn.setVisible(any(getattr(p, "was", None) is not None for p in picked))
+
+    def _show_marked(self, picked):
+        """The list again after a mark, with the same titles selected."""
+        self._fill()
+        for i in range(self.tree.topLevelItemCount()):
+            it = self.tree.topLevelItem(i)
+            it.setSelected(any(it.data(0, Qt.UserRole) is p for p in picked))
+        self._mark_state()
+
+    def _mark_extra(self):
+        self._read_back()
+        picked = [p for p in self._picked_plans() if getattr(p, "was", None) is None]
+        for p in picked:
+            series.mark_extra(self.plans, p)
+        self._show_marked(picked)
+        if len(picked) == 1:                             # its name is ready to type over
+            it = self.tree.topLevelItem(self.plans.index(picked[0]))
+            self.tree.setCurrentItem(it, self.COL_TITLE)
+            self.tree.editItem(it, self.COL_TITLE)
+
+    def _mark_cut(self):
+        self._read_back()
+        picked = self._picked_plans()
+        if len(picked) != 1:
+            return
+        p = picked[0]
+        known = dict(getattr(self.session, "episode_titles", None) or {})
+        if getattr(self.session, "season", p.season) != p.season:
+            known = {}
+        names = {int(n): t for n, t in known.items() if str(n).isdigit()}
+        for q in series.included_episodes(self.plans):
+            if q is not p and q.season == p.season:
+                names.update({n: q.episode_title or names.get(n, "") for n in q.numbers})
+        of = series.likely_cut_of(self.plans, p)
+        d = CutDialog(p.season, names, of.episode if of else p.episode or 1, self,
+                      f"{p.title.source_file or 'Title ' + str(p.title.id)}, {fmt_duration(p.title.duration)}")
+        if d.exec() != QDialog.Accepted:
+            return
+        series.mark_cut(self.plans, p, *d.answer(), known)
+        self._show_marked(picked)
+
+    def _unmark(self):
+        self._read_back()
+        picked = self._picked_plans()
+        for p in reversed(picked):
+            series.undo_mark(self.plans, p)
+        self._show_marked(picked)
+
     def _renumber(self):
         self._read_back()
         series.renumber(self.plans, self.first.value())
@@ -516,11 +625,12 @@ class EpisodeReviewDialog(QDialog):
         for i in range(self.tree.topLevelItemCount()):
             it = self.tree.topLevelItem(i)
             p = it.data(0, Qt.UserRole)
-            if p.kind == "episode" and p.episode is not None:
+            if p.kind in ("episode", "cut") and p.episode is not None:
                 it.setText(self.COL_NAME, series.episode_name(self.naming, self.show_name, p.season, p.episode,
                                                              p.episode_title, p.episode_last))
             else:
-                it.setText(self.COL_NAME, "")
+                it.setText(self.COL_NAME, f"Extras/{p.episode_title}" if p.kind == "extra" and p.include
+                           and p.episode_title else "")
         self._filling = False
         self._mark_season()
         probs = series.validate_plan(self.plans)
@@ -973,13 +1083,24 @@ def _browse(edit: QLineEdit, parent, folder: bool, caption: str, filt: str = "")
     return run
 
 
+def to_clipboard(text: str) -> bool:
+    """Copied, and really there: another program can be holding the clipboard."""
+    board = QApplication.clipboard()
+    board.setText(text)
+    return board.text().splitlines() == text.splitlines()
+
+
+NOT_CUT = "Not cut: another program is using the clipboard. Nothing was removed; try again."
+
+
 class NotesDialog(QDialog):
     """A little notepad for mistakes you spot while DiscRip works ("E04 is really Shindig"), to fix
     later. Saved by itself to notes.txt in DiscRip's data folder as you type; stays open beside the
     window. **Note the disc** puts the time and the disc that's in on a new line; **Copy all** copies
-    every line, to paste to Claude."""
+    every line, to paste to Claude; **Cut** copies them and empties the notes, and **Put back** undoes a cut.
+    `changed(text)` is called at every change."""
 
-    def __init__(self, path: Path, disc_text=None, parent=None):
+    def __init__(self, path: Path, disc_text=None, parent=None, changed=None):
         from PySide6.QtWidgets import QPlainTextEdit
         super().__init__(parent)
         self.setWindowTitle("Notes")
@@ -987,6 +1108,7 @@ class NotesDialog(QDialog):
         self.resize(460, 360)
         self.path = Path(path)
         self._disc_text = disc_text or (lambda: "")
+        self._changed = changed or (lambda text: None)
         lay = QVBoxLayout(self)
         hint = QLabel("Write down anything that looks wrong, so you can fix it later. It is saved as you type.")
         hint.setWordWrap(True)
@@ -1009,13 +1131,25 @@ class NotesDialog(QDialog):
         self.copy_btn.clicked.connect(self.copy_all)
         self.copy_btn.setEnabled(bool(self.edit.toPlainText().strip()))
         row.addWidget(self.copy_btn)
-        self.saved = QLabel("")
-        self.saved.setStyleSheet("color: palette(placeholder-text);")
-        row.addWidget(self.saved, 1)
+        self.cut_btn = QPushButton("Cut")
+        self.cut_btn.setToolTip("Copies everything written here, so you can paste it to Claude, and empties the "
+                                "notes. Put back brings it back.")
+        self.cut_btn.clicked.connect(self.cut_all)
+        self.cut_btn.setEnabled(self.copy_btn.isEnabled())
+        row.addWidget(self.cut_btn)
+        self.back_btn = QPushButton("Put back")
+        self.back_btn.clicked.connect(self.put_back)
+        row.addWidget(self.back_btn)
+        row.addStretch(1)
         close = QPushButton("Close")
         close.clicked.connect(self.close)
         row.addWidget(close)
+        self.saved = QLabel("")
+        self.saved.setStyleSheet("color: palette(placeholder-text);")
+        self.saved.setWordWrap(True)
+        lay.addWidget(self.saved)
         lay.addLayout(row)
+        self._show_back()
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(800)                      # saved a moment after you stop typing
@@ -1024,13 +1158,72 @@ class NotesDialog(QDialog):
         self.edit.textChanged.connect(self._text_changed)
 
     def _text_changed(self):
+        text = self.edit.toPlainText()
         self.copy_btn.setText("Copy all")                 # what was copied is no longer all of it
-        self.copy_btn.setEnabled(bool(self.edit.toPlainText().strip()))
+        self.copy_btn.setEnabled(bool(text.strip()))
+        self.cut_btn.setEnabled(bool(text.strip()))
+        self._changed(text)
 
     def copy_all(self):
         """All the notes on the clipboard, however long; the button says so until you type again."""
         QApplication.clipboard().setText(self.edit.toPlainText())
         self.copy_btn.setText("Copied")
+
+    def _show_back(self):
+        """Put back is there while there is a cut to put back."""
+        from discrip import cutnotes
+        cut = cutnotes.last(self.path.parent)
+        self.back_btn.setVisible(cut is not None)
+        if cut:
+            start = " ".join(cut["text"].split())
+            self.back_btn.setToolTip(f"Puts what you cut {cut.get('when', '')} back in the notes: "
+                                     f"{start[:80]}{'…' if len(start) > 80 else ''}")
+
+    def _replace(self, text: str):
+        """All of the text changed in one step that Ctrl+Z undoes, and saved at once."""
+        c = self.edit.textCursor()
+        c.select(c.SelectionType.Document)
+        c.insertText(text)
+        self._timer.stop()
+        return self.save()
+
+    def cut_all(self):
+        """Everything on the clipboard and out of the notes. They are emptied only once the text is on the
+        clipboard and also kept in notes_cut.json."""
+        from discrip import cutnotes
+        text = self.edit.toPlainText()
+        if not text.strip():
+            return
+        if not to_clipboard(text):
+            self.saved.setText(NOT_CUT)
+            return
+        try:
+            cutnotes.add(self.path.parent, text)
+        except (OSError, ValueError) as exc:
+            self.saved.setText(f"Copied, but not removed from here, because a spare copy couldn't be saved: {exc}")
+            return
+        if self._replace(""):
+            self.saved.setText("Cut. Paste it to Claude with Ctrl+V. Put back brings it back here.")
+        self._show_back()
+
+    def put_back(self):
+        """The newest cut in the notes again, above what was written since; once more: the one before it."""
+        from discrip import cutnotes
+        cut = cutnotes.last(self.path.parent)
+        if cut is None:
+            return
+        since = self.edit.toPlainText()
+        back = cut["text"]
+        if since.strip():
+            back += ("" if back.endswith("\n") else "\n") + since
+        if not self._replace(back):
+            return                                        # not saved: the cut is kept
+        try:
+            cutnotes.drop_last(self.path.parent)
+        except (OSError, ValueError) as exc:
+            log.warning("The cut notes weren't tidied: %s", exc)
+        self.saved.setText("Put back.")
+        self._show_back()
 
     def stamp(self):
         """A new line: '2026-11-30 21:40 · Firefly, FIREFLYUS_D1: ' and the cursor after it."""
@@ -1042,13 +1235,15 @@ class NotesDialog(QDialog):
         self.edit.insertPlainText(("\n" if text and not text.endswith("\n") else "") + line)
         self.edit.setFocus()
 
-    def save(self):
+    def save(self) -> bool:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self.path.write_text(self.edit.toPlainText(), encoding="utf-8")
             self.saved.setText(f"Saved in {self.path}")
+            return True
         except OSError as exc:
             self.saved.setText(f"Not saved: {exc}")
+            return False
 
     def closeEvent(self, event):
         self._timer.stop()
@@ -1182,7 +1377,7 @@ class SettingsDialog(QDialog):
             made(sec, key, default, s)
             return s
 
-        def slider(sec, key, default, lo, hi, unit=""):
+        def slider(sec, key, default, lo, hi, unit="", step=10):
             """A slider with its value beside it ("150 px")."""
             from PySide6.QtWidgets import QSlider
             w = QWidget()
@@ -1190,8 +1385,8 @@ class SettingsDialog(QDialog):
             h.setContentsMargins(0, 0, 0, 0)
             sl = QSlider(Qt.Horizontal)
             sl.setRange(lo, hi)
-            sl.setSingleStep(10)
-            sl.setPageStep(50)
+            sl.setSingleStep(step)
+            sl.setPageStep(step * 5)
             sl.setValue(min(max(int(g(sec, key, default)), lo), hi))
             shown = QLabel()
             shown.setMinimumWidth(56)
@@ -1316,6 +1511,8 @@ class SettingsDialog(QDialog):
             ("Eject when done", check("behavior", "eject_when_done", True)),
             ("Sound when a disc is done", check("behavior", "sound_when_done", True)),
             ("Your own done sound (.wav; blank = DiscRip's, windows = Windows' own)", line("behavior", "done_sound", browse="file", filt="Sounds (*.wav)")),
+            ("How loud the done sound is", slider("behavior", "done_volume", 75, 0, 100, "%", 5)),
+            ("Hear the done sound as loud as that", self._play_button()),
             ("Quiet at night from (for example 22:00; blank = never)", line("behavior", "quiet_from")),
             ("Quiet at night until (for example 8:00)", line("behavior", "quiet_to")),
             ("Window look", combo("behavior", "theme", "auto", ["auto", "light", "dark"])),
@@ -1388,6 +1585,24 @@ class SettingsDialog(QDialog):
                     getattr(field, s).connect(lambda *_: self._clash_timer.start())
                     break
         self._show_clashes()
+
+    def _play_button(self):
+        b = QPushButton("Play")
+        b.setToolTip("Plays the done sound as loud as the slider says")
+        b.clicked.connect(self._play_sound)
+        self.play_btn = b
+        return b
+
+    def _play_sound(self) -> None:
+        """The done sound with what is in the window now, saved or not."""
+        from types import SimpleNamespace
+        from discrip import config, sounds
+        chosen = SimpleNamespace(done_sound=self.value(("behavior", "done_sound")),
+                                 done_volume=self.value(("behavior", "done_volume")))
+        try:
+            sounds.play_done(SimpleNamespace(behavior=chosen, state_dir=self.state_dir or config.user_config_dir()))
+        except Exception as exc:  # noqa: BLE001 - no sound card, or not Windows
+            QMessageBox.warning(self, "Done sound", f"The sound couldn't be played: {exc}")
 
     def _show_clashes(self) -> None:
         """Under the tabs: each pair of settings that don't go together, with a button for the pair that does."""
