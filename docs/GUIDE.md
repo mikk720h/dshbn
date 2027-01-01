@@ -308,7 +308,10 @@ More in the window:
   name, by a list of known ones (Serenity belongs in Firefly) and by the day they came out. Choose for each: where it's
   supposed to be, last in a season, another place, or not in the show. Nothing is chosen for you. **Add a movie…** is for one
   that isn't in the list, also one you don't have yet. When the last waiting episode of a show is done, or a movie that
-  belongs in a show you have, DiscRip asks about those you haven't answered. For a new show it also asks TMDB for movies
+  belongs in a show you have, DiscRip finds its place. One that came out right before or after a season, or after the show,
+  gets that place without a question when it is surely the show's: an actor plays the same character in both, or it is on DiscRip's own
+  list. You are asked when it came out in the middle of a season, or when DiscRip can't tell. One where nobody does is
+  marked "maybe another story" in the list and not asked about. You can always move it in this window. For a new show it also asks TMDB for movies
   with the show's name that you don't have yet, so their place is ready when you get them; tick **Also movies I don't have
   yet** to see those for all your shows.
   After you have moved both the movie and the show to your server, press **Make the links on my server**. Choose your

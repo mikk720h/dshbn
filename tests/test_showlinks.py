@@ -70,7 +70,7 @@ class Pairs(unittest.TestCase):
                  show("The Inbetweeners", 2008)]
         for film, its in ((item("Batman Beyond: Return of the Joker", 2000), ["Batman Beyond"]),
                           (item("Batman Begins", 2005), []), (item("24 Hour Party People", 2002), []),
-                          (item("24: Redemption", 2008), ["24"]), (item("Teen Titans: Trouble in Tokyo", 2006), ["Teen Titans"]),
+                          (item("24: Redemption", 2008), ["24"]), (item("24 12 - The Loner", 2008), []), (item("Teen Titans: Trouble in Tokyo", 2006), ["Teen Titans"]),
                           (item("X-Files", 1998), ["The X-Files"]), (item("The Inbetweeners Movie", 2011), ["The Inbetweeners"]),
                           (item("Teen Titans Before", 1990), [])):
             self.assertEqual(self.names([film], shows), [(film["name"], s) for s in its])
@@ -79,12 +79,15 @@ class Pairs(unittest.TestCase):
 
     def test_known_ones_the_name_doesnt_tell(self):
         shows = [show("Firefly", 2002), show("Batman: The Animated Series", 1992), show("Star Trek", 1966),
-                 show("Star Trek: The Next Generation", 1987), show("Columbo", 1971)]
+                 show("Star Trek: The Next Generation", 1987), show("Columbo", 1968), show("Jesus & Josefine", 2003),
+                 show("Avatar: The Last Airbender", 2005)]
         films = [item("Serenity", 2005), item("Serenity", 2019), item("Batman: Mask of the Phantasm", 1993),
                  item("Star Trek II: The Wrath of Khan", 1982), item("Star Trek: First Contact", 1996),
-                 item("Prescription: Murder", 1968)]
+                 item("Prescription: Murder", 1968), item("Oskar og Josefine - Heksen fra nutiden", 2005),
+                 item("Avatar Aang: The Last Airbender", 2026)]
         self.assertEqual([s for _, s in self.names(films, shows)], ["Firefly", "Batman: The Animated Series", "Star Trek",
-                                                                    "Star Trek: The Next Generation", "Columbo"])
+                                                                    "Star Trek: The Next Generation", "Columbo", "Jesus & Josefine",
+                                                                    "Avatar: The Last Airbender"])
 
     def test_not_one_that_is_in_the_show_already_nor_a_chronological_show(self):
         film = item("Teen Titans: Trouble in Tokyo", 2006, seconds=4500)
@@ -124,16 +127,46 @@ class Places(Base):
         self.assertEqual([f.show for f in showlinks.look(self.cfg, film="Serenity (2005)")], ["Firefly"])
 
 
+class NoQuestion(Base):
+    def test_only_the_middle_of_a_season_and_what_isnt_sure_is_asked(self):
+        cfg = replace(self.cfg, tmdb=replace(self.cfg.tmdb, api_key="k"))
+        regular = [{"id": 1, "roles": [{"character": "Lee Adama", "episode_count": 70}]},
+                   {"id": 8, "roles": [{"character": "Guard", "episode_count": 1}]}]
+
+        def look(day, actors):
+            self.listed([item("Battlestar Galactica: Razor", 2007, 9)], [show("Battlestar Galactica", 2003, 1, (3, 4))])
+            answers = {"tv/1": {"seasons": [{"season_number": 3, "air_date": "2006-10-06"}, {"season_number": 4, "air_date": "2008-04-04"}]},
+                       "tv/1/season/3": {"episodes": [{"episode_number": 1, "air_date": "2006-10-06"}, {"episode_number": 2, "air_date": "2007-03-25"}]},
+                       "movie/9": {"release_date": day}, "tv/1/aggregate_credits": {"cast": regular},
+                       "movie/9/credits": {"cast": [{"id": n, "character": c} for n, c in actors]}}
+            with mock.patch.object(showlinks, "_tmdb", lambda k, path, f, **p: answers.get(path, {})):
+                found, = showlinks.look(cfg)
+            return found.place.text(), found.itself, found.story
+        end = "at the end of Battlestar Galactica season 3"
+        self.assertEqual(look("2007-11-24", [(1, "Lee Adama (voice)"), (5, "X")]), (end, True, True))      # one is enough
+        self.assertEqual(look("2007-11-24", [(1, "Batman"), (8, "Guard"), (5, "Lee Adama")]), (end, False, False))
+        self.assertEqual(look("2007-11-24", []), (end, False, None))
+        self.assertEqual(look("2007-01-01", [(1, "Lee Adama")]), ("after Battlestar Galactica S3.E1", False, True))
+
+    def test_a_known_one(self):
+        self.listed([item("Serenity", 2005)], [show("Firefly", 2002)])
+        self.assertTrue(showlinks.look(self.cfg)[0].itself)
+
+
 class NotHad(Base):
     def test_films_you_dont_have(self):
         cfg = replace(self.cfg, tmdb=replace(self.cfg.tmdb, api_key="k"))
         hit = lambda i, title, day, votes=100, **m: {"id": i, "title": title, "release_date": day, "vote_count": votes, **m}
         hits = [hit(1, "Teen Titans: Trouble in Tokyo", "2006-09-15"), hit(2, "Teen Titans Go! To the Movies", "2018-07-27"),
-                hit(3, "Teen Titans: A Fan Film", "2010-01-01", 2), hit(4, "Something Else", "2010-01-01"), hit(5, "Teen Titans: X", "")]
-        self.listed([item("Teen Titans Go! To the Movies", 2018, 2)], [show("Teen Titans", 2003), show("Firefly", 2002)])
+                hit(3, "Teen Titans: A Fan Film", "2010-01-01", 2), hit(4, "Something Else", "2010-01-01"), hit(5, "Teen Titans: X", ""), hit(6, "Teen Titans: With Others", "2012-01-01")]
+        self.listed([item("Teen Titans Go! To the Movies", 2018, 2)], [show("Teen Titans", 2003, 7), show("Firefly", 2002)])
 
         def asked(key, path, fetch, **params):
-            return {"results": hits} if params.get("query") == "Teen Titans" else {}
+            robin = {"id": 5, "character": "Robin (voice)", "roles": [{"character": "Robin", "episode_count": 65}]}
+            other = {"id": 6, "character": "Robin"}
+            return {"results": hits} if params.get("query") == "Teen Titans" else {
+                "tv/7/aggregate_credits": {"cast": [robin]}, "movie/1/credits": {"cast": [robin]},
+                "movie/6/credits": {"cast": [other]}}.get(path, {})
         with mock.patch.object(showlinks, "_tmdb", asked):
             found = showlinks.look(cfg, missing=True)
             self.assertEqual([(f.film, f.missing) for f in found], [
@@ -267,6 +300,22 @@ class WindowTests(Base):
         self.assertIn("Linked:", told.call_args[0][2])
         d.close()
 
+    def test_the_middle_of_a_season_is_asked(self):
+        from types import SimpleNamespace
+        from discrip.gui import showfilms
+        asked = []
+        win = showfilms.ShowFilms()
+        win.cfg, win.queue, win._quitting, win._ask_show_films = self.cfg, SimpleNamespace(jobs=[]), False, asked.extend
+        job = Job(src="a", dst=str(self.cfg.paths.series_dir / "Firefly" / "S1.E1 ∙ A.mkv"), preset_file="p", preset_name="n",
+                  kind="episode", status=PENDING)
+        win._check_show_films([job])
+        job.status = DONE
+        middle = showlinks.Found("F", 2002, "Firefly", 2002, Place("Firefly", AFTER, 1, 1), True)
+        with mock.patch.object(showlinks, "look", return_value=[middle]):
+            win._check_show_films([job])
+            self.wait(lambda: win._films_look is None)
+        self.assertEqual((asked, showlinks.load(self.cfg.state_dir)), ([middle], []))
+
     def test_a_film_you_dont_have_yet(self):
         from discrip.gui import dialogs, showfilms
         d = showfilms.ShowFilmsDialog(self.cfg, self.queue)
@@ -293,6 +342,10 @@ class WindowTests(Base):
 
         class Win(showfilms.ShowFilms):
             _quitting, asked = False, None
+            told = ()
+
+            def notify(self, *text):
+                self.told = text
 
             def _ask_show_films(self, found):
                 self.asked = (self.asked or []) + [f.film for f in found]
@@ -308,7 +361,9 @@ class WindowTests(Base):
         jobs[1].status = DONE
         win._check_show_films(jobs)
         self.wait(lambda: win._films_look is None)
-        self.assertEqual(win.asked, ["Serenity"])
+        self.assertIsNone(win.asked)                        # right after the show: no question
+        self.assertIn("at the end of Firefly season 1", win.told[1])
+        self.assertEqual(showlinks.load(self.cfg.state_dir)[0]["place"]["season"], 1)
         win._check_show_films(jobs)
         self.assertIsNone(win._films_look)
 

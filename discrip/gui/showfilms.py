@@ -17,6 +17,7 @@ from discrip.logsetup import log
 from discrip.showfilm import SEASON, Place
 
 CHOOSE, NOT, OTHER = "choose", "not", "other"
+ELSE = ", maybe another story"
 MISSING = ", you don't have it yet"
 
 
@@ -41,7 +42,7 @@ class ShowFilmsDialog(QDialog):
         self.resize(820, 300 if self.asking else 600)
         lay = QVBoxLayout(self)
         hint = QLabel(("This movie seems" if len(found) == 1 else "These movies seem") + " to belong in "
-                      "a show. Where do you want to watch " + ("it" if found and len(found) == 1 else "each one") + "?"
+                      "a show, but DiscRip can't be sure of the place. Where do you want to watch " + ("it" if found and len(found) == 1 else "each one") + "?"
                       if self.asking else
                       "These movies seem to belong in one of your shows. Choose where you want to watch each one; nothing happens "
                       "to those you leave. A movie stays under your movies too. After you have moved the movie and the show to "
@@ -117,7 +118,7 @@ class ShowFilmsDialog(QDialog):
         self.found, self.boxes = found, []
         self.table.setRowCount(len(found))
         for r, f in enumerate(found):
-            for c, text in enumerate((f.film + (f" ({f.year})" if f.year else "") + (MISSING if f.missing else ""), f.show)):
+            for c, text in enumerate((f.film + (f" ({f.year})" if f.year else "") + (MISSING if f.missing else ELSE if f.story is False else ""), f.show)):
                 self.table.setItem(r, c, QTableWidgetItem(text))
             box = QComboBox()
             self.boxes.append(box)
@@ -131,7 +132,7 @@ class ShowFilmsDialog(QDialog):
         f, box = self.found[r], self.boxes[r]
         box.clear()
         box.addItem("Choose…", CHOOSE)
-        box.addItem(f"{short(f.place)} (where it's supposed to be)" if f.sure else short(f.place), f.place)
+        box.addItem(f"{short(f.place)} (where it's supposed to be)" if f.sure and f.story else short(f.place), f.place)
         for s in f.seasons:
             if Place(f.show, SEASON, s) != f.place:
                 box.addItem(f"Last in season {s}", Place(f.show, SEASON, s))
@@ -308,7 +309,8 @@ class ShowFilms:
             for kind, name in todo:
                 try:
                     out.extend(f for f in showlinks.look(
-                        cfg, queue, missing=kind == "show", **{kind: name}) if not f.answered and f not in out)
+                        cfg, queue, missing=kind == "show", **{kind: name}) if not f.answered and f.story is not False
+                               and f not in out)
                 except Exception as exc:  # noqa: BLE001 - only a question
                     log.info("Is there a movie for %s? %s", name, exc)
         t = self._films_look = threading.Thread(target=work, name="show-films", daemon=True)
@@ -320,9 +322,21 @@ class ShowFilms:
                 QTimer.singleShot(300, poll)
                 return
             self._films_look = None
-            if out and not self._quitting:
-                self._ask_show_films(list(out))
+            ask = [f for f in out if not f.itself or not self._place_itself(f)]
+            if ask and not self._quitting:
+                self._ask_show_films(ask)
         QTimer.singleShot(300, poll)
+
+    def _place_itself(self, f) -> bool:
+        """A film from right before or after a season needs no question; Movies in shows can still move it."""
+        try:
+            showlinks.remember(self.cfg.state_dir, f.film, f.year, f.show, f.place, f.show_year)
+        except OSError as exc:
+            log.warning("The place of %s wasn't kept: %s", f.film, exc)
+            return False
+        log.info("%s goes %s%s. Change it in Disc, Movies in shows.", f.film, f.place.text(), MISSING if f.missing else "")
+        self.notify("A movie in a show", f"{f.film} goes {f.place.text()}" + (MISSING if f.missing else "") + ".")
+        return True
 
     def _ask_show_films(self, found):
         log.info("Movies that seem to belong in a show: %s", ", ".join(f"{f.film} ({f.show})" for f in found))

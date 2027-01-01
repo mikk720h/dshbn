@@ -35,9 +35,13 @@ KNOWN = (
     ("Batman: Mask of the Phantasm", 1993, "Batman: The Animated Series", 1992, SEASON, 1),
     ("Batman & Mr. Freeze: SubZero", 1998, "Batman: The Animated Series", 1992, SEASON, 4),
     ("Batman: Mystery of the Batwoman", 2003, "The New Batman Adventures", 1997, SEASON, 2),
-    ("Prescription: Murder", 1968, "Columbo", 1971, START, 1),
-    ("Ransom for a Dead Man", 1971, "Columbo", 1971, START, 1),
+    ("Prescription: Murder", 1968, "Columbo", 1968, START, 1),
+    ("Ransom for a Dead Man", 1971, "Columbo", 1968, START, 1),
     ("Oskar og Josefine", 2005, "Jesus & Josefine", 2003, SEASON, 1),
+    ("24: Redemption", 2008, "24", 2001, SEASON, 6),
+    ("Doctor Who", 1996, "Doctor Who", 1963, SEASON, 26),
+    ("The Thorn Birds: The Missing Years", 1996, "The Thorn Birds", 1983, SEASON, 1),
+    ("Avatar Aang: The Last Airbender", 2026, "Avatar: The Last Airbender", 2005, SEASON, 3),
     *((f"Star Trek: {name}", year, show, 1966, SEASON, 3) for show in ("Star Trek", "Star Trek: The Original Series")
       for name, year in (("The Motion Picture", 1979), ("The Wrath of Khan", 1982), ("The Search for Spock", 1984),
                          ("The Voyage Home", 1986), ("The Final Frontier", 1989), ("The Undiscovered Country", 1991))),
@@ -123,15 +127,16 @@ def _by_name(show: str, film: str) -> int:
     if f[0] != s[0]:                                     # one word: "24: Redemption", not "24 Hour Party People"
         return 0
     rest = re.sub(r"^\W*(the\s+)?\w+", "", film.strip(), count=1, flags=re.I)
-    return 1 if len(f) == 1 or f[1] in ("movie", "film") or f[1].isdigit() or re.match(r"\s*[:∙]|\s+[-–]\s", rest) else 0
+    return 1 if len(f) == 1 or f[1] in ("movie", "film") or len(f) == 2 and f[1].isdigit() or re.match(r"\s*[:∙]|\s+[-–]\s", rest) else 0
 
 
 def _known(film: dict, show: dict) -> tuple | None:
     for name, year, its_show, show_year, where, season in KNOWN:
-        if film.get("year") and abs(film["year"] - year) > 1 or show.get("year") and abs(show["year"] - show_year) > 1:
+        if film.get("year") and abs(film["year"] - year) > 1 or show.get("year") and abs(show["year"] - show_year) > 3:
             continue
         ours = [_plain(n) for n in _names(film)]
-        if _plain(name) in ours and any(words(n) == words(its_show) for n in _names(show)):
+        its = _plain(name)                               # "Oskar og Josefine - Heksen fra nutiden" too
+        if any(n == its or len(its) > 2 and n[:len(its)] == its for n in ours) and any(words(n) == words(its_show) for n in _names(show)):
             return where, season
     return None
 
@@ -172,6 +177,12 @@ class Found:
     answer: Place | None = None
     answered: bool = False
     missing: bool = False                  # you don't have the film yet
+    story: bool | None = None              # it is the show's story; False: another with the same name; None: can't be told
+
+    @property
+    def itself(self) -> bool:
+        """It is the show's and came out right before or after a season, so its place needs no question."""
+        return self.story is True and self.sure and self.place.where != AFTER
 
 
 def _tmdb(api_key: str, path: str, fetch, **params) -> dict:
@@ -197,11 +208,14 @@ def supposed(cfg, film: dict, show: dict, fetch=None, asked: dict | None = None)
     listed = [s for s in get(f"tv/{show['tmdb']}").get("seasons") or [] if s.get("season_number") and s.get("air_date")] \
         if show.get("tmdb") else []
     numbers = own or sorted(s["season_number"] for s in listed) or [1]
+    counted = {str(s["season_number"]) for s in listed}
     if known:
         where, season = known
         return Place(show["name"], where, numbers[0] if where == START else season), True, numbers
     out = get(f"movie/{film['tmdb']}").get("release_date") if film.get("tmdb") else ""
     before = [s for s in listed if out and s["air_date"] <= out]
+    if any(str(n) not in counted for n in own):          # your seasons are divided in another way than TMDB's
+        before = listed = []
     if out and listed and not before:
         return Place(show["name"], START, numbers[0]), True, numbers
     if before:
@@ -214,6 +228,51 @@ def supposed(cfg, film: dict, show: dict, fetch=None, asked: dict | None = None)
             if seen:
                 return Place(show["name"], AFTER, season, max(e["episode_number"] for e in seen)), True, numbers
     return Place(show["name"], SEASON, numbers[-1]), False, numbers
+
+
+def _roles(name: str) -> set[str]:
+    """{"jack bauer"}: who an actor plays, without "(voice)". "Himself" in both counts too (Jackass)."""
+    name = re.sub(r"\(.*?\)", "", name or "").casefold()
+    name = re.sub(r"\b(himself|herself|themselves)\b", "self", name)
+    return {" ".join(re.findall(r"\w+", part)) for part in re.split(r"/", name)} - {""}
+
+
+def _its_story(cfg, film: dict, show: dict, fetch, asked: dict) -> bool | None:
+    """Whether an actor plays the same character in the film as in several of the show's episodes. One is enough: 24's
+    film has little more than Jack Bauer. The Spider-Man films have the cartoon's characters, but not its actors. None:
+    it can't be told."""
+    if _known(film, show):
+        return True
+    if not (cfg.tmdb.api_key and film.get("tmdb") and show.get("tmdb")):
+        return None
+
+    def cast(path):
+        if path not in asked:
+            asked[path] = _tmdb(cfg.tmdb.api_key, path, fetch)
+        return asked[path].get("cast") or []
+    there = cast(f"tv/{show['tmdb']}/aggregate_credits")
+    here = cast(f"movie/{film['tmdb']}/credits")
+    if not (there and here):
+        return None
+    plays: dict = {}
+    for c in there:
+        for r in c.get("roles") or []:
+            if (r.get("episode_count") or 0) >= 3:
+                plays.setdefault(c.get("id"), set()).update(_roles(r.get("character")))
+    return any(_roles(c.get("character")) & plays.get(c.get("id"), set()) for c in here)
+
+
+def _ask_ahead(cfg, found: list, fetch, asked: dict, stop) -> None:
+    """What TMDB is asked about all of them, several at a time."""
+    if not cfg.tmdb.api_key:
+        return
+    from concurrent.futures import ThreadPoolExecutor
+    paths = {p for f, s in found for p in (
+        *((f"movie/{f['tmdb']}", f"movie/{f['tmdb']}/credits") if f.get("tmdb") else ()),
+        *((f"tv/{s['tmdb']}", f"tv/{s['tmdb']}/aggregate_credits") if s.get("tmdb") else ()))} - set(asked)
+    with ThreadPoolExecutor(6) as pool:
+        for path, got in zip(paths, pool.map(lambda p: {} if stop() else _tmdb(cfg.tmdb.api_key, p, fetch), paths)):
+            asked[path] = got
 
 
 def _own(cfg, queue) -> tuple[list[dict], list[dict]]:
@@ -290,20 +349,24 @@ def look(cfg, queue=None, show: str = "", film: str = "", fetch=None, missing: b
         found = [p for p in found if any(p[1] is s for s in its)]
     if film:
         found = [p for p in found if words(_bare(film)[0]) in map(words, _names(p[0]))]
+    _ask_ahead(cfg, found, fetch, asked, stop)
     for f, s in found:
+        unseen, story = any(f is n for n in new), _its_story(cfg, f, s, fetch, asked)
+        if unseen and not story:                         # one you don't have must surely be the show's
+            continue
         place, sure, seasons = supposed(cfg, f, s, fetch, asked)
         out.append(Found(f["name"], f.get("year"), s["name"], s.get("year"), place, sure, seasons,
-                         missing=any(f is n for n in new)))
+                         missing=unseen, story=story))
     if not show and not film:                            # those you put in a show yourself
         have = {_pair(f.film, f.year, f.show) for f in out}
-        out += [Found(a["film"], a.get("year"), a["show"], a.get("show_year"), Place(**a["place"]), True)
+        out += [Found(a["film"], a.get("year"), a["show"], a.get("show_year"), Place(**a["place"]), True, story=True)
                 for a in answers if a.get("place") and _about(a) not in have]
     given = {_about(a): a for a in answers}
     for f in out:
         a = given.get(_pair(f.film, f.year, f.show))
         if a:
             f.answered, f.answer = True, Place(**a["place"]) if a["place"] else None
-    return sorted(out, key=lambda f: (f.show.casefold(), f.year or 0, f.film.casefold()))
+    return sorted(out, key=lambda f: (f.story is False and f.answer is None, f.show.casefold(), f.year or 0, f.film.casefold()))
 
 
 def _bare(label: str) -> tuple[str, int | None]:
