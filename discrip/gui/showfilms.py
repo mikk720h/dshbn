@@ -353,7 +353,7 @@ class ShowFilms:
             for (kind, name), its in todo.items():
                 try:
                     found = [f for f in showlinks.look(cfg, queue, missing=kind == "show", **{kind: name})
-                             if not f.answered and f.story is not False]
+                             if not f.answered and f.story is not False and not f.missing]
                 except Exception as exc:  # noqa: BLE001 - only a question
                     log.info("Is there a movie for %s? %s", name, exc)
                     continue
@@ -373,7 +373,7 @@ class ShowFilms:
             placed = [f for f in out if f.itself and self._place_itself(f)]
             if placed:
                 first = placed[0]
-                self.notify("A movie in a show", f"{first.film} goes {first.place.text()}{MISSING if first.missing else ''}."
+                self.notify("A movie in a show", f"{first.film} goes {first.place.text()}."
                             if len(placed) == 1 else f"{len(placed)} movies have their place in a show now. See Disc, Movies in shows.")
             if settled:
                 for j in settled:
@@ -393,7 +393,7 @@ class ShowFilms:
         except OSError as exc:
             log.warning("The place of %s wasn't kept: %s", f.film, exc)
             return False
-        log.info("%s goes %s%s. Change it in Disc, Movies in shows.", f.film, f.place.text(), MISSING if f.missing else "")
+        log.info("%s goes %s. Change it in Disc, Movies in shows.", f.film, f.place.text())
         return True
 
     def _ask_show_films(self, found):

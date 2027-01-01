@@ -113,6 +113,7 @@ class Places(Base):
         self.assertEqual(place("2000-02-15"), (Place("S", AFTER, 1, 2), True))
         self.assertEqual(place("2000-08-01"), (Place("S", SEASON, 1), True))
         self.assertEqual(place("2000-08-01", (4, 5)), (Place("S", SEASON, 5), False))     # your own season numbers
+        self.assertEqual(place("2011-01-01")[1], False)                                   # ten years later
         self.assertEqual(place(""), (Place("S", SEASON, 2), False))
         answers["tv/1"]["seasons"][1]["air_date"] = None                                  # only its episodes have days
         self.assertEqual(place("2002-01-01"), (Place("S", SEASON, 2), False))
@@ -172,9 +173,12 @@ class NoQuestion(Base):
 class NotHad(Base):
     def test_not_one_that_is_an_episode(self):
         got = {"movie/5": {"release_date": "2001-02-03"}, "tv/1/season/2": {"episodes": [{"air_date": "2001-02-03"}]}}
-        got["tv/1/season/2"]["episodes"].append({"name": "The Loner"})
+        got["tv/1/season/2"]["episodes"].append({"name": "The Loner", "air_date": "2001-09-01"})
+        got["movie/6"] = {"release_date": "2002-01-01"}
         known = lambda name, n: showlinks._an_episode(self.cfg, item(name, 2001, n), {"tmdb": 1}, None, got)
         self.assertEqual([known("Beck", 5), known("Beck", 6), known("Beck 12 - The Loner", 6)], [True, False, True])
+        got["movie/6"]["release_date"] = "2010-01-01"                 # years later: only the same name
+        self.assertFalse(known("Beck 12 - The Loner", 6))
 
     def test_films_you_dont_have(self):
         cfg = replace(self.cfg, tmdb=replace(self.cfg.tmdb, api_key="k"))
@@ -217,6 +221,8 @@ class NotHad(Base):
         with mock.patch.object(showlinks, "_tmdb", lambda k, path, f, **p: asked.get(path, {})):
             self.assertEqual([(f.film, f.missing, f.story, f.itself) for f in showlinks.look(cfg, missing=True)],
                              [("Own Name For It", False, True, False)])                   # always a question
+            asked["tv/4/aggregate_credits"] = {"cast": crew[:1]}          # its name and an actor tell of the other show
+            asked["movie/1/credits"] = {"cast": [{"id": 1, "character": "Mal"}]}
             self.listed([item("Ship Show Too: Own", 2005, 1)], [show("Ship Show", 2002, 3), show("Ship Show Too", 2002, 4)])
             self.assertEqual([f.show for f in showlinks.look(cfg, missing=True)], ["Ship Show Too"])
             self.listed([], [show("Ship Show", 2002, 3)])

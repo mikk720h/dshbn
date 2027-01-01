@@ -313,10 +313,10 @@ More in the window:
   list. You are asked when it came out in the middle of a season, or when DiscRip can't tell. One where nobody does is
   marked "maybe another story" in the list and not asked about. You can always move it in this window. Nothing waits for your answer: rip as
   many as you like, and all the questions are in one window when you come back. A question you leave is asked again the
-  next time DiscRip opens. For a new show it also asks TMDB for movies
-  with the show's name that you don't have yet, so their place is ready when you get them; tick **Also movies I don't have
-  yet** to see those for all your shows. Then a movie with quite another name is found too, when at least three of the
-  show's main actors play their own characters in it; that is always a question.
+  next time DiscRip opens.
+  A movie you don't have yet isn't asked about: it gets its place when you rip it. Tick **Also movies I don't have yet** to
+  see those for all your shows now and choose their places ahead. A movie with quite another name is found too, when at
+  least three of the show's main actors play their own characters in it; that is always a question.
   After you have moved both the movie and the show to your server, press **Make the links on my server**. Choose your
   server's Movies folder and TV folder in Settings → Behaviour first (`server_movies_folder`, `server_tv_folder`; both on
   the same shared folder). They are only opened when you press the button.

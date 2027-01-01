@@ -25,6 +25,7 @@ VIDEO = {".mkv", ".mp4", ".m4v"}
 SUBTITLES = {".srt", ".ass", ".ssa", ".sub", ".idx", ".sup", ".vtt"}
 BIG = 100 * 1024 ** 2              # smaller files are never looked at as copies of a film
 BLOCK = 4 * 1024 ** 2
+DIRECTLY = 5                       # years: a film this soon after a season came "right after" it
 VOTES = 20                         # a film TMDB's users hardly know isn't asked about
 _lock = threading.RLock()
 
@@ -38,6 +39,7 @@ KNOWN = (
     ("Prescription: Murder", 1968, "Columbo", 1968, START, 1),
     ("Ransom for a Dead Man", 1971, "Columbo", 1968, START, 1),
     ("Oskar og Josefine", 2005, "Jesus & Josefine", 2003, SEASON, 1),
+    ("The X-Files: I Want to Believe", 2008, "The X-Files", 1993, SEASON, 9),
     ("24: Redemption", 2008, "24", 2001, SEASON, 6),
     ("Doctor Who", 1996, "Doctor Who", 1963, SEASON, 26),
     ("The Thorn Birds: The Missing Years", 1996, "The Thorn Birds", 1983, SEASON, 1),
@@ -258,8 +260,9 @@ def supposed(cfg, film: dict, show: dict, fetch=None, asked: dict | None = None)
         aired = [e for e in get(f"tv/{show['tmdb']}/season/{season}").get("episodes") or [] if e.get("air_date")]
         seen = [e for e in aired if e["air_date"] <= out]
         if season in numbers and aired:                  # your own numbering can differ from TMDB's: then not by it
-            if len(seen) == len(aired):
-                return Place(show["name"], SEASON, season), True, numbers
+            if len(seen) == len(aired):                  # years later it is often another story with the same people: asked
+                late = int(out[:4]) - int(max(e["air_date"] for e in aired)[:4])
+                return Place(show["name"], SEASON, season), late <= DIRECTLY, numbers
             if seen:
                 return Place(show["name"], AFTER, season, max(e["episode_number"] for e in seen)), True, numbers
     return Place(show["name"], SEASON, numbers[-1]), False, numbers
@@ -394,7 +397,7 @@ def _ask_ahead(cfg, found: list, fetch, asked: dict, stop) -> None:
 def _an_episode(cfg, film: dict, show: dict, fetch, asked: dict, stop=lambda: False) -> bool:
     """TMDB has it as an episode of a season too, by its first day or its title (the Beck films): you have it as one, or
     will."""
-    if not show.get("tmdb"):
+    if not show.get("tmdb") or _known(film, show):
         return False
     its = f"tv/{show['tmdb']}"
     _ahead(cfg, {f"{its}/season/{s['season_number']}" for s in asked.get(its, {}).get("seasons") or [] if s.get("season_number")},
@@ -404,7 +407,8 @@ def _an_episode(cfg, film: dict, show: dict, fetch, asked: dict, stop=lambda: Fa
     for path, got in asked.items():
         for e in (got.get("episodes") or []) if path.startswith(f"{its}/season/") else []:
             name = words("x " + (e.get("name") or ""))[1:]       # with its "the"
-            if day and e.get("air_date") == day or len(name) > 1 and name != ["the", "movie"] and any(n.endswith(" ".join(name)) for n in title):
+            near = day and abs(int(day[:4]) - int((e.get("air_date") or "0")[:4])) <= 1      # First Contact is an episode's name too
+            if day and e.get("air_date") == day or near and len(name) > 1 and name != ["the", "movie"] and any(n.endswith(" ".join(name)) for n in title):
                 return True
     return False
 
@@ -497,7 +501,7 @@ def look(cfg, queue=None, show: str = "", film: str = "", fetch=None, missing: b
             new.append(f)
         f = mine or f
         its_own = pairs([f], shows)                      # its name or DiscRip's list tells of another show of yours
-        if its_own and not any(b is s for _, b in its_own):
+        if its_own and not any(b is s for _, b in its_own) and any(_its_story(cfg, f, b, fetch, asked)[1] for _, b in its_own):
             continue
         crew.add((id(f), id(s)))
         if not _inside(f, s) and not any(a is f and b is s for a, b in found):
