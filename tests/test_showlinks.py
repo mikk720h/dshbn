@@ -69,8 +69,9 @@ class Pairs(unittest.TestCase):
                  show("Battlestar Galactica", 1978), show("Battlestar Galactica", 2003), show("The X-Files", 1993),
                  show("The Inbetweeners", 2008)]
         for film, its in ((item("Batman Beyond: Return of the Joker", 2000), ["Batman Beyond"]),
-                          (item("Batman Begins", 2005), []), (item("24 Hour Party People", 2002), []),
-                          (item("24: Redemption", 2008), ["24"]), (item("24 12 - The Loner", 2008), []), (item("Teen Titans: Trouble in Tokyo", 2006), ["Teen Titans"]),
+                          # only a beginning: look() wants two of the actors too
+                          (item("Batman Begins", 2005), ["Batman"]), (item("24 Hour Party People", 2002), ["24"]),
+                          (item("24: Redemption", 2008), ["24"]), (item("24 12 - The Loner", 2008), ["24"]), (item("Teen Titans: Trouble in Tokyo", 2006), ["Teen Titans"]),
                           (item("X-Files", 1998), ["The X-Files"]), (item("The Inbetweeners Movie", 2011), ["The Inbetweeners"]),
                           (item("Teen Titans Before", 1990), [])):
             self.assertEqual(self.names([film], shows), [(film["name"], s) for s in its])
@@ -229,6 +230,15 @@ class NotHad(Base):
             self.listed([], [show("Ship Show", 2002, 3)])
             self.assertEqual([(f.film, f.missing) for f in showlinks.look(cfg, missing=True)], [("Another Name", True)])
 
+    def test_a_show_of_one_word_needs_two_actors(self):
+        cfg = replace(self.cfg, tmdb=replace(self.cfg.tmdb, api_key="k"))
+        me = lambda *ids: {"cast": [{"id": n, "character": "Self", "roles": [{"character": "Himself", "episode_count": 9}]} for n in ids]}
+        asked = {"tv/1/aggregate_credits": me(1, 2, 3), "movie/1/credits": me(1, 2), "movie/2/credits": me(1, 8)}
+        self.listed([item("Jackass Number Two", 2006, 1), item("Jackass in Translation", 2003, 2), item("Jackass Unknown", 2004)],
+                    [show("Jackass", 2000, 1)])
+        with mock.patch.object(showlinks, "_tmdb", lambda k, path, f, **p: asked.get(path, {})):
+            self.assertEqual([(f.film, f.story) for f in showlinks.look(cfg)], [("Jackass Number Two", True)])
+
     def test_a_new_film_finds_its_show_by_its_actors(self):
         cfg = replace(self.cfg, tmdb=replace(self.cfg.tmdb, api_key="k"))
         plays = lambda n, **m: {"id": 3, "character": f"Role {n}", **m}
@@ -245,6 +255,7 @@ class NotHad(Base):
         films = [item("Star Trek II: The Wrath of Khan", 1982), item("Oskar & Josefine", 2005)]
         new = showlinks.not_had(self.cfg, [show("Star Trek", 1966), show("Jesus & Josefine", 2003)], films)
         self.assertEqual(len(new), 5)
+        self.assertEqual(len(showlinks.not_had(self.cfg, [show("Doctor Who", 1963)], [])), 1)
         self.assertEqual(showlinks.not_had(self.cfg, [show("Doctor Who", 1963)], [item("Doctor Who - The Movie", 1996)]), [])
         self.assertNotIn(1982, [f["year"] for f in new])
 

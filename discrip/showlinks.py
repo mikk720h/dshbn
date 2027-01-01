@@ -155,7 +155,14 @@ def _by_name(show: str, film: str) -> int:
     if f[0] != s[0]:                                     # one word: "24: Redemption", not "24 Hour Party People"
         return 0
     rest = re.sub(r"^\W*(the\s+)?\w+", "", film.strip(), count=1, flags=re.I)
-    return 1 if len(f) == 1 or f[1] in ("movie", "film") or len(f) == 2 and f[1].isdigit() or re.match(r"\s*[:∙]|\s+[-–]\s", rest) else 0
+    return 1 if len(f) == 1 or f[1] in ("movie", "film") or len(f) == 2 and f[1].isdigit() \
+        or re.match(r"\s*[:∙]|\s+[-–]\s", rest) else 0
+
+
+def _starts_with(show: dict, film: dict) -> bool:
+    """A show of one word, and the film's name only begins with it: Jackass Number Two, but also Lost in Translation. Two
+    of its actors must tell which."""
+    return any(len(words(a)) == 1 and words(b)[:1] == words(a) and not _by_name(a, b) for a in _names(show) for b in _names(film))
 
 
 def _known(film: dict, show: dict) -> tuple | None:
@@ -185,6 +192,8 @@ def pairs(films: list[dict], shows: list[dict]) -> list[tuple[dict, dict]]:
             fits = [(max(_by_name(a, b) for a in _names(s) for b in _names(film)), s) for s in shows
                     if not (film.get("year") and s.get("year") and film["year"] < s["year"] - 1)]
             best = max((n for n, _ in fits), default=0)
+            if not best:
+                out += [(film, s) for _, s in fits if _starts_with(s, film) and not _inside(film, s)]
             known = [s for n, s in fits if n and n == best]
             newest = max((s.get("year") or 0 for s in known), default=0)      # Battlestar Galactica: the one of its time
             known = [s for s in known if (s.get("year") or 0) == newest]
@@ -299,7 +308,7 @@ def _plays_same(a: set, b: set) -> str:
     return "like" if any(x <= y or y <= x for x in a for y in b) else ""
 
 
-def _its_story(cfg, film: dict, show: dict, fetch, asked: dict) -> tuple[bool | None, bool]:
+def _its_story(cfg, film: dict, show: dict, fetch, asked: dict, least: int = 1) -> tuple[bool | None, bool]:
     """(whether an actor plays the same character in the film as in several of the show's episodes, whether that is
     certain). One is enough: 24's film has little more than Jack Bauer. The Spider-Man films have the cartoon's characters,
     but not its actors. One whose role is only written like it isn't certain (Spock in the 2009 Star Trek). None: it can't
@@ -323,7 +332,7 @@ def _its_story(cfg, film: dict, show: dict, fetch, asked: dict) -> tuple[bool | 
             if (r.get("episode_count") or 0) >= 3:
                 plays.setdefault(c.get("id"), set()).update(_roles(r.get("character")))
     hits = {c.get("id"): how for c in here for how in [_plays_same(_roles(c.get("character")), plays.get(c.get("id"), set()))] if how}
-    return bool(hits), len(hits) >= 2 or "same" in hits.values()
+    return len(hits) >= least, len(hits) >= 2 or "same" in hits.values()
 
 
 def by_cast(cfg, shows: list[dict], fetch, asked: dict, stop=lambda: False) -> list[tuple[dict, dict]]:
@@ -465,6 +474,9 @@ def not_had(cfg, shows: list[dict], films: list[dict], fetch=None, stop=lambda: 
         out += [f for f in map(_film, hits) if f]
     had, new = _merged(films), []
     for f in out + known:
+        if any(f is k for k in known) and any(h["year"] == f["year"] and _plain(f["name"])[:len(_plain(h["name"]))]
+                                              == _plain(h["name"]) for h in new):
+            continue                                     # Doctor Who: The Movie is Doctor Who (1996)
         if _among(f, had) is None and _among(f, new) is None:
             new.append(f)
     return new
@@ -515,7 +527,11 @@ def look(cfg, queue=None, show: str = "", film: str = "", fetch=None, missing: b
     _ask_ahead(cfg, found, fetch, asked, stop)
     for f, s in found:
         unseen, (story, certain) = any(f is n for n in new), _its_story(cfg, f, s, fetch, asked)
-        named = _known(f, s) or any(_by_name(a, b) for a in _names(s) for b in _names(f))
+        if (id(f), id(s)) not in crew and not _known(f, s) and _starts_with(s, f) \
+                and not any(_by_name(a, b) for a in _names(s) for b in _names(f)) \
+                and _its_story(cfg, f, s, fetch, asked, 2)[0] is not True:
+            continue
+        named = _known(f, s) or _starts_with(s, f) or any(_by_name(a, b) for a in _names(s) for b in _names(f))
         if (id(f), id(s)) in crew and not (story and named):      # only the actors tell: always a question
             story, certain = True, False
         if unseen and not story:                         # one you don't have must surely be the show's
