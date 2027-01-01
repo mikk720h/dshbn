@@ -15,7 +15,7 @@ from pathlib import Path
 from discrip.logsetup import log
 
 FILE = "server_films.json"
-LIST = 4                         # raised when the list holds something new, so an old one is fetched again
+LIST = 5                         # raised when the list holds something new, so an old one is fetched again
 FROM = {".mp4": "DVD", ".m4v": "DVD", ".mkv": "Blu-ray"}
 FRESH = 3600.0                   # seconds the list is good for before the server is looked at again
 LOOK = 20.0                      # seconds the look may take when a disc waits for it

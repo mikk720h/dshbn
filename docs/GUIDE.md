@@ -316,6 +316,9 @@ More in the window:
   - **Anime is different:** its movies are a fun pause even with a story of their own, so you are asked about them, with the
     place where they came out. Only a version with real people is left out.
 
+  A movie that is already in the show as an episode isn't offered, like Daria's *Is It Fall Yet?* when your discs have it in
+  season 4. DiscRip goes by the episode's title and length. When only one of them fits, it asks and says which episode it may be.
+
   Nothing waits for your answer: rip as many as you like, and all the questions are in one window when you come back. A
   question you leave is asked again the next time DiscRip opens. A movie you don't have yet gets its place or a question
   when you rip it; tick **Also movies I don't have yet** to see those now.

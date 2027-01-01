@@ -1659,6 +1659,12 @@ def file_episodes(name: str) -> tuple[int, list[int]] | None:
     return int(m.group(1)), list(range(first, last + 1))
 
 
+def file_title(name: str) -> str:
+    """'S1.E4 ∙ Shindig.mkv' -> 'Shindig'; '' without a code or a title."""
+    m = _FILE_CODE_RE.search(name)
+    return name[m.end():].rpartition(".")[0].strip(" ∙-–_.") if m else ""
+
+
 def library_episodes(cfg: Config, show: str, season: int, year: int | None = None,
                      tmdb_id: int | None = None, imdb_id: str = "") -> set[int]:
     """The episode numbers of a season that are in your library: video files in the show's folder

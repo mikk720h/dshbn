@@ -205,10 +205,10 @@ def _films(items) -> list[dict]:
 
 
 def _shows(shows, episodes) -> list[dict]:
-    """[{"name", "year", "tmdb", "seasons": {"1": {"4": ["DVD"]}}}]. The numbers are those in your file names, as you
+    """[{"name", "year", "tmdb", "seasons": {"1": {"4": ["DVD"]}}, "each": {"1.4": [title, seconds]}}]. The numbers are those in your file names, as you
     count them; Jellyfin's own only when a name has none."""
     from discrip import duplicates
-    from discrip.series import file_episodes
+    from discrip.series import file_episodes, file_title
     from discrip.serverfilms import FROM
     every: dict[str, list] = {}                      # each show's files, of all the libraries it is in
     found = {i["Id"]: {**_about(i), "seasons": {}} for i in shows}
@@ -226,6 +226,8 @@ def _shows(shows, episodes) -> list[dict]:
             if season is None or first is None:
                 continue
             code = season, list(range(first, max(first, e.get("IndexNumberEnd") or first) + 1))
+        titles = [str(e.get("Name") or ""), file_title(_name(str(e["Path"])))]       # Jellyfin may only say "Episode 14"
+        show.setdefault("each", {})[f"{code[0]}.{code[1][0]}"] = [" | ".join(dict.fromkeys(t for t in titles if t)), seconds]
         every.setdefault(_key(show), []).append({"path": str(e["Path"]), "kind": FROM[ext], "season": code[0],
                                                  "numbers": code[1], "coded": coded})
         for n in code[1]:

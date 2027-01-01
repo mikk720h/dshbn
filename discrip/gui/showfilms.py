@@ -121,7 +121,8 @@ class ShowFilmsDialog(QDialog):
         self.found, self.boxes = found, []
         self.table.setRowCount(len(found))
         for r, f in enumerate(found):
-            for c, text in enumerate((f.film + (f" ({f.year})" if f.year else "") + (MISSING if f.missing else ELSE if f.story is False else ""), f.show)):
+            for c, text in enumerate((f.film + (f" ({f.year})" if f.year else "") + (MISSING if f.missing else ELSE if f.story is False else "")
+                                       + (f", maybe already there as {f.there}" if f.there else ""), f.show)):
                 self.table.setItem(r, c, QTableWidgetItem(text))
             box = QComboBox()
             self.boxes.append(box)

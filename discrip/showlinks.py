@@ -186,6 +186,41 @@ def _by_name(show: str, film: str) -> int:
         or re.match(r"\s*[:∙]|\s+[-–]\s", rest) else 0
 
 
+PART = re.compile(r"[\s,:∙-]*(?:\(\s*(?:part\s*)?(?:\d|i{1,3}|iv)\s*\)|\bpart\s+(?:\d|i{1,3}|iv|one|two|three|four))\s*$", re.I)
+
+
+def _an_own_episode(film: dict, show: dict, length: float = 0, specials: bool = True) -> tuple[str, bool]:
+    """(the episode that is the film, "S4.E14", or "", whether that is certain): Daria's Is It Fall Yet? is in season 4 on
+    some discs, in one piece or in parts. By its title, and its length where that is known: Serenity is also the name of
+    an episode of Firefly. An episode as long as the film under another name isn't certain."""
+    length = film.get("seconds") or length
+    title = [words("x " + n)[1:] for n in _names(film)]
+    each = [(tuple(map(int, code.split("."))), *about) for code, about in (show.get("each") or {}).items()
+            if specials or not code.startswith("0.")]
+    called = []
+    for code, names, seconds in sorted(each):
+        for n in names.split(" | "):
+            n = words("x " + PART.sub("", n))[1:]
+            if n and n not in (["movie"], ["the", "movie"]) and any(t[-len(n):] == n for t in title) and (len(n) > 1 or n in title):
+                called.append((code, seconds, len(n)))
+                break
+
+    def text(code):
+        return f"S{code[0]}.E{code[1]}"
+    if called:
+        whole = sum(s for _, s, _ in called)
+        if length and all(s for _, s, _ in called):
+            if .85 <= whole / length <= 1.15 or any(.85 <= s / length <= 1.15 for _, s, _ in called):
+                return text(called[0][0]), True
+        elif max(n for *_, n in called) > 1:
+            return text(called[0][0]), False
+    for code, _, seconds in sorted(each):
+        others = sorted(s for c, _, s in each if c[0] == code[0] and s)
+        if length and seconds >= 40 * 60 and abs(seconds / length - 1) <= .05 and seconds > 1.5 * others[len(others) // 2]:
+            return text(code), False
+    return "", False
+
+
 def _starts_with(show: dict, film: dict) -> bool:
     """A show of one word, and the film's name only begins with it: Jackass Number Two, but also Lost in Translation. Two
     of its actors must tell which."""
@@ -245,12 +280,13 @@ class Found:
     show_tmdb: int | None = None
     missing: bool = False                  # you don't have the film yet
     certain: bool = False                  # a part of the show's story, by DiscRip's own list
+    there: str = ""                        # the episode that may be this film already: "S4.E14"
     story: bool | None = None              # its people are the show's; False: others, or a story of its own; None: can't be told
 
     @property
     def itself(self) -> bool:
         """It is judged to be a part of the show's story, and its place is known: no question."""
-        return self.certain and self.sure and self.place.where != AFTER
+        return self.certain and self.sure and self.place.where != AFTER and not self.there
 
 
 def _tmdb(api_key: str, path: str, fetch, **params) -> dict:
@@ -469,7 +505,7 @@ def _own(cfg, queue) -> tuple[list[dict], list[dict]]:
             folders.add(Path(j.dst).relative_to(root).parts[0])
         elif j.kind == "movie" and not j.review:
             films.append(about(Path(j.dst).parent.name))
-    return films, [about(f) for f in sorted(folders)]
+    return films, [{**about(f), "folder": f} for f in sorted(folders)]
 
 
 def _merged(*lists) -> list[dict]:
@@ -480,6 +516,30 @@ def _merged(*lists) -> list[dict]:
         if not keys & seen and words(item["name"]):
             out.append(item)
         seen |= keys
+    return out
+
+
+def _with_episodes(cfg, queue, shows: list[dict], own: list[dict]) -> list[dict]:
+    """The titles of the episodes on this PC's side too: those in your TV folder and those the queue will put there."""
+    root, names = Path(cfg.paths.series_dir), {}
+    for s in own:
+        try:
+            names[s["folder"]] = [v.name for v, _ in _videos(root / s["folder"])]
+        except OSError:
+            names[s["folder"]] = []
+    for j in queue.jobs if queue else []:
+        if j.kind == "episode" and Path(j.dst).is_relative_to(root):
+            names.setdefault(Path(j.dst).relative_to(root).parts[0], []).append(Path(j.dst).name)
+    out = []
+    for s in shows:
+        each = dict(s.get("each") or {})
+        for o in own:
+            if o is s or len(_merged([s], [o])) == 1:
+                for n in names[o["folder"]]:
+                    code = series.file_episodes(n)
+                    if code and series.file_title(n):
+                        each.setdefault(f"{code[0]}.{code[1][0]}", [series.file_title(n), 0])
+        out.append({**s, "each": each})
     return out
 
 
@@ -541,7 +601,7 @@ def look(cfg, queue=None, show: str = "", film: str = "", fetch=None, missing: b
     listed = serverfilms.load(cfg.state_dir)
     own_films, own_shows = _own(cfg, queue)
     films = _merged(listed.get("films") or [], own_films)
-    shows = _merged(listed.get("shows") or [], own_shows)
+    shows = _with_episodes(cfg, queue, _merged(listed.get("shows") or [], own_shows), own_shows)
     answers, asked, out = load(cfg.state_dir), {}, []
     found = pairs(films, shows)
     its = [s for s in shows if words(_bare(show)[0]) in map(words, _names(s))] if show else shows
@@ -583,6 +643,9 @@ def look(cfg, queue=None, show: str = "", film: str = "", fetch=None, missing: b
         if unseen and not story:                         # one you don't have must surely be the show's
             continue
         place, sure, seasons = supposed(cfg, f, s, fetch, asked)
+        there, surely = _an_own_episode(f, s, 60 * (asked.get(f"movie/{f.get('tmdb')}", {}).get("runtime") or 0))
+        if surely:
+            continue
         if unseen and _an_episode(cfg, f, s, fetch, asked, stop):
             continue
         if story and not _known(f, s) and _on_its_own(cfg, f, s, films, fetch, asked, count):
@@ -590,7 +653,7 @@ def look(cfg, queue=None, show: str = "", film: str = "", fetch=None, missing: b
                 continue
             story = False
         out.append(Found(f["name"], f.get("year"), s["name"], s.get("year"), place, sure, seasons,
-                         missing=unseen, story=story, certain=certain, tmdb=f.get("tmdb"), show_tmdb=s.get("tmdb")))
+                         missing=unseen, there=there, story=story, certain=certain, tmdb=f.get("tmdb"), show_tmdb=s.get("tmdb")))
     if not show and not film:                            # those you put in a show yourself
         have = {_pair(f.film, f.year, f.show) for f in out}
         out += [Found(a["film"], a.get("year"), a["show"], a.get("show_year"), Place(**a["place"]), True, story=True)
@@ -826,6 +889,19 @@ def _copies(movies: list[dict], shows: list[dict], report: Report, say, stop) ->
                     break
 
 
+def _became_an_episode(cfg, answer: dict) -> str:
+    """The episode that is the film, in a show that got more episodes after DiscRip chose the place by itself."""
+    from discrip import serverfilms
+    listed = serverfilms.load(cfg.state_dir)
+
+    def mine(items, name, tmdb, year):
+        return next((i for i in items or [] if tmdb and i.get("tmdb") == tmdb or words(i["name"]) == words(name)
+                     and year in (None, i.get("year"))), None)
+    film = mine(listed.get("films"), answer["film"], answer.get("tmdb"), answer.get("year"))
+    show = mine(listed.get("shows"), _bare(answer["show"])[0], answer.get("show_tmdb"), answer.get("show_year"))
+    return _an_own_episode(film, show, specials=False)[0] if film and show else ""
+
+
 def fix(cfg, say=lambda text: None, stop=lambda: False, answers: list[dict] | None = None) -> Report:
     """What the button does, on your server: the links you said OK to (`answers`; None: all), and films stored twice become
     links. Raises Problem."""
@@ -846,6 +922,11 @@ def fix(cfg, say=lambda text: None, stop=lambda: False, answers: list[dict] | No
         name, year = _bare(a["show"])
         film, show = _folder(movies, a["film"], a.get("year"), a.get("tmdb")), _folder(
             shows, name, year or a.get("show_year"), a.get("show_tmdb"))
+        code = _became_an_episode(cfg, a) if a["place"] and a.get("itself") else ""
+        if code:
+            report.waiting.append(f"{title} seems to be in {a['show']} already as {code}, so it isn't linked. Choose its place "
+                                  "again if you want it")
+            continue
         if film is None or show is None or left_alone(show.name):
             if a["place"]:
                 report.waiting.append(f"{title}: " + " and ".join(

@@ -60,6 +60,48 @@ class Base(unittest.TestCase):
         showlinks.remember(self.cfg.state_dir, film, year, its_show, place)
 
 
+class AlreadyAnEpisode(Base):
+    """Daria's Is It Fall Yet? is a film of its own, and an episode of season 4 on some discs."""
+    film = item("Daria: Is It Fall Yet?", 2000, 1, seconds=4500)
+
+    def found(self, film, each, queue=None):
+        self.listed([film], [show("Daria", 1997, 2, each=each)])
+        return [(f.film, f.there, f.itself) for f in showlinks.look(self.cfg, queue)]
+
+    def test_by_title_and_length(self):
+        name = self.film["name"]
+        for each, want in (({"4.14": ["Episode 14 | Is It Fall Yet？", 4480]}, []),
+                           ({f"4.{n}": [f"Is It Fall Yet? ({n - 13})", 1300] for n in (14, 15, 16)}, []),       # in parts
+                           ({"4.14": ["Is It Fall Yet?", 1300]}, [(name, "", False)]),                      # only the same name
+                           ({**{f"4.{n}": [f"E{n}", 1300] for n in range(1, 14)}, "4.14": ["Special", 4480]}, [(name, "S4.E14", False)])):
+            self.assertEqual(self.found(self.film, each), want, each)
+
+    def test_an_episode_with_the_films_name(self):
+        self.listed([item("Serenity", 2005, 1, seconds=7140)], [show("Firefly", 2002, 2, each={"1.1": ["Serenity", 5160]})])
+        self.assertEqual([(f.there, f.itself) for f in showlinks.look(self.cfg)], [("", True)])
+
+    def test_the_episodes_on_this_pc(self):
+        """No length is known there: it is asked, and it says which episode."""
+        root = Path(self.cfg.paths.series_dir)
+        q = EncodeQueue(self.dir / "q.json")
+        q.add(Job(src="a", dst=str(root / "Daria (1997)" / "S4.E14 ∙ Is It Fall Yet.mkv"), label="x", preset_file="p", preset_name="n", kind="episode", status=PENDING))
+        self.assertEqual(self.found(self.film, {}, q), [(self.film["name"], "S4.E14", False)])
+
+    def test_the_button_looks_again(self):
+        """The show got the episode after DiscRip chose the place by itself. A place you chose stays."""
+        name = "Teen Titans: Trouble in Tokyo"
+        self.listed([item(name, 2006, seconds=4500)], [show("Teen Titans", 2003, each={"5.14": ["Trouble in Tokyo", 4490]})])
+        Base.film(self, "Teen Titans - Trouble in Tokyo (2006)")
+        self.episodes("Teen Titans (2003)", "S5.E14 ∙ Trouble in Tokyo.mkv")
+        place = Place("Teen Titans", SEASON, 5)
+        showlinks.remember(self.cfg.state_dir, name, 2006, "Teen Titans", place, 2003, itself=True)
+        report = showlinks.fix(self.cfg)
+        self.assertEqual(report.linked, [])
+        self.assertIn("S5.E14", " ".join(report.waiting))
+        showlinks.remember(self.cfg.state_dir, name, 2006, "Teen Titans", place, 2003)
+        self.assertEqual(len(showlinks.fix(self.cfg).linked), 1)
+
+
 class Pairs(unittest.TestCase):
     def names(self, films, shows):
         return [(f["name"], s["name"]) for f, s in showlinks.pairs(films, shows)]

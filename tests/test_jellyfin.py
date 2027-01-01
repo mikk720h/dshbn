@@ -130,6 +130,7 @@ class JellyfinTests(unittest.TestCase):
         self.assertEqual([(s["name"], s["seasons"]) for s in got], [
             ("Huset", {"1": {"1": ["Blu-ray"], "2": ["Blu-ray"]}}),
             ("Matador", {"1": {"1": ["Blu-ray"], "2": ["Blu-ray"]}, "2": {"3": ["DVD"], "4": ["DVD"]}})])
+        self.assertEqual(set(got[1]["each"]), {"1.1", "1.2", "2.3"})                         # two in one file count once
         there = serverfilms.episodes(self.cfg, "Whatever", None, 1234)
         self.assertEqual(there[2, 3], {"DVD"})
         self.assertEqual(serverfilms.worth_keeping(there, "bluray"), {(1, 1), (1, 2)})
