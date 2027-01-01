@@ -268,6 +268,47 @@ def _an_own_episode(film: dict, show: dict, length: float = 0, specials: bool = 
     return "", False
 
 
+NAMELESS = re.compile(r"(?:(?:episode|afsnit|part|del|chapter)\s*)?\d*", re.I)
+
+
+def _more_than_tmdb(film: dict, show: dict, place: Place, listed: dict, length: float = 0) -> str:
+    """The first episode you have more of than TMDB knows, in the season the film goes last in or the next ("S4.E14"), when
+    that may be the film, whole or in parts: Daria's films are also the last episodes of their seasons. Not when those
+    episodes have titles of their own and aren't as long as the film together."""
+    counted = {s["season_number"]: s.get("episode_count") or 0 for s in listed.get("seasons") or [] if s.get("season_number")}
+    length, each = film.get("seconds") or length, show.get("each") or {}
+    for season in (place.season, place.season + 1) if counted and place.where == SEASON else ():
+        have = sorted(int(n) for n in (show.get("seasons") or {}).get(str(season)) or {})
+        more = [n for n in have if n > counted.get(season, 0)]
+        if not more or len(have) <= counted.get(season, 0):
+            continue
+        about = [each.get(f"{season}.{n}") or ["", 0] for n in more]
+        titled = all(a[0] and not all(NAMELESS.fullmatch(x.strip()) for x in a[0].split(" | ")) for a in about)
+        whole = sum(a[1] for a in about)
+        if not titled or not each or length and all(a[1] for a in about) and .85 <= whole / length <= 1.15 and len(more) <= 4:
+            return f"S{season}.E{more[0]}"
+    return ""
+
+
+TIME = re.compile(r"\byears? (?:after|before|later|earlier|ago)\b|\b(?:a|the) young(?:er)?\b|\bgrown[- ]up\b|\bprequel\b|"
+                  r"\bspin[- ]?off\b|\b(?:decades?|centur(?:y|ies)) (?:after|before|later|earlier)\b", re.I)
+
+
+def _says(film: dict, show: dict, asked: dict) -> str:
+    """What TMDB says that helps you choose: its summary when that tells of another time, or that it is one of the show's
+    specials. Only a help: Serenity isn't listed, and Avatar Aang's summary doesn't say that he is grown up."""
+    text = asked.get(f"movie/{film.get('tmdb')}", {}).get("overview") or ""
+    told = next((s.strip() for s in re.split(r"(?<=[.!?])\s+", text) if TIME.search(s)), "")
+    if told:
+        return f"The summary says: “{told if len(told) <= 160 else told[:157].rstrip() + '…'}”"
+    title = {tuple(words(n)) for n in _names(film)}
+    for e in asked.get(f"tv/{show.get('tmdb')}/season/0", {}).get("episodes") or []:
+        name = tuple(words(e.get("name") or ""))
+        if name and (name in title or len(name) > 1 and any(t[-len(name):] == name for t in title)):
+            return "TMDB lists it as one of the show's specials."
+    return ""
+
+
 def _starts_with(show: dict, film: dict) -> bool:
     """A show of one word, and the film's name only begins with it: Jackass Number Two, but also Lost in Translation. Two
     of its actors must tell which."""
@@ -345,6 +386,7 @@ class Found:
     show_tmdb: int | None = None
     missing: bool = False                  # you don't have the film yet
     certain: bool = False                  # a part of the show's story, by DiscRip's own list
+    says: str = ""                         # what TMDB says that helps you choose
     there: str = ""                        # the episode that may be this film already: "S4.E14"
     story: bool | None = None              # its people are the show's; False: others, or a story of its own; None: can't be told
 
@@ -528,7 +570,8 @@ def _ask_ahead(cfg, found: list, fetch, asked: dict, stop) -> None:
     """What TMDB is asked about all of them, several at a time."""
     _ahead(cfg, {p for f, s in found for p in (
         *((f"movie/{f['tmdb']}", f"movie/{f['tmdb']}/credits") if f.get("tmdb") else ()),
-        *((f"tv/{s['tmdb']}", f"tv/{s['tmdb']}/aggregate_credits") if s.get("tmdb") else ()))}, fetch, asked, stop)
+        *((f"tv/{s['tmdb']}", f"tv/{s['tmdb']}/aggregate_credits",
+           f"tv/{s['tmdb']}/season/0") if s.get("tmdb") else ()))}, fetch, asked, stop)
 
 
 def _an_episode(cfg, film: dict, show: dict, fetch, asked: dict, stop=lambda: False) -> bool:
@@ -757,13 +800,16 @@ def look(cfg, queue=None, show: str = "", film: str = "", fetch=None, missing: b
         there, surely = _an_own_episode(f, s, 60 * (asked.get(f"movie/{f.get('tmdb')}", {}).get("runtime") or 0))
         if surely:
             continue
+        there = there or certain and _more_than_tmdb(f, s, place, asked.get(f"tv/{s.get('tmdb')}", {}),
+                                                     60 * (asked.get(f"movie/{f.get('tmdb')}", {}).get("runtime") or 0)) or ""
         if unseen and (_not_a_film(f, s, asked.get(f"movie/{f.get('tmdb')}", {})) or _an_episode(cfg, f, s, fetch, asked, stop)):
             continue
         if story and not _known(f, s) and _on_its_own(cfg, f, s, films, fetch, asked, count):
             if unseen:
                 continue
             story = False
-        out.append(_found(f, s, (place, sure, seasons), missing=unseen, there=there, story=story, certain=certain))
+        out.append(_found(f, s, (place, sure, seasons), missing=unseen, there=there, story=story, certain=certain,
+                          says="" if certain or story is False else _says(f, s, asked)))
     if not show and not film:                            # those you put in a show yourself
         have = {_pair(f.film, f.year, f.show) for f in out}
         out += [Found(a["film"], a.get("year"), a["show"], a.get("show_year"), Place(**a["place"]), True, story=True)

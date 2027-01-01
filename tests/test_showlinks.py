@@ -102,6 +102,27 @@ class AlreadyAnEpisode(Base):
         self.assertEqual(len(showlinks.fix(self.cfg).linked), 1)
 
 
+class MoreEpisodes(unittest.TestCase):
+    def test_more_than_tmdb_knows(self):
+        film, place, tmdb = item("Daria: Is It Fall Yet?", 2000, seconds=4500), Place("Daria", SEASON, 4), {"seasons": [{"season_number": 4, "episode_count": 13}]}
+
+        def more(count, each):
+            its = {"name": "Daria", "seasons": {"4": {str(n): ["DVD"] for n in range(1, count + 1)}}, "each": each}
+            return showlinks._more_than_tmdb(film, its, place, tmdb)
+        self.assertEqual(more(13, {}), "")
+        self.assertEqual(more(14, {}), "S4.E14")                                                 # no titles yet: it may be
+        self.assertEqual(more(16, {f"4.{n}": [f"Camp {n}", 1400] for n in (14, 15, 16)}), "S4.E14")      # as long as the film
+        self.assertEqual(more(14, {"4.14": ["Episode 14", 1400]}), "S4.E14")
+        self.assertEqual(more(14, {"4.14": ["Lost Girls", 1400]}), "")
+
+    def test_what_the_summary_says(self):
+        its, film = show("Firefly", 2002, 2), item("Firefly: Dawn", 2030, 1)
+        says = lambda text, *names: showlinks._says(film, its, {"movie/1": {"overview": text}, "tv/2/season/0": {"episodes": [{"name": n} for n in names]}})
+        self.assertIn("Twenty years after", says("The crew is back. Twenty years after the war, all is new."))
+        self.assertEqual(says("The crew is back."), "")
+        self.assertIn("specials", says("The crew is back.", "Firefly: Dawn"))
+
+
 class NotItsTime(Base):
     def test_the_grown_up_aang(self):
         its = show("Avatar: The Last Airbender", 2005)

@@ -318,7 +318,8 @@ More in the window:
     place where they came out. Only a version with real people is left out.
 
   A movie that is already in the show as an episode isn't offered, like Daria's *Is It Fall Yet?* when your discs have it in
-  season 4. DiscRip goes by the episode's title and length. When only one of them fits, it asks and says which episode it may be.
+  season 4, in one piece or in parts. DiscRip goes by the episode's title and length, and asks when a season has more episodes than
+  it should. When only one of them fits, it asks and says which episode it may be.
 
   Nothing waits for your answer: rip as many as you like, and all the questions are in one window when you come back. A
   question you leave is asked again the next time DiscRip opens. A movie you don't have yet gets its place or a question
