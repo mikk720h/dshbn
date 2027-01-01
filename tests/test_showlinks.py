@@ -599,9 +599,35 @@ class WindowTests(Base):
                 self.wait(lambda: win._films_look is None)
         self.assertEqual((len(told), asked), (1, [one]))
         self.assertIn("isn't put in Psych: other actors", told[0])
-        d = showfilms.ShowFilmsDialog(self.cfg, self.queue, None, [one, out])
-        self.assertEqual([b.currentData() for b in d.boxes], [showfilms.CHOOSE, showfilms.NOT])
-        self.assertFalse(d.table.isRowHidden(1))
+        d = showfilms.AskFilms(self.cfg, self.queue, [one, out])
+        self.assertEqual((d.box.currentData(), d.hint.text()), (one.place, "Suggestion: Last in season 1."))
+        d.put_btn.click()
+        self.assertEqual(d.box.currentData(), showfilms.NOT)
+        self.assertIn("other actors", d.hint.text())
+        self.assertFalse(d.put_btn.isEnabled())
+        d.close()
+        self.assertEqual([a["film"] for a in showlinks.load(self.cfg.state_dir)], ["Psych: Y"])      # the other needs no answer
+
+    def test_one_by_one_from_the_list(self):
+        from discrip.gui import showfilms
+        d = showfilms.ShowFilmsDialog(self.cfg, self.queue)
+        self.wait(lambda: d._thread is None)
+        self.assertTrue(d.ask_btn.isEnabled())
+
+        def answer(s):
+            s.back_btn.isEnabled() or s.put_btn.click()
+        with mock.patch.object(showfilms.AskFilms, "exec", answer):
+            d.ask()
+        self.assertEqual((d.boxes[0].currentIndex(), d.ask_btn.isEnabled()), (1, False))
+        ask = showfilms.AskFilms(self.cfg, self.queue, [d.found[0]])
+        elsewhere = Place("Firefly", AFTER, 1, 9)
+        with mock.patch.object(showfilms, "_other_place", side_effect=[None, elsewhere]):
+            for want in (d.found[0].place, elsewhere):                            # Cancel, then a place
+                ask.box.setCurrentIndex(ask.box.findText("Another place…"))
+                ask._chosen()
+                self.assertEqual(ask.box.currentData(), want)
+        ask.put_btn.click()
+        self.assertEqual(showlinks.load(self.cfg.state_dir)[0]["place"]["episode"], 9)
 
     def test_a_pile_is_one_window(self):
         from PySide6.QtWidgets import QWidget
@@ -617,12 +643,13 @@ class WindowTests(Base):
         one, two = (showlinks.Found(n, 2002, "Firefly", 2002, Place("Firefly", AFTER, 1, 1), True) for n in ("One", "Two"))
         win._ask_show_films([one])
         d = win._films_window
-        d.boxes[0].setCurrentIndex(1)
-        d._picked(0)
+        self.assertEqual(d.count.text(), "Movie 1 of 1")
+        d.box.setCurrentIndex(d.box.count() - 1)
         win._ask_show_films([one, two])
         self.assertIs(win._films_window, d)
-        self.assertEqual(([f.film for f in d.found], d.boxes[0].currentIndex(), d.boxes[1].currentIndex(), win.told),
-                         (["One", "Two"], 1, 0, 1))
+        self.assertEqual((d.count.text(), d.box.currentData(), win.told), ("Movie 1 of 2", showfilms.NOT, 1))       # what you chose stays
+        d.later_btn.click()
+        self.assertEqual((d.title.text(), showlinks.load(self.cfg.state_dir)), ("Two (2002)", []))
         d.close()
         self.assertIsNone(win._films_window)
 

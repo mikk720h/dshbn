@@ -3734,7 +3734,7 @@ class MainWindow(AutoUpdate, SeriesRun, ShowFilms, WindowHelpers, QMainWindow):
             self._title_lay.setSpacing(0 if under else self._studio_header.spacing())
             self.version_btn.setStyleSheet(self.VERSION_STYLE % ("0px" if under else "2px 4px"))
             self._show_version()
-        tight = "QToolButton#menu { padding: 4px 2px; }" if self.width() < self.STACK else ""
+        tight = "QToolButton#menu { padding: 4px 1px; }" if self.width() < self.STACK else ""
         for b in getattr(self, "studio_menu_buttons", []):   # the menus closer together, so nothing is squeezed
             if b.styleSheet() != tight:
                 b.setStyleSheet(tight)

@@ -324,8 +324,10 @@ More in the window:
   season 4, in one piece or in parts. DiscRip goes by the episode's title and length, and asks when a season has more episodes than
   it should. When only one of them fits, it asks and says which episode it may be.
 
-  Nothing waits for your answer: rip as many as you like, and all the questions are in one window when you come back. A
-  question you leave is asked again the next time DiscRip opens. A movie you don't have yet gets its place or a question
+  Nothing waits for your answer: rip as many as you like, and one window asks about them one
+  by one when you come back, each with a suggested place (or the reason to leave it out). **Ask me one by one** in
+  **Movies in shows…** does the same for the movies you already have.
+  A question you leave is asked again the next time DiscRip opens. A movie you don't have yet gets its place or a question
   when you rip it; tick **Also movies I don't have yet** to see those now.
   After you have moved both the movie and the show to your server, press **Make the links on my server**. Choose your
   server's Movies folder and TV folder in Settings → Behaviour first (`server_movies_folder`, `server_tv_folder`; both on
