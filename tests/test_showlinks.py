@@ -149,6 +149,11 @@ class NewActors(Base):
                 self.assertEqual([f.story for f in found], want, crew)
                 self.assertFalse(found[0].itself)
                 self.assertEqual("Other actors" in found[0].says, want[0])
+                self.assertEqual(found[0].why, "" if want[0] else "other actors")
+            asked["movie/5/keywords"] = {"keywords": [{"name": "based on tv series"}]}                     # quite other people made it
+            self.assertIn("made from a TV show", showlinks.look(cfg)[0].says)
+            asked["movie/5/keywords"]["keywords"].append({"name": "reboot"})
+            self.assertIs(showlinks.look(cfg)[0].story, False)
 
 
 class NotItsTime(Base):
@@ -577,6 +582,26 @@ class WindowTests(Base):
             self.wait(lambda: win._films_look is None)
         self.assertEqual((asked, showlinks.load(self.cfg.state_dir)), ([middle], []))
         self.assertFalse(job.looked)                        # not answered: asked again when DiscRip opens
+
+    def test_left_out_is_told(self):
+        from types import SimpleNamespace
+        from discrip.gui import showfilms
+        asked, told = [], []
+        win = showfilms.ShowFilms()
+        win.cfg, win.queue, win._quitting, win._ask_show_films = self.cfg, SimpleNamespace(jobs=[], save=lambda: None), False, asked.extend
+        win.notify = lambda *text: told.append(text[1])
+        out = showlinks.Found("Psych: X", 2007, "Psych", 2006, Place("Psych", SEASON, 1), True, story=False, why="other actors")
+        one = showlinks.Found("Psych: Y", 2008, "Psych", 2006, Place("Psych", SEASON, 1), True, story=True)
+        for n, found in enumerate(([out], [out], [out, one])):
+            job = Job(src="a", dst=str(self.dir / f"{n}.mkv"), label=f"{n} (2007)", preset_file="p", preset_name="n", kind="movie", status=DONE)
+            with mock.patch.object(showlinks, "look", return_value=found):
+                win._check_show_films([job])
+                self.wait(lambda: win._films_look is None)
+        self.assertEqual((len(told), asked), (1, [one]))
+        self.assertIn("isn't put in Psych: other actors", told[0])
+        d = showfilms.ShowFilmsDialog(self.cfg, self.queue, None, [one, out])
+        self.assertEqual([b.currentData() for b in d.boxes], [showfilms.CHOOSE, showfilms.NOT])
+        self.assertFalse(d.table.isRowHidden(1))
 
     def test_a_pile_is_one_window(self):
         from PySide6.QtWidgets import QWidget

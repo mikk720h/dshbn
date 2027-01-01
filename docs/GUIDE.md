@@ -311,10 +311,12 @@ More in the window:
   When a movie is done, or the last waiting episode of a show, DiscRip looks whether they belong together:
   - **On DiscRip's own short list of story movies:** it gets its place without a question.
   - **The same people, but DiscRip can't tell whether it is the show's story:** you are asked.
-  - **Other actors, but the show's characters and one of its writers or directors:** you are asked, and it says so.
+  - **Other actors, but something else says it is the show's** (the same characters and makers, or TMDB's word): you are asked,
+    and it says so.
   - **Its own thing** is left out and not asked about: another story with the same name, one that doesn't fit in the show's time
     (the grown-up Aang after Avatar: The Last Airbender), a show with many movies
-    (Justice League), or a movie from more than five years after the show ended. Tick **Also movies with a story of their own** to see them.
+    (Justice League), or a movie from more than five years after the show ended. DiscRip tells you when it
+    leaves one out, and why. Tick **Show the movies that were left out** to see them all and put one in.
   - **Anime is different:** its movies are a fun pause even with a story of their own, so you are asked about them, with the
     place where they came out. Only a version with real people is left out.
 

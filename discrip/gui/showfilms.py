@@ -41,7 +41,7 @@ class ShowFilmsDialog(QDialog):
         self.resize(820, 300 if self.asking else 600)
         lay = QVBoxLayout(self)
         hint = QLabel("Do these carry on the show, or add something to it? Choose where you want to watch each one, or Not in the show. Nothing waits for your answer, and new "
-                      "ones are added here while you are away. What you leave is asked again the next time DiscRip opens."
+                      "ones are added here while you are away. What you leave is asked again the next time DiscRip opens. One that says \"left out\" needs no answer; change it if DiscRip got it wrong."
                       if self.asking else
                       "These movies may carry on one of your shows, or add something to it. Choose where you want to watch each one; nothing happens "
                       "to those you leave. A movie stays under your movies too. After you have moved the movie and the show to "
@@ -58,7 +58,7 @@ class ShowFilmsDialog(QDialog):
         self.missing_box.setVisible(not self.asking)
         self.missing_box.toggled.connect(lambda _: self._look_again())
         lay.addWidget(self.missing_box)
-        self.own_box = QCheckBox("Also movies with a story of their own, like the Jackass movies")
+        self.own_box = QCheckBox("Show the movies that were left out")
         self.own_box.setVisible(not self.asking)
         self.own_box.toggled.connect(self._filter)
         lay.addWidget(self.own_box)
@@ -121,7 +121,7 @@ class ShowFilmsDialog(QDialog):
         self.found, self.boxes = found, []
         self.table.setRowCount(len(found))
         for r, f in enumerate(found):
-            for c, text in enumerate((f.film + (f" ({f.year})" if f.year else "") + (MISSING if f.missing else ELSE if f.story is False else "")
+            for c, text in enumerate((f.film + (f" ({f.year})" if f.year else "") + (MISSING if f.missing else (f", left out: {f.why}" if f.why else ELSE) if f.story is False else "")
                                        + (f", maybe already there as {f.there}" if f.there else "")
                                        + (f"\n{f.says}" if f.says else ""), f.show)):
                 self.table.setItem(r, c, QTableWidgetItem(text))
@@ -151,7 +151,7 @@ class ShowFilmsDialog(QDialog):
             box.addItem(short(f.answer), f.answer)
         box.addItem("Another place…", OTHER)
         box.addItem("Not in the show", NOT)
-        want = CHOOSE if not f.answered else f.answer or NOT
+        want = (NOT if self.asking and f.story is False else CHOOSE) if not f.answered else f.answer or NOT
         box.setCurrentIndex(next(i for i in range(box.count()) if box.itemData(i) == want))
 
     def _picked(self, r: int):
@@ -207,12 +207,15 @@ class ShowFilmsDialog(QDialog):
     def _filter(self, *_):
         text = self.search.text().strip().casefold()
         for r, f in enumerate(self.found):
-            own = f.story is False and f.answer is None and not self.own_box.isChecked()
+            own = f.story is False and f.answer is None and not self.own_box.isChecked() and not self.asking
             self.table.setRowHidden(r, own or text not in f"{f.film} {f.show}".casefold())
 
     def _count(self):
         if self.asking:
             return
+        out = sum(f.story is False and f.answer is None for f in self.found)
+        self.own_box.setText(f"Show the {out} movies that were left out, and why" if out != 1 else "Show the movie that was left out, and why")
+        self.own_box.setEnabled(bool(out))
         chosen = sum(f.answer is not None for f in self.found)
         self.said.setText(f"{sum(f.story is not False for f in self.found)} movies found. You chose a place for {chosen} of them."
                           if self.found else "No movie was found that belongs in one of your shows.")
@@ -354,14 +357,15 @@ class ShowFilms:
                 todo.setdefault(what, []).append(j)
         if not todo:
             return
-        cfg, queue, out, settled = self.cfg, self.queue, [], []
+        cfg, queue, out, settled, left = self.cfg, self.queue, [], [], []
 
         def work():
             serverfilms.films(cfg)                           # the list of your server, looked up again when it is old
             for (kind, name), its in todo.items():
                 try:
-                    found = [f for f in showlinks.look(cfg, queue, missing=kind == "show", **{kind: name})
-                             if not f.answered and f.story is not False and not f.missing]
+                    every = [f for f in showlinks.look(cfg, queue, missing=kind == "show", **{kind: name}) if not f.answered and not f.missing]
+                    found = [f for f in every if f.story is not False]
+                    left.extend(f for f in every if f.story is False and f not in left)
                 except Exception as exc:  # noqa: BLE001 - only a question
                     log.info("Is there a movie for %s? %s", name, exc)
                     continue
@@ -388,9 +392,17 @@ class ShowFilms:
                     j.looked = True
                 self.queue.save()
             ask = [f for f in out if f not in placed and (f.film, f.year, f.show) not in self._films_asked]
+            new = [f for f in left if (f.film, f.year, f.show) not in self._films_asked]
+            if new:                                          # never left out without a word
+                log.info("Left out of a show: %s", "; ".join(f"{f.film} ({f.show}): {f.why}" for f in new))
+                self._films_asked |= {(f.film, f.year, f.show) for f in new}
+                if not ask:
+                    self.notify("Left out of a show", (f"{new[0].film} isn't put in {new[0].show}: {new[0].why}." if len(new) == 1 else
+                                f"{len(new)} movies aren't put in {new[0].show if len({f.show for f in new}) == 1 else 'your shows'}.")
+                                + " Is that wrong? Change it in Disc, Movies in shows.")
             if ask:
                 self._films_asked |= {(f.film, f.year, f.show) for f in ask}
-                self._ask_show_films(ask)
+                self._ask_show_films(ask + new)
         QTimer.singleShot(300, poll)
 
     def _place_itself(self, f) -> bool:

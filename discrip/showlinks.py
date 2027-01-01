@@ -112,6 +112,8 @@ MAYBE = (
 # ... and those that are quite their own thing or don't fit in the show's time: never offered. Avatar is about Aang at twelve, and
 # the grown-up Aang would spoil its ending.
 OWN = (
+    *((name, year, "Jackass", 2000, None, 0) for name, year in (("Jackass: The Movie", 2002), ("Jackass Number Two", 2006),
+                                                                 ("Jackass 2.5", 2007), ("Jackass 3D", 2010))),
     ("Battlestar Galactica: Blood & Chrome", 2012, "Battlestar Galactica", 2004, SEASON, 4, 257368),
     ("Rejseholdet: Det første mord", 2025, "Rejseholdet", 2000, SEASON, 4, 1387190),
     ("Avatar Aang: The Last Airbender", 2026, "Avatar: The Last Airbender", 2005, SEASON, 3),
@@ -413,6 +415,7 @@ class Found:
     missing: bool = False                  # you don't have the film yet
     certain: bool = False                  # a part of the show's story, by DiscRip's own list
     says: str = ""                         # what TMDB says that helps you choose
+    why: str = ""                          # why it was left out: "other actors"
     there: str = ""                        # the episode that may be this film already: "S4.E14"
     story: bool | None = None              # its people are the show's; False: others, or a story of its own; None: can't be told
 
@@ -431,7 +434,6 @@ def _tmdb(api_key: str, path: str, fetch, **params) -> dict:
         return {}
 
 
-NEW_ACTORS = "Other actors play the roles, but it has the same makers and characters."
 MAKERS = {"Director", "Co-Director", "Series Director", "Writer", "Screenplay", "Story", "Teleplay", "Series Composition"}
 
 
@@ -446,6 +448,27 @@ def _new_actors(film: dict, show: dict, asked: dict) -> bool:
     made = {c.get("id") for c in there.get("crew") or [] if MAKERS & {j.get("job") for j in c.get("jobs") or []}} \
         | {c.get("id") for c in asked.get(f"tv/{show.get('tmdb')}", {}).get("created_by") or []}
     return any(c.get("id") in made and c.get("job") in MAKERS for c in here.get("crew") or [])
+
+
+def _still_the_shows(film: dict, show: dict, asked: dict) -> str:
+    """Other actors play the roles, but something else tells that it is the show's ("" when nothing does): its makers, or
+    TMDB has it among the show's specials or as made from a TV show that hadn't ended long ago. Always a question."""
+    other = "Other actors play the roles, but "
+    if _new_actors(film, show, asked):
+        return other + "it has the same makers and characters."
+    if film.get("tmdb"):
+        if _says(film, show, {**asked, f"movie/{film['tmdb']}": {}}):
+            return "Other actors play the roles."        # and _says() tells the rest
+        marks = {str(k.get("name")).casefold() for k in asked.get(f"movie/{film['tmdb']}/keywords", {}).get("keywords") or []}
+        if marks & {"based on tv series", "based on cartoon", "based on animated series"} and not marks & {"reboot", "remake"} \
+                and not (_ended(show, asked) and film.get("year") and film["year"] - _ended(show, asked) > DIRECTLY):
+            return other + "TMDB says it is made from a TV show."
+    return ""
+
+
+def _ended(show: dict, asked: dict) -> int:
+    last = str(asked.get(f"tv/{show.get('tmdb')}", {}).get("last_air_date") or "")[:4]
+    return int(last) if last.isdigit() else 0
 
 
 def supposed(cfg, film: dict, show: dict, fetch=None, asked: dict | None = None) -> tuple[Place, bool, list[int]]:
@@ -612,7 +635,7 @@ def _film(hit: dict, few: bool = False) -> dict | None:
 def _ask_ahead(cfg, found: list, fetch, asked: dict, stop) -> None:
     """What TMDB is asked about all of them, several at a time."""
     _ahead(cfg, {p for f, s in found for p in (
-        *((f"movie/{f['tmdb']}", f"movie/{f['tmdb']}/credits") if f.get("tmdb") else ()),
+        *((f"movie/{f['tmdb']}", f"movie/{f['tmdb']}/credits", f"movie/{f['tmdb']}/keywords") if f.get("tmdb") else ()),
         *((f"tv/{s['tmdb']}", f"tv/{s['tmdb']}/aggregate_credits",
            f"tv/{s['tmdb']}/season/0") if s.get("tmdb") else ()))}, fetch, asked, stop)
 
@@ -751,15 +774,14 @@ def _not_a_film(film: dict, show: dict, about: dict) -> bool:
         or bool(film.get("few")) and any(words(a) == words(b) for a in _names(film) for b in _names(show)))
 
 
-def _on_its_own(cfg, film: dict, show: dict, films: list[dict], fetch, asked: dict, count: dict) -> bool:
-    """A story of its own, with the show's people: one of many films of the show, or from years after it ended. The films
+def _on_its_own(cfg, film: dict, show: dict, films: list[dict], fetch, asked: dict, count: dict) -> str:
+    """Why it is a story of its own, with the show's people ("" when it isn't): one of many films of the show, or from years after it ended. The films
     of an anime are a fun pause all the same, and are asked about; only one with real people isn't the anime's."""
     if _anime(asked.get(f"tv/{show.get('tmdb')}", {})):
         genres = _genres(asked.get(f"movie/{film.get('tmdb')}", {}))
-        return bool(genres) and ANIMATION not in genres
-    last = str(asked.get(f"tv/{show.get('tmdb')}", {}).get("last_air_date") or "")[:4]
-    if last.isdigit() and film.get("year") and film["year"] - int(last) > DIRECTLY:
-        return True
+        return "real people in it" if genres and ANIMATION not in genres else ""
+    if _ended(show, asked) and film.get("year") and film["year"] - _ended(show, asked) > DIRECTLY:
+        return "made years after the show"
     if id(show) not in count:
         every = [f for f in _merged(films, not_had(cfg, [show], films, fetch))
                  if any(_by_name(a, b) for a in _names(show) for b in _names(f)) and not _known(f, show)
@@ -767,7 +789,7 @@ def _on_its_own(cfg, film: dict, show: dict, films: list[dict], fetch, asked: di
         _ask_ahead(cfg, [(f, show) for f in every], fetch, asked, lambda: False)
         count[id(show)] = sum(_its_story(cfg, f, show, fetch, asked)[0] is not False
                               for f in every)
-    return count[id(show)] >= MANY
+    return "one of many movies, each with its own story" if count[id(show)] >= MANY else ""
 
 
 def _among(film: dict, films: list[dict]) -> dict | None:
@@ -830,13 +852,14 @@ def look(cfg, queue=None, show: str = "", film: str = "", fetch=None, missing: b
         named = _known(f, s) or any(_by_name(a, b) for a in _names(s) for b in _names(f))
         if _known(f, s, OWN):
             if not unseen:
-                out.append(_found(f, s, supposed(cfg, f, s, fetch, asked), story=False))
+                out.append(_found(f, s, supposed(cfg, f, s, fetch, asked), story=False, why="doesn't fit in the show"))
             continue
         if (id(f), id(s)) in crew and not (story and named):      # only the actors tell: always a question
             story = True
-        certain = _known(f, s, KNOWN) is not None
-        others = story is False and named and _new_actors(f, s, asked)
-        story = story or others
+        certain, why = _known(f, s, KNOWN) is not None, ""
+        others = named and story is False and _still_the_shows(f, s, asked)
+        if others:
+            story = True
         if f.get("few") and not others and not _known(f, s) and _its_story(cfg, f, s, fetch, asked, 2)[0] is not True:
             continue
         if unseen and not story:                         # one you don't have must surely be the show's
@@ -852,13 +875,16 @@ def look(cfg, queue=None, show: str = "", film: str = "", fetch=None, missing: b
                                                      imdb_has[id(s)]) or ""
         if unseen and (_not_a_film(f, s, asked.get(f"movie/{f.get('tmdb')}", {})) or _an_episode(cfg, f, s, fetch, asked, stop)):
             continue
-        if story and not _known(f, s) and _on_its_own(cfg, f, s, films, fetch, asked, count):
-            if unseen:
+        if story and not _known(f, s):
+            why = _on_its_own(cfg, f, s, films, fetch, asked, count)
+            if why and unseen:
                 continue
-            story = False
+            story = not why
+        elif story is False:
+            why = "other actors"
         out.append(_found(f, s, (place, sure, seasons), missing=unseen, there=there, story=story, certain=certain,
                           says="" if certain or story is False else " ".join(
-                              t for t in (NEW_ACTORS if others else "", _says(f, s, asked)) if t)))
+                              t for t in (others, _says(f, s, asked)) if t), why=why))
     if not show and not film:                            # those you put in a show yourself
         have = {_pair(f.film, f.year, f.show) for f in out}
         out += [Found(a["film"], a.get("year"), a["show"], a.get("show_year"), Place(**a["place"]), True, story=True)
