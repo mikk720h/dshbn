@@ -256,6 +256,9 @@ class NotHad(Base):
         self.assertEqual(stories(*some[:3]), [True] * 3)
         self.assertEqual(stories(*some), [False] * 4)                                    # many: none is needed for the show
         self.assertEqual(stories(item("One Piece: Late", 2012, 5)), [False])             # Justice League: Doom
+        asked["tv/1"] |= {"original_language": "ja", "genres": [{"id": 16}]}
+        asked |= {f"movie/{n}": {"genres": [{"id": 16 if n != 2 else 28}]} for n in range(1, 9)}
+        self.assertEqual(stories(*some, item("One Piece: Late", 2012, 5)), [True, True, True, True, False])      # 2 has real people
 
     def test_a_new_film_finds_its_show_by_its_actors(self):
         cfg = replace(self.cfg, tmdb=replace(self.cfg.tmdb, api_key="k"))

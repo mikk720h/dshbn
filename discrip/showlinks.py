@@ -29,7 +29,8 @@ DIRECTLY = 5                       # years: a film this soon after a season came
 VOTES = 20                         # a film TMDB's users hardly know isn't asked about
 _lock = threading.RLock()
 
-MANY = 4                           # a show with so many films: each is a story of its own (One Piece, Jackass)
+ANIMATION = 16                     # TMDB's number for the genre
+MANY = 4                           # a show with so many films: each is a story of its own (Justice League)
 
 # The same people in a film don't make it a part of the show: it must carry on or finish the show's story, and that can only
 # be judged. Those judged to be, which go into the show without a question:
@@ -504,8 +505,17 @@ def not_had(cfg, shows: list[dict], films: list[dict], fetch=None, stop=lambda: 
     return new
 
 
+def _genres(about: dict) -> set:
+    return {g.get("id") for g in about.get("genres") or []}
+
+
 def _on_its_own(cfg, film: dict, show: dict, films: list[dict], fetch, asked: dict, count: dict) -> bool:
-    """A story of its own, with the show's people: one of many films of the show, or from years after it ended."""
+    """A story of its own, with the show's people: one of many films of the show, or from years after it ended. The films
+    of an anime are a fun pause all the same, and are asked about; only one with real people isn't the anime's."""
+    its = asked.get(f"tv/{show.get('tmdb')}", {})
+    if its.get("original_language") == "ja" and ANIMATION in _genres(its):
+        genres = _genres(asked.get(f"movie/{film.get('tmdb')}", {}))
+        return bool(genres) and ANIMATION not in genres
     last = str(asked.get(f"tv/{show.get('tmdb')}", {}).get("last_air_date") or "")[:4]
     if last.isdigit() and film.get("year") and film["year"] - int(last) > DIRECTLY:
         return True

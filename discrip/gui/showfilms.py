@@ -58,7 +58,7 @@ class ShowFilmsDialog(QDialog):
         self.missing_box.setVisible(not self.asking)
         self.missing_box.toggled.connect(lambda _: self._look_again())
         lay.addWidget(self.missing_box)
-        self.own_box = QCheckBox("Also movies with a story of their own, like the Jackass and One Piece movies")
+        self.own_box = QCheckBox("Also movies with a story of their own, like the Jackass movies")
         self.own_box.setVisible(not self.asking)
         self.own_box.toggled.connect(self._filter)
         lay.addWidget(self.own_box)

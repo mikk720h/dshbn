@@ -311,8 +311,10 @@ More in the window:
   When a movie is done, or the last waiting episode of a show, DiscRip looks whether they belong together:
   - **On DiscRip's own short list of story movies:** it gets its place without a question.
   - **The same people, but DiscRip can't tell whether it is the show's story:** you are asked.
-  - **A story of its own** is left out and not asked about: another story with the same name, a show with many movies (One Piece,
-    Jackass), or a movie from more than five years after the show ended. Tick **Also movies with a story of their own** to see them.
+  - **A story of its own** is left out and not asked about: another story with the same name, a show with many movies
+    (Justice League), or a movie from more than five years after the show ended. Tick **Also movies with a story of their own** to see them.
+  - **Anime is different:** its movies are a fun pause even with a story of their own, so you are asked about them, with the
+    place where they came out. Only a version with real people is left out.
 
   Nothing waits for your answer: rip as many as you like, and all the questions are in one window when you come back. A
   question you leave is asked again the next time DiscRip opens. A movie you don't have yet gets its place or a question
