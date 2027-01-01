@@ -293,6 +293,7 @@ be named, run `discrip series review` afterwards to name its episodes.
 - **Notes…**: a little notepad for mistakes you spot, to fix later; **Note the disc** starts a line with the
   time and the disc in the drive, and **Copy all** copies everything, to paste to Claude. **Cut** copies it and
   empties the notes (**Put back** undoes that), and a question mark keeps popping up while something is written.
+  **DiscRip's notes** have the same.
 - **Make things bigger to read**: drag a column's edge, drag the gaps between the panes, or hold Ctrl and
   scroll (Ctrl + / Ctrl − / Ctrl 0) for bigger text. It goes back to normal when you change tab, unless
   **Settings → Behaviour → Keep my column widths, pane sizes and text size** is on (`keep_sizes`, off by

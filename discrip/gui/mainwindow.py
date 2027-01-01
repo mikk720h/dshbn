@@ -535,9 +535,8 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         self._notes = None
         from discrip.gui.newview import PopMark
         self.notes_mark = PopMark()                     # in the top bar while there is something in the notes
-        self.notes_mark.setToolTip("There is something in your notes. Click to open them; Cut there copies it and "
-                                   "empties them.")
-        self.notes_mark.clicked.connect(self.show_notes)
+        self.notes_mark.clicked.connect(self._open_marked)
+        self._marked = {"yours": False, "discrip": False}
         self.discrip_notes_btn = QPushButton("DiscRip's notes")
         self.discrip_notes_btn.setToolTip("What DiscRip has for you to do yourself, for example a DVD version to "
                                           "delete now that you have the film from Blu-ray")
@@ -776,7 +775,24 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
                 text = (self.cfg.state_dir / "notes.txt").read_text(encoding="utf-8")
             except (OSError, ValueError):
                 text = ""
-        self.notes_mark.setVisible(bool(text.strip()))
+        self._show_mark("yours", bool(text.strip()))
+
+    def _show_mark(self, whose: str, on: bool):
+        """The question mark is there for your notes, for DiscRip's notes, or for both."""
+        self._marked[whose] = on
+        names = [name for name, there in (("your notes", self._marked["yours"]),
+                                          ("DiscRip's notes", self._marked["discrip"])) if there]
+        self.notes_mark.setToolTip(f"There is something in {' and in '.join(names)}. Click to open; Cut there copies "
+                                   "it and empties the notes.")
+        self.notes_mark.setVisible(bool(names))
+
+    def _open_marked(self):
+        """The window with something in it; both when both have something."""
+        both = dict(self._marked)
+        if both["discrip"]:
+            self.show_discrip_notes()
+        if both["yours"]:
+            self.show_notes()
 
     def _put_shows_away(self):
         """Seasons that ended a while ago go into one archive file, so DiscRip has less to read."""
@@ -812,6 +828,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         from discrip import notes
         n = len(notes.load(self.cfg.state_dir))
         self.discrip_notes_btn.setText(f"DiscRip's notes ({n})" if n else "DiscRip's notes")
+        self._show_mark("discrip", bool(n))
         if self._discrip_notes is not None and self._discrip_notes.isVisible() \
                 and len(self._discrip_notes.boxes) != n:
             QTimer.singleShot(0, self._discrip_notes.fill)       # not while one of its boxes is being ticked
