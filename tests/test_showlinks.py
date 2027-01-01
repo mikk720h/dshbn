@@ -527,8 +527,19 @@ class WindowTests(Base):
         super().setUp()
         from PySide6.QtWidgets import QApplication
         self.app = QApplication.instance() or QApplication([])
+        self.before = self.app.topLevelWidgets()
+        self.addCleanup(self.no_windows_left)
         self.queue = EncodeQueue(self.dir / "queue.json")
         self.listed([item("Serenity", 2005)], [show("Firefly", 2002)])
+
+    def no_windows_left(self):
+        """Python could crash on Windows when it ended with windows still there."""
+        from PySide6.QtCore import QEvent
+        for w in [w for w in self.app.topLevelWidgets() if w not in self.before]:
+            w.close()
+            w.deleteLater()
+        self.app.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.app.processEvents()
 
     def wait(self, until):
         import time
