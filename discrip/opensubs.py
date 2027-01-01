@@ -325,11 +325,6 @@ def what_to_ask(path: Path, kind: str) -> dict:
     """The search for a finished file: by the ids in its folder's name, else by its name."""
     from discrip.epcheck import episode_of
     from discrip.naming import strip_id
-    if kind == "showfilm":                              # a film in a show: the folder's ids are the show's
-        from discrip.retitle import parse
-        from discrip.showfilm import film_name
-        code = parse(path.stem)
-        path, kind = Path(f"{film_name(path) or (code[3] if code else '') or path.stem}.mkv"), "movie"
     episode = episode_of(path) if kind != "movie" else None
     folders = [path.parent, path.parent.parent] if episode else [path.parent, path]
     ask: dict = {}
@@ -710,6 +705,9 @@ class Finder:
             try:
                 self._settle(job, state=add_danish(self.cfg, self.tools, Path(job.dst), job.kind, job.disc_kind,
                                                    site=site, fetch=self.fetch))
+                if job.place:                              # the film's second name in a show
+                    from discrip import showfilm
+                    showfilm.sync_quietly(job)
             except translator.Stopped as exc:
                 log.info("Danish subtitles for %s: %s. They are made the next time.", name, exc)
                 return

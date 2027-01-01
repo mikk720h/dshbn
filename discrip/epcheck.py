@@ -383,7 +383,7 @@ def season_files(folder: Path, season: int) -> list[Path]:
 def check(cfg, tools, files: list[Path], fetch: Callable | None = None,
           progress: Callable[[int, int, Path], None] | None = None,
           sources: dict[Path, Path] | None = None,
-          lengths: dict[Path, int] | None = None, films: set[Path] = frozenset()) -> tuple[list[Verdict], dict[str, str]]:
+          lengths: dict[Path, int] | None = None) -> tuple[list[Verdict], dict[str, str]]:
     """Check episode files of one season of one show; the rest of that season's files in the folder
     are compared with too. ([verdicts], episode titles). sources: the file to read for a name that
     isn't written yet (the ripped file of an episode still to be encoded). Raises ValueError when
@@ -410,7 +410,7 @@ def check(cfg, tools, files: list[Path], fetch: Callable | None = None,
         raise ValueError(f"TMDB has no episode summaries for season {season}")
     summ = for_the_discs(summ, found.titles)
     titles = found.titles or {str(k): v.split("\n")[0] for k, v in summ.items()}
-    rest = [p for p in season_files(folder, season) if p not in files and p not in films]
+    rest = [p for p in season_files(folder, season) if p not in files]
     rest += [p for p in sources or {} if p.parent == folder and (episode_of(p) or (None,))[0] == season
              and p not in files and p not in rest]                         # still to be encoded
 
@@ -549,8 +549,7 @@ def season_check(cfg, tools, queue, jobs: list) -> None:
             queue.update(j, names_due=True)
         try:
             verdicts, titles = check(cfg, tools, [Path(j.dst) for j in jobs], sources=queue_sources(queue),
-                                     lengths=queue_lengths(queue),
-                                     films={Path(j.dst) for j in list(queue.jobs) if j.kind == "showfilm"})
+                                     lengths=queue_lengths(queue))
         except Exception as exc:  # noqa: BLE001 - only a check
             log.info("Couldn't check which episodes the disc's titles are: %s", exc)
             return

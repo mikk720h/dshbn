@@ -298,15 +298,18 @@ More in the window:
   entries in the queue to change the order; double-click a finished one to play it.
   Which sound and subtitles an added `.mkv` keeps follows your settings, like a disc's (the best of each language,
   commentary or not). An added episode's file is named like the episodes from your discs.
-* **A movie in a show.** Some movies belong in the middle of a show: The Clone Wars' movie is the third thing to watch.
-  Add the movie with **Add files…**, pick **Movie in a show** as its type, and choose the show and when you want to watch
-  it: first, after an episode, or last in a season. A show that is only on your Jellyfin server can be chosen too: the
-  movie then lands in a folder with that show's name in your TV folder, for you to move over. For a movie that is in the queue already (also one from a disc, or an
-  encoded one), right-click it and choose **It belongs in a show…**; **Where in the show…** moves it later, and **Undo
-  rename** makes it an ordinary movie again. It is encoded with your movie preset and goes in the show's folder, not under
-  your movies. One that comes last in a season is its next episode, as `S5.E14 ∙ Trouble in Tokyo`. One in between is named `S0.E101 ∙ The Clone Wars`, with a small `.nfo` file that tells Jellyfin its place. Keep (and move) the two together.
-  Jellyfin plays it there, and also lists it under *Specials*. The episodes keep their numbers. In Jellyfin,
-  *Display specials within their series they aired in* must be on (Dashboard → Library → Display; it is from the start).
+* **A movie in a show.** Some movies belong in a show: The Clone Wars' movie is the third thing to watch, and Trouble in
+  Tokyo ends Teen Titans. Add the movie with **Add files…**, pick **Movie in a show** as its type, and choose the show and
+  when you want to watch it: first, after an episode, or last in a season. For a movie that is in the queue already (also
+  one from a disc, or an encoded one), right-click it and choose **It belongs in a show…**. **Where in the show…** moves it
+  later, and **Take it out of the show** makes it only a movie again.
+  The movie goes under your movies as always. The show's folder gets the same file under a second name, as
+  `S0.E101 ∙ The Clone Wars`, which takes no extra space (on a drive that can't do that, it is a copy), and a small `.nfo`
+  file that tells Jellyfin its place. Keep those two together when you move the show. Moved to another drive, the second
+  name becomes a real copy. The episodes keep their numbers; Jellyfin also lists the movie under *Specials*, and has a
+  watched mark for each of the two. In Jellyfin, *Display specials within their series they aired in* must be on
+  (Dashboard → Library → Display; it is from the start). A show that is only on your Jellyfin server can be chosen too:
+  the second name then lands in a folder with that show's name in your TV folder, for you to move over.
 * **Posters** of the movie or show while it rips and encodes. The bars turn **green** when everything is done
   and **red** when something looks wrong (a failed or flagged encode, or no progress for a long time).
 * **Shut down the PC when everything is done** (60-second warning you can cancel) and

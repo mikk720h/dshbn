@@ -1,13 +1,14 @@
 """A film that belongs in a show: its number, its place for Jellyfin, the queue and the windows."""
 
+import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
-from discrip import addfiles, jobqueue, opensubs, showfilm
+from discrip import addfiles, jobqueue, showfilm
 from discrip.addfiles import FileEntry
-from discrip.jobqueue import DONE, PENDING, RUNNING, EncodeQueue, Job, rename_job, undo_rename
+from discrip.jobqueue import DONE, PENDING, RUNNING, EncodeQueue, Job, rename_job
 from discrip.showfilm import AFTER, SEASON, START, Place
 from tests.helpers import make_config
 from tests.test_gui import HAVE_QT
@@ -51,13 +52,14 @@ class ShowFilmTests(Base):
         self.assertEqual(Place(SHOW, SEASON, 2).airs(), "<airsafter_season>2</airsafter_season>")
         self.assertIn("<title>A &amp; B</title>\n  <year>2008</year>", showfilm.nfo_text("A & B (2008)", Place(SHOW), 101))
 
-    def test_an_added_film_goes_in_the_show(self):
+    def test_an_added_film_is_in_both(self):
         entry = FileEntry(Path("x.mkv"), "showfilm", FILM, place=Place(SHOW, AFTER, 1, 2))
         job = addfiles.make_job(self.cfg, entry, queue=self.queue)
-        self.assertEqual((Path(job.dst).parent, Path(job.dst).name), (self.folder, "S0.E101 ∙ Star Wars - The Clone Wars.mkv"))
-        self.assertEqual((job.kind, job.label, job.place["episode"]), ("showfilm", FILM, 2))
+        self.assertEqual(Path(job.dst), self.cfg.paths.output_dir / FILM / f"{FILM}.mkv")
+        self.assertEqual(Path(job.in_show), self.folder / "S0.E101 ∙ Star Wars - The Clone Wars")
+        self.assertEqual((job.kind, job.label, job.place["episode"]), ("movie", FILM, 2))
         self.queue.add(job)
-        self.assertEqual(Path(addfiles.make_job(self.cfg, entry, queue=self.queue).dst).name[:7], "S0.E102")
+        self.assertEqual(Path(addfiles.make_job(self.cfg, entry, queue=self.queue).in_show).name[:7], "S0.E102")
         self.assertEqual(EncodeQueue(self.queue.path).jobs[0].place, job.place)
         with self.assertRaises(ValueError):
             addfiles.make_job(self.cfg, FileEntry(Path("x.mkv"), "showfilm", FILM))
@@ -74,73 +76,74 @@ class ShowFilmTests(Base):
         self.assertEqual(showfilm.episodes(self.cfg, self.queue, name), {(1, 1): "S1.E1", (1, 2): "S1.E2"})
         with mock.patch("discrip.addfiles._show_ids", side_effect=AssertionError("looked up")):
             job = addfiles.make_job(self.cfg, FileEntry(Path("x.mkv"), "showfilm", FILM, place=Place(name, AFTER, 1, 2)))
-        self.assertEqual(Path(job.dst).relative_to(self.cfg.paths.series_dir).as_posix(),
-                         f"{name}/S0.E102 ∙ Star Wars - The Clone Wars.mkv")          # 101 is on the server
+        self.assertEqual(Path(job.in_show).relative_to(self.cfg.paths.series_dir).as_posix(),
+                         f"{name}/S0.E102 ∙ Star Wars - The Clone Wars")          # 101 is on the server
 
     def test_season_folders(self):
         cfg = make_config(self.cfg.paths.series_dir.parent, series={"naming": IMDB, "season_folders": True})
-        self.assertEqual(showfilm.destination(cfg, None, FILM, Place(SHOW), "mkv").parent, self.folder / "Season 00")
+        self.assertEqual(showfilm.second_name(cfg, None, FILM, Place(SHOW)).parent, self.folder / "Season 00")
 
-    def test_an_encoded_film_moves_and_back(self):
+    def names(self):
+        return sorted(p.name for p in self.folder.iterdir() if p.name.startswith("S0.E1") and "Special" not in p.name)
+
+    def test_an_encoded_film_goes_in_and_out(self):
         job = self.film()
-        old = Path(job.dst)
+        film = Path(job.dst)
+        film.with_name(f"{FILM}.Danish.da.srt").write_text("hej")
         showfilm.put_in_show(self.cfg, self.queue, job, Place(SHOW, AFTER, 1, 2))
-        new, note = Path(job.dst), Path(job.dst).with_suffix(".nfo")
-        self.assertEqual((new.read_bytes(), old.parent.exists(), job.kind), (b"film", False, "showfilm"))
-        self.assertIn("<airsbefore_episode>3<", note.read_text("utf-8"))
-        showfilm.put_in_show(self.cfg, self.queue, job, Place(SHOW, AFTER, 1, 1))     # another place, the same file
-        self.assertEqual(Path(job.dst), new)
-        self.assertIn("<airsbefore_episode>2<", note.read_text("utf-8"))
-        ask = opensubs.what_to_ask(new, job.kind)
-        self.assertEqual(ask, {"query": "star wars - the clone wars", "year": 2008, "type": "movie"})
-        undo_rename(self.queue, job)
-        self.assertEqual((Path(job.dst), job.kind, job.place, old.read_bytes()), (old, "movie", {}, b"film"))
-        self.assertFalse(note.exists())
+        t = "S0.E101 ∙ Star Wars - The Clone Wars"
+        self.assertEqual(self.names(), [f"{t}.Danish.da.srt", f"{t}.mkv", f"{t}.nfo"])
+        self.assertTrue(os.path.samefile(film, self.folder / f"{t}.mkv"))
+        self.assertIn("<airsbefore_episode>3<", (self.folder / f"{t}.nfo").read_text("utf-8"))
+        showfilm.put_in_show(self.cfg, self.queue, job, Place(SHOW, SEASON, 1))       # another place, the same file
+        self.assertIn("<airsafter_season>1<", (self.folder / f"{t}.nfo").read_text("utf-8"))
+        self.assertEqual(len(self.names()), 3)
+        rename_job(self.queue, job, "Another Name (2008)")
+        self.assertIn("<title>Another Name</title>", (self.folder / f"{t}.nfo").read_text("utf-8"))
+        showfilm.take_out(self.queue, job)
+        self.assertEqual((self.names(), job.place, job.in_show), ([], {}, ""))
+        self.assertEqual(Path(job.dst).read_bytes(), b"film")
         self.assertTrue((self.folder / "S0.E1 ∙ Special.mkv").is_file())
 
-    def test_last_in_a_season_is_the_next_episode(self):
-        job = self.film()
-        old, last = Path(job.dst), Place(SHOW, SEASON, 2)
-        showfilm.put_in_show(self.cfg, self.queue, job, last)
-        new = Path(job.dst)
-        self.assertEqual((new.parent, new.name), (self.folder, "S2.E3 ∙ Star Wars - The Clone Wars.mkv"))
-        self.assertFalse(new.with_suffix(".nfo").exists())
-        showfilm.put_in_show(self.cfg, self.queue, job, last)                         # the same again: nothing moves
-        self.assertEqual(Path(job.dst), new)
-        self.assertEqual(opensubs.what_to_ask(new, job.kind), {"query": "star wars - the clone wars", "type": "movie"})
-        rename_job(self.queue, job, "S2.E3 ∙ The Film")
-        with self.assertRaises(ValueError):
-            rename_job(self.queue, job, "S0.E3 ∙ The Film")
-        showfilm.put_in_show(self.cfg, self.queue, job, Place(SHOW, START, 1))        # and to a place in between
-        self.assertEqual(Path(job.dst).name, "S0.E101 ∙ The Film.mkv")
-        self.assertTrue(Path(job.dst).with_suffix(".nfo").is_file())
-        showfilm.put_in_show(self.cfg, self.queue, job, last)
-        self.assertEqual(sorted(p.name for p in self.folder.glob("*.nfo")), [])
-        self.assertFalse(old.exists())
-
-    def test_the_number_leaves_room_for_episodes_still_to_be_ripped(self):
-        from discrip import series
-        s = series.Session(SHOW, 2)
-        s.episode_titles = {str(n): "x" for n in range(1, 14)}
-        with mock.patch.object(series.SessionStore, "all", lambda _: [s, series.Session("Lost", 2, 99)]):
-            self.assertEqual(showfilm.free_number(self.cfg, self.queue, Place(SHOW, SEASON, 2)), (2, 14))
-
-    def test_renaming_it(self):
+    def test_a_changed_film_changes_in_the_show(self):
         job = self.film()
         showfilm.put_in_show(self.cfg, self.queue, job, Place(SHOW))
-        with self.assertRaises(ValueError):
-            rename_job(self.queue, job, "The Film")
-        old = Path(job.dst)
-        rename_job(self.queue, job, "S0.E101 ∙ The Film")
-        self.assertEqual((job.label, old.with_suffix(".nfo").exists()), ("The Film (2008)", False))
-        self.assertIn("<title>The Film</title>", Path(job.dst).with_suffix(".nfo").read_text("utf-8"))
+        new = Path(job.dst).with_name("new")
+        new.write_bytes(b"with Danish")
+        os.replace(new, job.dst)                                    # a second file: the link still has the old one
+        showfilm.sync(job)
+        self.assertEqual(Path(job.in_show + ".mkv").read_bytes(), b"with Danish")
 
-    def test_a_note_that_isnt_discrips_stays(self):
+    def test_a_copy_where_links_dont_work(self):
         job = self.film()
-        mine = Path(job.dst).with_suffix(".nfo")
-        mine.write_text("<movie/>")
+        with mock.patch.object(showfilm.os, "link", side_effect=OSError("no links here")):
+            showfilm.put_in_show(self.cfg, self.queue, job, Place(SHOW))
+            with mock.patch.object(showfilm, "copy", side_effect=AssertionError("copied twice")):
+                showfilm.sync(job)
+        self.assertEqual(Path(job.in_show + ".mkv").read_bytes(), b"film")
+        self.assertFalse(any(p.name.endswith(".part") for p in self.folder.iterdir()))
+
+    def test_what_isnt_discrips_stays(self):
+        job = self.film()
         showfilm.put_in_show(self.cfg, self.queue, job, Place(SHOW))
-        self.assertEqual(mine.read_text(), "<movie/>")
+        Path(job.in_show + ".nfo").write_text("<episodedetails/>")       # somebody else's now
+        showfilm.take_out(self.queue, job)
+        self.assertEqual(len(self.names()), 2)
+
+    def test_the_only_file_left_is_never_deleted(self):
+        job = self.film()
+        showfilm.put_in_show(self.cfg, self.queue, job, Place(SHOW))
+        Path(job.dst).unlink()
+        with self.assertRaises(ValueError):
+            showfilm.take_out(self.queue, job)
+        self.assertTrue(Path(job.in_show + ".mkv").is_file())
+
+    def test_another_show(self):
+        job = self.film()
+        showfilm.put_in_show(self.cfg, self.queue, job, Place(SHOW))
+        showfilm.put_in_show(self.cfg, self.queue, job, Place("Other", SEASON, 1))
+        self.assertEqual(self.names(), [])
+        self.assertTrue((self.cfg.paths.series_dir / "Other" / "S0.E101 ∙ Star Wars - The Clone Wars.mkv").is_file())
 
     def test_not_while_it_is_encoded_or_split(self):
         job = self.film(PENDING)
@@ -149,26 +152,20 @@ class ShowFilmTests(Base):
             with mock.patch.multiple(job, **change):
                 self.assertFalse(showfilm.can_place(job), change)
 
-    def test_the_note_is_there_before_the_film(self):
+    def test_it_goes_in_the_show_when_it_is_encoded(self):
         job = self.film(PENDING)
         showfilm.put_in_show(self.cfg, self.queue, job, Place(SHOW))
-        note = Path(job.dst).with_suffix(".nfo")
-        self.assertFalse(note.exists())                         # not before it is encoded
-        work = self.cfg.paths.series_dir.parent / "work.mkv"
-        work.write_bytes(b"encoded")
-        job.work, job.delete_raw = str(work), False
-        seen = []
-
-        def into(w, dst, *a, **k):
-            seen.append(note.exists())
-            return dst
+        self.assertEqual(self.names(), [])
         from types import SimpleNamespace
-        tools = SimpleNamespace(mkvmerge=None, ffprobe=None)
-        with mock.patch.object(jobqueue, "into_library", into), mock.patch.object(jobqueue.verify, "verify_file"), \
-                mock.patch.object(jobqueue, "tracknames"), mock.patch.object(jobqueue, "_subtitle_lines", return_value={}), \
-                mock.patch("discrip.warnline.drop_warnings"):
-            jobqueue.finish_job(job, self.cfg, tools, queue=self.queue)
-        self.assertEqual(seen, [True])
+        worker = jobqueue.EncodeWorker(self.queue, self.cfg, SimpleNamespace(mkvmerge=None, ffprobe=None))
+
+        def finish(j, *a, **k):
+            Path(j.dst).parent.mkdir(parents=True)
+            Path(j.dst).write_bytes(b"film")
+            return Path(j.dst)
+        with mock.patch.object(jobqueue, "finish_job", finish):
+            worker._finish(job)
+        self.assertEqual((job.status, len(self.names())), (DONE, 2))
 
 
 @unittest.skipUnless(HAVE_QT, "PySide6 not installed")
@@ -183,12 +180,12 @@ class WindowTests(Base):
         d = ShowPlaceDialog(self.cfg, self.queue, FILM)
         self.assertEqual(d.show_box.currentText(), SHOW)
         self.assertEqual([d.where_box.itemText(i) for i in range(d.where_box.count())],
-                         ["First, before everything else", "After S1.E1 ∙ Ambush", "After S1.E2 ∙ Rising", "Last in season 1, as S1.E3",
-                          "After S2.E1-E2 ∙ Two", "Last in season 2, as S2.E3 (the end of the show)"])
+                         ["First, before everything else", "After S1.E1 ∙ Ambush", "After S1.E2 ∙ Rising", "Last in season 1",
+                          "After S2.E1-E2 ∙ Two", "Last in season 2 (the end of the show)"])
         d.where_box.setCurrentIndex(2)
         self.assertEqual(d.answer(), Place(SHOW, AFTER, 1, 2))
         again = ShowPlaceDialog(self.cfg, self.queue, FILM, Place(SHOW, SEASON, 1))
-        self.assertEqual(again.where_box.currentText(), "Last in season 1, as S1.E3")
+        self.assertEqual(again.where_box.currentText(), "Last in season 1")
         d.show_box.setCurrentText("Nothing Like It")              # no episodes known: type the numbers
         d.season.setValue(3)
         d.episode.setValue(4)

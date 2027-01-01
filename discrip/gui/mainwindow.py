@@ -73,7 +73,7 @@ def poster_key(job):
     m = re.match(r"^(.*?)\s*\((\d{4})\)", label)
     if m:
         return m.group(1).strip(), int(m.group(2)), "movie"
-    return (label, None, "movie") if label and job.kind in ("movie", "showfilm") else None
+    return (label, None, "movie") if label and job.kind == "movie" else None
 
 
 class QueueTable(QTableWidget):
@@ -3950,10 +3950,12 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
             a.setVisible(job.kind == "episode")
             a.setEnabled(can_mark(job))
         from discrip import showfilm
-        in_show = menu.addAction("Where in the show…" if job.kind == showfilm.KIND else "It belongs in a show…")
-        in_show.setToolTip("A movie you want to watch as part of a show: say after which episode, and Jellyfin plays it there")
-        in_show.setVisible(job.kind in ("movie", showfilm.KIND))
+        in_show = menu.addAction("Where in the show…" if job.place else "It belongs in a show…")
+        in_show.setToolTip("A movie you want to watch as part of a show: say after which episode, and Jellyfin plays it there. "
+                           "It stays under your movies too")
+        in_show.setVisible(job.kind == "movie")
         in_show.setEnabled(showfilm.can_place(job))
+        no_show = menu.addAction("Take it out of the show") if job.place and showfilm.can_place(job) else None
         undo = menu.addAction("Undo rename") if can_undo_rename(job) else None
         from discrip import epcheck
         unswap = menu.addAction("Undo name swap") if epcheck.can_undo_swap(self.queue, job) else None
@@ -3987,6 +3989,9 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
             self.mark_job(job, cut=chosen is as_cut, whole_show=chosen is for_show)
         elif chosen is in_show:
             self.put_in_show(job)
+        elif no_show is not None and chosen is no_show:
+            self._show_changed(showfilm.take_out(self.queue, job) if Path(job.dst).is_file() or job.status != DONE else
+                               ValueError("The movie itself isn't there, so the one in the show is left alone."))
         elif chosen is top:
             self.move_to_top(waiting)
         elif undo is not None and chosen is undo:
@@ -4859,7 +4864,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
             n = pipeline.use_subtitles_for_disc(self.cfg, self.queue, job, picks)
             self.refresh_queue()
             text = (f"Subtitle {', '.join(map(str, picks))} will be kept in {n} waiting encode(s)"
-                    + (" and on later discs of this show." if job.kind not in ("movie", "showfilm") else "."))
+                    + (" and on later discs of this show." if job.kind != "movie" else "."))
             if not langs:
                 QMessageBox.information(self, "Check subtitles", text)
                 return
@@ -4967,10 +4972,14 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         if d.exec() != QDialog.Accepted:
             return
         place = d.answer()
-        try:
-            log.info("%s", showfilm.put_in_show(self.cfg, self.queue, job, place, showfilm.folder_ids(self.cfg, place.show)))
-        except (ValueError, OSError) as exc:
-            QMessageBox.warning(self, "Not changed", str(exc))
+        self._background("Putting the movie in the show…", lambda: showfilm.put_in_show(
+            self.cfg, self.queue, job, place, showfilm.folder_ids(self.cfg, place.show)), self._show_changed)
+
+    def _show_changed(self, said) -> None:
+        if isinstance(said, Exception):
+            QMessageBox.warning(self, "Not changed", str(said))
+        else:
+            log.info("%s", said)
         self.refresh_queue()
 
     def undo_rename(self, job=None):

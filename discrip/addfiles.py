@@ -76,7 +76,7 @@ def guess(path: Path) -> FileEntry:
     return FileEntry(path, "episode", f"{show} - {code}" + (f" - {title}" if title else ""))
 
 
-def destination(cfg, entry: FileEntry, ext: str, ids=None, queue=None) -> Path:
+def destination(cfg, entry: FileEntry, ext: str, ids=None) -> Path:
     """Where the encode goes. Raises ValueError for an episode name without "Show - S01E02"."""
     if entry.kind == "episode":
         m = NAMED_EPISODE_RE.match(entry.name.strip())
@@ -88,10 +88,6 @@ def destination(cfg, entry: FileEntry, ext: str, ids=None, queue=None) -> Path:
         title = re.sub(r"^\s*[-∙·•]\s*", "", entry.name.strip()[m.end():]).strip()
         name = episode_name(cfg.series.naming, show, season, int(m.group("e")), title, int(last) if last else None)
         return season_dir(cfg, show, season, *found) / f"{safe_name(name)}.{ext}"      # named like a disc's episodes
-    if entry.kind == showfilm.KIND:
-        if entry.place is None:
-            raise ValueError(f'"{entry.name}": choose where in the show it goes')
-        return showfilm.destination(cfg, queue, entry.name.strip(), entry.place, ext, showfilm.folder_ids(cfg, entry.place.show))
     display, name, year = movie_name(cfg.behavior.naming, override=entry.name.strip())
     return plan_movie_outputs(cfg.paths.output_dir, display, ext, [None], {}, _film_tag(cfg, name, year))[0][1]
 
@@ -141,9 +137,14 @@ def make_job(cfg, entry: FileEntry, delete_source: bool = False, duration: float
     disc = "dvd" if entry.disc == "dvd" else None
     pf, pn = cfg.handbrake.series_preset(disc) if entry.kind == "episode" else cfg.handbrake.movie_preset(disc)
     ext = handbrake.output_ext_for(cfg.handbrake.output_ext, pf, pn)
-    dst = destination(cfg, entry, ext, ids, queue)
+    dst = destination(cfg, entry, ext, ids)
     label = safe_name(entry.name.strip()) if entry.kind == "episode" else movie_name(cfg.behavior.naming, override=entry.name.strip())[0]
+    show = {}
+    if entry.kind == showfilm.KIND:                 # a film like any other, that is in a show's folder too
+        if entry.place is None:
+            raise ValueError(f'"{entry.name}": choose where in the show it goes')
+        name = showfilm.second_name(cfg, queue, entry.name.strip(), entry.place, showfilm.folder_ids(cfg, entry.place.show))
+        show = {"place": asdict(entry.place), "in_show": str(name)}
     return Job(src=str(entry.path), dst=str(dst), preset_file=str(pf), preset_name=pn,
                expected_duration=int(duration) if duration else None, delete_raw=delete_source,
-               label=label, kind=entry.kind,
-               place=asdict(entry.place) if entry.kind == showfilm.KIND else {}, **track_fields(cfg, mkvmerge, entry.path, ext))
+               label=label, kind="movie" if show else entry.kind, **show, **track_fields(cfg, mkvmerge, entry.path, ext))

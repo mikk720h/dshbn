@@ -41,8 +41,9 @@ class Job:
     expected_duration: int | None = None
     delete_raw: bool = True
     label: str = ""               # what to show in lists, e.g. "Alien (1979)" or "Matador S01E03"
-    kind: str = "movie"           # movie | episode | extra | cut (another version of an episode) | showfilm (a film in a show)
-    place: dict = field(default_factory=dict)      # a film in a show: where in it (showfilm.Place)
+    kind: str = "movie"           # movie | episode | extra | cut (another version of an episode)
+    place: dict = field(default_factory=dict)      # a film that is part of a show too: where in it (showfilm.Place)
+    in_show: str = ""             # ... and its second name in the show's folder, without the ending
     flag: str = ""                # e.g. "several cuts ripped, check which is right"
     sure: str = ""                # how sure the film's name is, with the reason (sure.py): "A guess: only ..."
     first: bool = False           # Move to top: before the shorter ones too, with "shortest first" on
@@ -372,6 +373,9 @@ def move_output(queue: EncodeQueue, job: Job, new_dst: Path, label: str | None =
         _move_subtitles(old, new_dst)
         _remove_empty_dirs(old.parent, cleanup_levels)
     queue.update(job, dst=str(new_dst), **({"label": label} if label is not None else {}))
+    if job.place and job.status == DONE:
+        from discrip import showfilm
+        showfilm.sync_quietly(job)
     return f"{label or job.label}: {new_dst}"
 
 
@@ -395,7 +399,7 @@ def _renamed_to(gone: Path) -> list[Path]:
 def follow_show_folder(cfg: Config, queue: EncodeQueue, job: Job) -> None:
     """Before an episode is encoded: its show's folder may have been renamed since it was queued ("Lost (2004)
     [tmdbid-4607]" got its IMDb id too). Then it goes there, instead of making the old folder again."""
-    if job.kind not in ("episode", "cut", "showfilm"):
+    if job.kind not in ("episode", "cut"):
         return
     try:
         root = Path(cfg.paths.series_dir)
@@ -461,18 +465,6 @@ def rename_job(queue: EncodeQueue, job: Job, new_name: str) -> str:
     if own_folder:            # a new name is another film: its TMDB id ("[tmdbid-348]") goes too
         folder = folder.parent / new_name
     label, new = job.label, folder / f"{new_name}{old.suffix}"
-    if job.place:                                 # "S0.E101 ∙ The Clone Wars": the film is called what follows the number
-        from discrip.retitle import parse
-        code, had = parse(new_name), parse(old.stem)
-        if code is None or had and code[0] != had[0]:
-            raise ValueError(f'Keep the number in front, as in "{old.stem}": Jellyfin goes by it')
-        m = re.search(r" \(\d{4}\)$", label)
-        year = m[0] if m and not re.search(r"\(\d{4}\)$", code[3]) else ""
-        said = move_output(queue, job, new, label=(code[3] + year if code[3] else label), cleanup_levels=0)
-        from discrip import showfilm
-        showfilm.after_move(queue, job, old)
-        queue.update(job, renamed=[])
-        return said
     said = move_output(queue, job, new, label=new_name, cleanup_levels=1 if own_folder else 0)
     if Path(job.dst) == new != old:
         queue.update(job, renamed=[str(old), label, str(new)], sure="")     # named by you now
@@ -496,9 +488,6 @@ def undo_rename(queue: EncodeQueue, job: Job) -> str:
     if job.dst != old:
         raise ValueError(said)                 # another file has the old name now
     queue.update(job, renamed=[], **({"kind": job.renamed[3]} if len(job.renamed) == 4 else {}))
-    if job.place:
-        from discrip import showfilm
-        showfilm.after_move(queue, job, Path(new))
     return said
 
 
@@ -779,7 +768,7 @@ def finish_job(job: Job, cfg: Config, tools: Toolset, shared: Callable[[Job], bo
     tracknames.name_audio_tracks(tools.mkvmerge, work, job.original_language, danish)   # "English AAC 5.1 (dub)"
     if job.title_tag:
         tracknames.set_file_title(tools.mkvmerge, work, job.title_tag)
-    if cfg.languages.drop_warning_line and job.kind in ("movie", "episode", "cut", "showfilm"):    # "This film contains violence"
+    if cfg.languages.drop_warning_line and job.kind in ("movie", "episode", "cut"):    # "This film contains violence"
         from discrip import warnline
         warnline.drop_warnings(tools.mkvmerge, work)
     doing("Checking its subtitles")
@@ -789,12 +778,7 @@ def finish_job(job: Job, cfg: Config, tools: Toolset, shared: Callable[[Job], bo
     tracknames.name_subtitles(tools.mkvmerge, work, counts, danish)
     stage("moving")
     dst = Path(job.move_to or job.dst)
-    from discrip import showfilm
-    if job.place and not dst.exists():                     # before the film, so Jellyfin never sees it without its place
-        showfilm.write_note(job, dst)
     target = into_library(work, dst, stopping, job=job)
-    if job.place and target != dst:
-        showfilm.write_note(job, target)
     if target != dst:
         log.warning("%s already exists; wrote %s instead", dst.name, target.name)
     if queue is not None:
@@ -1092,6 +1076,9 @@ class EncodeWorker(threading.Thread):
                     self.queue.update(job, reminder=said)
             except Exception as exc:  # noqa: BLE001 - only a reminder
                 log.warning("Couldn't check for a DVD version of %s: %s", job.label, exc)
+        if job.place:
+            from discrip import showfilm
+            showfilm.sync_quietly(job)
         from discrip import opensubs
         if job.danish == opensubs.DUE:       # Find Danish subtitles was pressed for it
             self.danish.kick()
