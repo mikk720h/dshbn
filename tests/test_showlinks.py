@@ -449,6 +449,16 @@ class Links(Base):
         self.assertEqual(sorted(p.name for p in folder.iterdir()), ["S0.E101 ∙ Other.mkv", "S1.E1 ∙ Serenity.mkv"])
         self.assertEqual(film.read_bytes(), b"film")
 
+    def test_the_oldest_film_gets_the_first_number(self):
+        """Whatever order you answered in: Jellyfin plays those last in a season by their numbers."""
+        folder = self.episodes("Show", "S1.E1 ∙ A.mkv")
+        for n, year in (("Late", 2009), ("Early", 2001), ("Middle", 2005)):
+            self.film(f"{n} ({year})", n.encode())
+            self.answer(n, year, "Show", Place("Show", SEASON, 1))
+        self.assertEqual(len(showlinks.fix(self.cfg).linked), 3)
+        self.assertEqual(sorted(p.name for p in folder.glob("S0*.mkv")),
+                         ["S0.E101 ∙ Early.mkv", "S0.E102 ∙ Middle.mkv", "S0.E103 ∙ Late.mkv"])
+
     def test_found_by_its_number_whatever_the_folder_is_called(self):
         self.film("Doctor Who - The Movie (1996) [tmdbid-12691]")
         self.episodes("Doctor Who (1963) [tmdbid-121]", "S1.E1 ∙ A.mkv")
@@ -607,6 +617,19 @@ class WindowTests(Base):
         self.assertFalse(d.put_btn.isEnabled())
         d.close()
         self.assertEqual([a["film"] for a in showlinks.load(self.cfg.state_dir)], ["Psych: Y"])      # the other needs no answer
+
+    def test_the_wheel_answers_nothing(self):
+        from PySide6.QtCore import QPoint, QPointF, Qt
+        from PySide6.QtGui import QWheelEvent
+        from discrip.gui import showfilms
+        d = showfilms.ShowFilmsDialog(self.cfg, self.queue)
+        self.wait(lambda: d._thread is None)
+        for box in (d.boxes[0], showfilms.AskFilms(self.cfg, self.queue, d.found).box):
+            was = box.currentIndex()
+            self.app.sendEvent(box, QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(), QPoint(0, -120), Qt.NoButton, Qt.NoModifier,
+                                                Qt.ScrollPhase.NoScrollPhase, False))
+            self.assertEqual(box.currentIndex(), was)
+        self.assertEqual(showlinks.load(self.cfg.state_dir), [])
 
     def test_an_answered_movie_leaves_the_list(self):
         from discrip.gui import showfilms

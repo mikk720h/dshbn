@@ -1244,7 +1244,8 @@ def fix(cfg, say=lambda text: None, stop=lambda: False, answers: list[dict] | No
     except OSError as exc:
         raise Problem(f"Your server's folders can't be read: {exc}") from exc
     _copies(movies, shows, report, say, stop)
-    for a in load(cfg.state_dir) if answers is None else answers:
+    # oldest first: Jellyfin plays those in the same place by their numbers, and those are given in this order
+    for a in sorted(load(cfg.state_dir) if answers is None else answers, key=lambda a: a.get("year") or 9999):
         if stop():
             break
         title = title_of(a)

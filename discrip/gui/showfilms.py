@@ -28,6 +28,13 @@ def short(place: Place) -> str:
     return "First, before everything else" if text.startswith("at the start") else f"After S{place.season}.E{place.episode}"
 
 
+class PlaceBox(QComboBox):
+    """The wheel scrolls the list it is in: turned over a box it would have changed your answer, and kept it."""
+
+    def wheelEvent(self, event):
+        event.ignore()
+
+
 def _places(f) -> list[tuple[str, object]]:
     """The places to choose from, the one it is supposed to have first."""
     out = [(f"{short(f.place)} (where it's supposed to be)" if f.sure and f.story else short(f.place), f.place)]
@@ -83,7 +90,7 @@ class AskFilms(QDialog):
             label.setTextFormat(Qt.PlainText)
             label.setWordWrap(True)
             lay.addWidget(label)
-        self.box = QComboBox()
+        self.box = PlaceBox()
         self.box.activated.connect(self._chosen)
         lay.addWidget(self.box)
         lay.addStretch(1)
@@ -252,7 +259,7 @@ class ShowFilmsDialog(QDialog):
                 + (f", maybe already there as {f.there}" if f.there and not f.answered else "") + (f"\n{f.says}" if f.says else "")
             for c, text in enumerate((f.film + (f" ({f.year})" if f.year else "") + about, f.show)):
                 self.table.setItem(r, c, QTableWidgetItem(text))
-            box = QComboBox()
+            box = PlaceBox()
             self.boxes.append(box)
             self._options(r)
             box.activated.connect(lambda _, r=r: self._picked(r))
