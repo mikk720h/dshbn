@@ -606,7 +606,9 @@ class EpisodePlan:
     season: int
     episode: int | None = None
     episode_title: str = ""
-    kind: str = "episode"     # episode | extra | film (a film in a series box: named and filed as a movie)
+    # episode | extra | cut (another version of an episode: its number, and the version last in its title)
+    # | film (a film in a series box: named and filed as a movie)
+    kind: str = "episode"
     note: str = ""            # why skipped / where the numbers came from
     title_from: str = ""      # thediscdb | imdb | tmdb | user | known (remembered, to be looked up again) ("" = none yet)
     episode_last: int | None = None   # a file holding two (or more) episodes: S01E01-E02
@@ -614,6 +616,7 @@ class EpisodePlan:
     suggested: str = ""
     suggest_ok: bool = False          # TMDB and IMDb agree on it
     looked_up: bool = False
+    added: int = 0                    # added by you while the disc ripped: 1 = the first one (addtitles)
 
     @property
     def code(self) -> str:
@@ -1358,6 +1361,8 @@ def set_episode(plans: list[EpisodePlan], title_id: int, episode: int, episode_l
     `episode_last` for a file holding several (S01E01-E02)."""
     for p in plans:
         if p.title.id == title_id:
+            if getattr(p, "was", None) is not None:     # marked as an extra or a cut: that name isn't the episode's
+                p.was, p.episode_title, p.title_from, p.note = None, "", "", "added by you"
             p.episode, p.kind, p.include = episode, "episode", True
             p.episode_last = episode_last if episode_last and episode_last > episode else None
             if p.note.startswith("guess: two episodes") and not p.episode_last:
@@ -1380,6 +1385,8 @@ def episode_text(p: EpisodePlan) -> str:
     """The review list's number: '3', or '1-2' for a file holding two episodes."""
     if p.episode is None:
         return ""
+    if p.kind == "cut":
+        return f"cut of {p.episode}"
     return f"{p.episode}-{p.episode_last}" if p.episode_last and p.episode_last > p.episode else str(p.episode)
 
 
@@ -1402,7 +1409,106 @@ def validate_plan(plans: list[EpisodePlan]) -> list[str]:
             if key in seen:
                 problems.append(f"titles {seen[key]} and {p.title.id} both hold S{p.season:02d}E{number:02d}")
             seen[key] = p.title.id
+    names: dict[tuple, int] = {}
+    for p in plans:                             # two files can't have one name: the second would replace the first
+        if p.include and p.kind in ("extra", "cut") and p.episode_title:
+            key = (p.kind, p.season, p.episode if p.kind == "cut" else None, p.episode_title.casefold())
+            if key in names:
+                problems.append(f"titles {names[key]} and {p.title.id} are both called \"{p.episode_title}\"")
+            names[key] = p.title.id
     return problems
+
+
+# what a title really is, when DiscRip took it for something else ------------------------------------
+
+CUT_NAMES = ("Alternative Cut", "Alternative Ending", "Extended Cut", "Director's Cut", "Uncensored", "Broadcast Cut")
+
+
+def _close_gap(plans: list[EpisodePlan], plan: EpisodePlan) -> list[EpisodePlan]:
+    """`plan` is no episode of its own: the episodes numbered on from it move down. Only an unbroken run, and not when
+    their names came with the numbers (TheDiscDB, a disc ripped before, typed by you). Returns the moved ones."""
+    if plan.kind != "episode" or not plan.include or plan.episode is None:
+        return []
+    size, after = len(plan.numbers), []
+    want = plan.numbers[-1] + 1
+    for p in plans[plans.index(plan) + 1:]:
+        if p.kind != "episode" or not p.include:
+            continue
+        if p.season != plan.season or p.episode != want:
+            break
+        after.append(p)
+        want = p.numbers[-1] + 1
+    if any(p.title_from in ("user", "thediscdb") for p in after):
+        return []
+    _shift(after, -size)
+    return after
+
+
+def _shift(plans: list[EpisodePlan], by: int) -> None:
+    for p in plans:
+        p.episode += by
+        if p.episode_last:
+            p.episode_last += by
+
+
+def _remember(plans: list[EpisodePlan], plan: EpisodePlan) -> None:
+    """Keep what the title was, so undo_mark can put it back."""
+    if getattr(plan, "was", None) is None:
+        was = {k: getattr(plan, k) for k in ("kind", "include", "episode", "episode_last", "episode_title",
+                                             "title_from", "note")}
+        plan.was = (was, _close_gap(plans, plan), len(plan.numbers))
+
+
+def mark_extra(plans: list[EpisodePlan], plan: EpisodePlan) -> None:
+    """You say this title is a bonus feature: it is ripped into Extras, and the episodes after it move down. A name you
+    typed or TheDiscDB gave stays; the name of an episode doesn't, as it isn't that one."""
+    named = plan.episode_title if plan.title_from in ("user", "thediscdb") and plan.kind != "cut" else ""
+    _remember(plans, plan)
+    taken = {p.episode_title.casefold() for p in plans if p is not plan and p.kind == "extra"}
+    n = 1
+    while (name := f"Season {plan.season} extra {n}").casefold() in taken:
+        n += 1
+    plan.kind, plan.include, plan.episode, plan.episode_last = "extra", True, None, None
+    plan.episode_title, plan.title_from, plan.note = named or name, "user", "an extra (you said)"
+
+
+def mark_cut(plans: list[EpisodePlan], plan: EpisodePlan, episode: int, version: str, titles: dict | None = None) -> None:
+    """You say this title is another version of `episode` (its number in the list now): "S9.E23 ∙ Last Forever -
+    Alternative Cut". Jellyfin 12 shows it as a version of the episode with the same number. titles: {"23": name}."""
+    of = next((p for p in included_episodes(plans) if p is not plan and episode in p.numbers), None)
+    ahead = episode - of.episode if of else 0
+    _remember(plans, plan)
+    if of is not None:
+        episode = of.episode + ahead            # it moved down when this title gave up its number
+    title = (titles or {}).get(str(episode), "") or (of.episode_title if of is not None else "")
+    plan.kind, plan.include, plan.episode, plan.episode_last = "cut", True, episode, None
+    plan.episode_title = " - ".join(x for x in (title, version.strip() or CUT_NAMES[0]) if x)
+    plan.title_from, plan.note = "user", f"another version of episode {episode} (you said)"
+
+
+def undo_mark(plans: list[EpisodePlan], plan: EpisodePlan) -> None:
+    """What the title was before mark_extra or mark_cut comes back, and the episodes after it move up again."""
+    if getattr(plan, "was", None) is None:
+        return
+    was, moved, size = plan.was
+    plan.was = None
+    for k, v in was.items():
+        setattr(plan, k, v)
+    _shift([p for p in moved if p.kind == "episode" and p.episode is not None], size)
+
+
+def likely_cut_of(plans: list[EpisodePlan], plan: EpisodePlan) -> EpisodePlan | None:
+    """The episode this title is most likely another version of: the one that plays the same pieces of the disc, else
+    the one before it on the disc (an alternative ending comes after the real one), else the first."""
+    from discrip.titlepick import CUT_OVERLAP, segment_overlap
+    eps = [p for p in included_episodes(plans) if p is not plan and p.episode is not None]
+    same = [(segment_overlap(plan.title, p.title) or 0, p) for p in eps]
+    best = max(same, key=lambda x: x[0], default=(0, None))
+    if best[0] >= CUT_OVERLAP:
+        return best[1]
+    at = next(i for i, p in enumerate(plans) if p is plan)
+    before = [p for p in eps if next(i for i, q in enumerate(plans) if q is p) < at]
+    return before[-1] if before else eps[0] if eps else None
 
 
 # --------------------------------------------------------------------------- naming

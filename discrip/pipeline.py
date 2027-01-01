@@ -18,6 +18,7 @@ from pathlib import Path
 
 from discrip import discinfo, drivespeed, dvdifo, handbrake, identify, makemkv, playlist, proc, rawdir, seasonhelp, series, subcheck, \
     tracknames, tracks
+from discrip.addtitles import AddTitles
 from discrip.config import Config, describe_extra
 from discrip.jobqueue import DONE, FAILED, HELD, PENDING, EncodeQueue, Job, move_output, move_output_later
 from discrip.logsetup import log
@@ -130,6 +131,7 @@ class RipOptions:
     episodes: int = 0               # "this disc has N episodes": cut the play-all title into N (0 = find out)
     show_choice: "ShowChoice | None" = None   # Wrong show picked in the window while this disc rips
     skip_title: "SkipTitle | None" = None     # Skip this title, pressed in the window on a bad disc
+    add_titles: "AddTitles | None" = None     # titles you add in the window while the disc rips
     read_tested: bool = False       # this disc passed the read test (the rip starts over with another language)
     film_only: bool = False         # Film only: no bonus film, short or extra from this disc
     language_answer: list[str] | None = None  # your answer to "other languages?" (kept with a show's session)
@@ -710,12 +712,13 @@ def _rip_sizes(sc, titles: list) -> tuple[int, int]:
 
 
 def rip_disc_at_once(cfg: Config, tools: Toolset, sc, titles: list, raw_dir: Path, extra: list[str],
-                     ui: UI) -> dict:
+                     ui: UI, added=lambda: ()) -> dict:
     """A series DVD: every title in one MakeMKV run, instead of one run per episode. MakeMKV checks the
     whole disc before each run (*How I Met Your Mother* season 6: ~9 minutes a time), so this saves that
     check for every episode but the first. The files are kept in sc.stats["at_once"] (title id -> file)
     for _rip_and_verify to take, each checked like a rip of its own; a title missing there, or whose
     file fails the check, is ripped by itself as before. Titles not wanted are deleted at once.
+    added(): the titles you added meanwhile; they are in this run too, so their files are kept as well.
     Only when it pays and is safe: a DVD in a drive, two or more titles, every title's file name known
     and different, and room for all of them."""
     import shutil
@@ -753,6 +756,8 @@ def rip_disc_at_once(cfg: Config, tools: Toolset, sc, titles: list, raw_dir: Pat
     check_cancel(ui)
     by_name = {f.name: f for f in files}
     out = {}
+    wanted += [t for t in added() if not isinstance(t, playlist.TitlePart) and not dvdifo.cut_short(t)
+               and all(t.id != w.id for w in wanted)]
     for t in wanted:
         f = by_name.get(t.output_file)
         if f is not None and f.is_file():
@@ -806,6 +811,27 @@ def _rip_and_verify(cfg: Config, tools: Toolset, sc, title, raw_dir: Path, extra
         choice = tracks.drop_empty_subtitles(choice, subcheck.vobsub_counts(tools.mkvmerge, raw))
     tracknames.mark_commentary(tools.mkvmerge, raw, tracks.kept_streams(title, cfg.languages))
     return raw, choice
+
+
+def _added_failed(tools: Toolset, sc, ui: UI, what: str, exc: Exception, raw_dir: Path, had: set,
+                  result: RipResult) -> None:
+    """A title you added couldn't be ripped: the disc's own titles are done, so the rip isn't failed for it. Its
+    half file goes, and the disc is flagged. (Cancel, or the disc came out: raised as ever.)"""
+    if ui.cancelled() or (isinstance(exc, makemkv.MakeMKVError) and _disc_came_out(tools, sc.source)):
+        raise exc
+    log.warning("%s, which you added, couldn't be ripped: %s", what, exc)
+    for f in set(Path(raw_dir).iterdir()) - had:
+        if f.is_file() and f.name != rawdir.MARKER:
+            f.unlink(missing_ok=True)
+    text = f"{what}, which you added, couldn't be ripped"
+    result.flagged = f"{result.flagged}; {text}" if result.flagged else text
+
+
+def _forget_at_once(sc) -> None:
+    """Files of the one-run rip nobody took (you added a title and took it out again): gone."""
+    for raw in (sc.stats.pop("at_once", None) or {}).values():
+        for side in [Path(raw), *Path(raw).parent.glob(Path(raw).name + ".*")]:
+            side.unlink(missing_ok=True)
 
 
 def subtitle_evidence(cfg: Config, tools: Toolset, path: Path) -> tuple[dict | None, dict | None]:
@@ -1517,6 +1543,30 @@ def _rip_though_there(cfg, queue, ui, sc, pick, name, year, display) -> bool:
     return not question or ui.confirm(question, False) is not False
 
 
+def _film_extra(cfg, sc, title, outputs: list, done: set, folder, film: str) -> dict | None:
+    """A title you added on a film disc: an extra, in the film's own Extras folder (where Jellyfin shows it with the
+    film). Named as on TheDiscDB, else "Title 5". None: it is ripped already, or not on the disc."""
+    same = [t for t in sc.info.titles if title_key(t) == title_key(title)]
+    there = next((t for t in same if t.id == title.id), same[0] if same else None)  # (another scan: the disc came out)
+    if there is None or not outputs or title_key(there) in done or any(o["title"].id == there.id for o in outputs):
+        log.info("Title %s, which you added, is not ripped: %s", title.id,
+                 "it isn't on the disc" if there is None else "it is ripped already")
+        return None
+    main = outputs[0]
+    db = match_db_titles(sc.info, sc.db).get(there.id) if sc.db else None
+    name = (db.item_title if db else "") or f"Title {there.id}"
+    folder = Path(folder) if folder else Path(main["dst"]).parent
+    taken = {Path(o["dst"]) for o in outputs}
+    dst = folder / "Extras" / f"{safe_name(name)}{Path(main['dst']).suffix}"
+    if dst in taken or dst.exists():
+        name = f"{name} ({there.id})"
+        dst = dst.with_name(f"{safe_name(name)}{dst.suffix}")
+    log.info("Title %d, which you added, becomes an extra: %s", there.id, dst)
+    return dict(title=there, dst=dst, display=f"{film} - {name}", name=main["name"], year=main["year"],
+                original=main["original"], title_tag="", flag="", note=main["note"], added=True,
+                label=f"{main['display']} - {name}")
+
+
 def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
     from discrip import shorts
     # a disc of short films only (Pixar Short Films Collection): every short is a film of its own
@@ -1656,18 +1706,42 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
     log.info("HandBrake preset for this %s: %r (.%s)", {"dvd": "DVD", "bluray": "Blu-ray"}.get(sc.kind, "disc"),
              preset_name, ext)
     shown = (title_name or display, year)
-    for i, o in enumerate(outputs, 1):
+    single = len(outputs) == 1
+    adds = opts.add_titles or AddTitles()
+    adds.begin()
+    ui.disc_details({"film_titles": [o["title"].id for o in outputs]})
+    i = 0
+    while True:
+        i += 1
+        if i > len(outputs):                  # the disc's own titles are done: what you added
+            item = adds.take()
+            if item is None:
+                break
+            extra_of = _film_extra(cfg, sc, item.title, outputs, done, coll_dir, title_name or display)
+            if extra_of is None:
+                i -= 1
+                continue
+            outputs.append(extra_of)
+            chooser.ask = None                # no question in the middle of a rip
+            choices[item.title.id] = chooser.choose(item.title, extra_of["original"])
+        o = outputs[i - 1]
         title, dst = o["title"], o["dst"]
         if o["name"] and (o["name"], o["year"]) != shown:      # the next film: its name and poster
             shown = (o["name"], o["year"])
             ui.disc_identified(o["name"], o["year"], "movie", o["note"])
-        ui.rip_sizes(*_rip_sizes(sc, [x["title"] for x in outputs[i - 1:]]))
-        ui.rip_started(f"{o['display']} (title {title.id})", i, len(outputs))
+        waiting = [a.title for a in adds.waiting()]
+        ui.rip_sizes(*_rip_sizes(sc, [x["title"] for x in outputs[i - 1:]] + waiting))
+        ui.rip_started(f"{o['display']} (title {title.id})", i, len(outputs) + len(waiting))
+        had = set(raw_dir.iterdir()) if raw_dir.is_dir() else set()
         try:
             raw, choice = _rip_and_verify(cfg, tools, sc, title, raw_dir, extra, ui, choices[title.id])
-        except (makemkv.MakeMKVError, VerifyError):
-            if not _took_skip(sc, f"{o['display']} (title {title.id})"):
+        except (makemkv.MakeMKVError, VerifyError, NoSpaceError) as exc:
+            if isinstance(exc, NoSpaceError) and not o.get("added"):
                 raise
+            if not _took_skip(sc, f"{o['display']} (title {title.id})"):
+                if not o.get("added"):
+                    raise
+                _added_failed(tools, sc, ui, f"title {title.id}", exc, raw_dir, had, result)
             continue
         result.ripped.append(raw)
         rawdir.keep(raw)                      # finished: kept if the rip stops later
@@ -1675,9 +1749,10 @@ def _rip_movie(cfg, tools, queue, opts, ui, sc, extra) -> RipResult:
                   original_language=o["original"], title_tag=o["title_tag"],
                   title_key=title_key(title), layout=tracks.layout_key(title, cfg.languages),
                   preset_name=preset_name, expected_duration=title.duration,
-                  delete_raw=cfg.behavior.delete_raw_after_encode, label=dst.stem, kind="movie",
+                  delete_raw=cfg.behavior.delete_raw_after_encode, label=o.get("label") or dst.stem,
+                  kind="extra" if o.get("added") else "movie",
                   flag=o["flag"], extra_languages=list(opts.extra_languages), **_track_fields(choice),
-                  name_later=name_later if i == 1 and len(outputs) == 1 else {}, disc_kind=sc.kind or "", xxx=o.get("xxx", ""), sure=o.get("sure", ""), **(split if i == 1 else {}))
+                  name_later=name_later if i == 1 and single else {}, disc_kind=sc.kind or "", xxx=o.get("xxx", ""), sure=o.get("sure", ""), **(split if i == 1 else {}))
         if queue is not None and opts.encode:
             result.jobs.append(queue.add(job))
     named_now = pick.source == "known" and bool(name) and not pick.name     # a known disc whose name was found now
@@ -2429,7 +2504,10 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
     ext = handbrake.output_ext_for(cfg.handbrake.output_ext, preset_file, preset_name)
     log.info("HandBrake preset for this %s series: %r (.%s)", {"dvd": "DVD", "bluray": "Blu-ray"}.get(sc.kind, "disc"),
              preset_name, ext)
-    todo = sorted((p for p in plans if p.include), key=lambda p: p.kind == "extra")      # extras last: stop early
+    adds = opts.add_titles or AddTitles()
+    adds.begin()
+    todo = sorted((p for p in plans if p.include and not adds.holds(p)),
+                  key=lambda p: p.kind == "extra")      # extras last: stop early
     todo = _scratched_last(sc, todo, lambda p: p.title)
     # this season's choices first, then the show's other seasons (same box set, same tracks)
     memory = ChainMap(session.track_choices, *[o.track_choices for o in store.all()
@@ -2452,23 +2530,48 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
     cut: dict[int, dict[int, Path]] = {}            # parent title id -> {piece id: file}
     skipped_whole: set[int] = set()                 # titles you skipped that hold several episodes
     skipped_plans: list = []                        # Skip for now: ripped when the disc goes in again
+    failed: list = []                               # added by you, and couldn't be ripped
     films = _name_films(cfg, ui, sc, session, [p for p in todo if p.kind == "film"])
-    rip_disc_at_once(cfg, tools, sc, [p.title for p in todo], raw_dir, extra, ui)
-    for i, plan in enumerate(todo, 1):
+    rip_disc_at_once(cfg, tools, sc, [p.title for p in todo], raw_dir, extra, ui,
+                     added=lambda: [a.title for a in adds.waiting()])
+    i = 0
+    while True:
+        i += 1
+        if i <= len(todo):
+            plan = todo[i - 1]
+            if isinstance(plan.title, playlist.TitlePart) and plan.title.parent_id not in cut:
+                todo += _added_plans(adds.take_pieces(plan.title.parent_id), session, done)
+        else:                                       # the disc's own titles are done: what you added
+            item = adds.take()
+            if item is None:
+                break
+            more = _added_plans([item, *adds.take_pieces(getattr(item.title, "parent_id", -1))], session, done)
+            if not more:
+                i -= 1
+                continue
+            todo += more
+            plan = more[0]
+            if isinstance(plan.title, playlist.TitlePart):  # its whole title is gone: ripped and cut again
+                cut = {}
+                skipped_whole.discard(plan.title.parent_id)
+        if plan.title.id not in choices:
+            chooser.ask = None                      # no question in the middle of a rip
+            choices[plan.title.id] = chooser.choose(plan.title, session.original_language)
         if getattr(plan, "merged", False):          # its episode is in the file before it (_keep_whole)
             continue
         film = films.get(plan.title.id)
-        ui.rip_sizes(*_rip_sizes(sc, [p.title for p in todo[i - 1:]]))
+        waiting = [a.title for a in adds.waiting()]
+        ui.rip_sizes(*_rip_sizes(sc, [p.title for p in todo[i - 1:]] + waiting))
         if film:
             dst = film["dst"]
             if film["name"]:
                 ui.disc_identified(film["name"], film["year"], "movie", film["note"])
-            ui.rip_started(film["display"], i, len(todo))
+            ui.rip_started(film["display"], i, len(todo) + len(waiting))
         else:
             final = series.episode_path(cfg, session.show, plan, ext, session.year, session.tmdb_id,
                                         session.imdb_id)
             dst = staging / final.name if hold else final
-            ui.rip_started(f"{session.show} {plan.code}", i, len(todo))
+            ui.rip_started(f"{session.show} {plan.code}", i, len(todo) + len(waiting))
         what = film["display"] if film else f"{session.show} {plan.code} (title {plan.title.id})"
         piece = isinstance(plan.title, playlist.TitlePart)
         if piece and plan.title.parent_id in skipped_whole:      # its whole title was skipped
@@ -2476,9 +2579,11 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
             sc.stats.setdefault("skipped", []).append(what)
             skipped_plans.append(plan)
             continue
+        had = set(raw_dir.iterdir()) if raw_dir.is_dir() else set()
         try:
             if piece:
-                raw, choice = _rip_piece(cfg, tools, sc, plan.title, todo, raw_dir, extra, ui,
+                together = todo[i - 1:] if plan.added else todo      # the ones before it are cut already
+                raw, choice = _rip_piece(cfg, tools, sc, plan.title, together, raw_dir, extra, ui,
                                          choices[plan.title.id], cut, parts)
                 if getattr(plan, "whole", False):        # all the episodes in one file after all
                     plan.whole = False
@@ -2491,9 +2596,15 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
             else:
                 raw, choice = _rip_and_verify(cfg, tools, sc, plan.title, raw_dir, extra, ui,
                                               choices[plan.title.id])
-        except (makemkv.MakeMKVError, VerifyError):
-            if not _took_skip(sc, what):
+        except (makemkv.MakeMKVError, VerifyError, NoSpaceError, playlist.SplitError) as exc:
+            if isinstance(exc, (NoSpaceError, playlist.SplitError)) and not plan.added:
                 raise
+            if not _took_skip(sc, what):
+                if not plan.added:
+                    raise
+                _added_failed(tools, sc, ui, what, exc, raw_dir, had, result)
+                failed.append(plan)
+                continue
             if piece:
                 skipped_whole.add(plan.title.parent_id)
             skipped_plans.append(plan)
@@ -2553,6 +2664,8 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
                                        "episode_title": plan.episode_title,
                                        "kind": plan.kind, "job_id": job.id, "raw": str(raw)})
 
+    _forget_at_once(sc)
+    todo = [p for p in todo if not any(p is q for q in failed)]
     ripped = [p for p in todo if not any(p is q for q in skipped_plans)]
     before = session.discs.get(key, {}).get("episodes", []) if again_plans or gaps else []
     earlier = {n for p in resumed if p.kind == "episode" and not _of_next_season(session, p) for n in p.numbers}
@@ -2623,6 +2736,17 @@ def _rip_series(cfg, tools, queue, opts, ui, sc, extra, store, session, db_clien
                           f"{'were' if len(odd) != 1 else 'was'} left out: check the disc")
     _flag_read_errors(sc, result)
     return result
+
+
+def _added_plans(items: list, session, done: set) -> list:
+    """The plans of titles you added while the disc rips; an episode gets its name. Not the ones ripped already."""
+    plans = [a.plan for a in items if a.plan is not None and title_key(a.plan.title) not in done]
+    for p in plans:
+        if p.kind == "episode":
+            series.apply_known_titles([p], session)
+        log.info("Title %d, which you added, is ripped as %s", p.title.id,
+                 p.code if p.kind == "episode" else "an extra")
+    return plans
 
 
 def _lacking_languages(cfg, queue, session, key, sc, plans, result) -> str:
@@ -3178,6 +3302,15 @@ def rename_film(cfg: Config, queue, job, old_name: str, choice: dict) -> str:
     name, year = choice["name"], choice.get("year")
     display = format_name(cfg.behavior.naming, name, year)
     old = Path(job.dst)
+    if job.kind == "extra":                        # Film (1999)/Extras/Title 5.mkv: only its film's folder changes
+        folder = old.parent.parent
+        if strip_id(folder.name) != safe_name(old_name):
+            return f"{job.label}: stays where it is"
+        tmdb_id = choice.get("id")
+        imdb_id = choice.get("imdb") or film_imdb_id(cfg, name, year, tmdb_id)
+        new = folder.parent / (safe_name(display) + id_tag(cfg.behavior.folder_ids, tmdb_id, imdb_id))
+        return move_output_later(queue, job, new / old.parent.name / old.name, cleanup_levels=2,
+                                 label=safe_name(display) + job.label[len(safe_name(old_name)):])
     ending = old.stem[len(safe_name(old_name)):] if old.stem.startswith(safe_name(old_name)) else ""
     folder = old.parent
     own_folder = strip_id(folder.name) == safe_name(old_name)
@@ -3207,7 +3340,7 @@ def _season_jobs(cfg: Config, queue: EncodeQueue | None, show: str, season: int,
     series_root = Path(cfg.paths.series_dir)
     out = []
     for job in list(queue.jobs if queue else []):
-        if job.kind != "episode" or not job.label.startswith(show):
+        if job.kind not in ("episode", "cut") or not job.label.startswith(show):
             continue
         if not any(Path(job.move_to or job.dst).is_relative_to(root) for root in roots):
             continue
@@ -3353,8 +3486,10 @@ def switch_show(cfg: Config, queue: EncodeQueue | None, store: series.SessionSto
     # 2. every file's new name
     changes = []
     for job, first, last, levels in _season_jobs(cfg, queue, old_show, season, *_ids(session)):
-        plan = series.EpisodePlan(None, True, season, first, titles_for(range(first, (last or first) + 1)),
-                                  episode_last=last)
+        title = titles_for(range(first, (last or first) + 1))
+        if job.kind == "cut":                       # "Last Forever - Alternative Cut": the version stays in the name
+            title = " - ".join(x for x in (title, re.split(r"\s[-∙]\s", Path(job.dst).stem)[-1]) if x)
+        plan = series.EpisodePlan(None, True, season, first, title, job.kind, episode_last=last)
         dst = Path(job.dst)
         final = series.episode_path(cfg, new.show, plan, dst.suffix.lstrip(".") or "mkv", *_ids(new))
         held = job.status == HELD or bool(job.review) or ".pending-review" in dst.parts
