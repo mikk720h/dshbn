@@ -3205,7 +3205,7 @@ def _season_jobs(cfg: Config, queue: EncodeQueue | None, show: str, season: int,
     series_root = Path(cfg.paths.series_dir)
     out = []
     for job in list(queue.jobs if queue else []):
-        if job.kind != "episode" or not job.label.startswith(show):
+        if job.kind not in ("episode", "cut") or not job.label.startswith(show):
             continue
         if not any(Path(job.move_to or job.dst).is_relative_to(root) for root in roots):
             continue
@@ -3351,8 +3351,10 @@ def switch_show(cfg: Config, queue: EncodeQueue | None, store: series.SessionSto
     # 2. every file's new name
     changes = []
     for job, first, last, levels in _season_jobs(cfg, queue, old_show, season, *_ids(session)):
-        plan = series.EpisodePlan(None, True, season, first, titles_for(range(first, (last or first) + 1)),
-                                  episode_last=last)
+        title = titles_for(range(first, (last or first) + 1))
+        if job.kind == "cut":                       # "Last Forever - Alternative Cut": the version stays in the name
+            title = " - ".join(x for x in (title, re.split(r"\s[-∙]\s", Path(job.dst).stem)[-1]) if x)
+        plan = series.EpisodePlan(None, True, season, first, title, job.kind, episode_last=last)
         dst = Path(job.dst)
         final = series.episode_path(cfg, new.show, plan, dst.suffix.lstrip(".") or "mkv", *_ids(new))
         held = job.status == HELD or bool(job.review) or ".pending-review" in dst.parts

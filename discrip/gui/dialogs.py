@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import tomllib
+from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import QTime, QTimer, Qt
@@ -268,6 +269,36 @@ class TranslateDialog(QDialog):
 
 # --------------------------------------------------------------------------- episode review
 
+class CutDialog(QDialog):
+    """Another version of an episode: which episode, and what the version is called."""
+
+    def __init__(self, season: int, names: dict[int, str], guess: int | None, parent=None, text: str = ""):
+        super().__init__(parent)
+        self.setWindowTitle("Another cut of an episode")
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel((f"<b>{escape(text)}</b><br>" if text else "")
+                             + "Jellyfin 12 shows it as one more version of the episode, to pick when you press play."))
+        form = QFormLayout()
+        self.episode = QComboBox()
+        for n in sorted({*names, *([guess] if guess else [])}):
+            self.episode.addItem(f"{n}  {names.get(n, '')}".strip(), n)
+        self.episode.setCurrentIndex(max(0, self.episode.findData(guess)))
+        form.addRow(f"Episode of season {season}:", self.episode)
+        self.version = QComboBox()
+        self.version.setEditable(True)
+        self.version.addItems(series.CUT_NAMES)
+        self.version.setToolTip("Pick one, or type your own name")
+        form.addRow("This version is the:", self.version)
+        lay.addLayout(form)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def answer(self) -> tuple[int, str]:
+        return self.episode.currentData(), self.version.currentText().strip() or series.CUT_NAMES[0]
+
+
 class EpisodeReviewDialog(QDialog):
     """Drag rows to reorder, tick/untick, edit episode numbers and titles. Edits `plans` in place."""
 
@@ -336,6 +367,27 @@ class EpisodeReviewDialog(QDialog):
         self.tree.itemSelectionChanged.connect(self._split_state)
         row.addWidget(self.split_btn)
         row.addWidget(self.split_count)
+        row.addStretch()
+        lay.addLayout(row)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Not an episode?"))
+        self.extra_btn = QPushButton("It's an extra")
+        self.extra_btn.setToolTip("Select a title that isn't an episode but a bonus feature, and press this. It goes in "
+                                  "the show's Extras folder, and the episodes after it move down a number. Type its "
+                                  "name, or keep the one it gets")
+        self.extra_btn.clicked.connect(self._mark_extra)
+        row.addWidget(self.extra_btn)
+        self.cut_btn = QPushButton("Another cut of an episode…")
+        self.cut_btn.setToolTip("Select a title that is an alternative ending or a longer version of an episode, and "
+                                "press this. It gets that episode's number and name, with the version after it")
+        self.cut_btn.clicked.connect(self._mark_cut)
+        row.addWidget(self.cut_btn)
+        self.unmark_btn = QPushButton("Undo")
+        self.unmark_btn.setToolTip("Make it what it was before")
+        self.unmark_btn.clicked.connect(self._unmark)
+        row.addWidget(self.unmark_btn)
+        self.tree.itemSelectionChanged.connect(self._mark_state)
+        self._mark_state()
         row.addStretch()
         self.problems = QLabel()
         self.problems.setStyleSheet("color: #c0392b")
@@ -506,6 +558,62 @@ class EpisodeReviewDialog(QDialog):
         self._fill()
         self._split_state()
 
+    def _picked_plans(self) -> list:
+        return [it.data(0, Qt.UserRole) for it in sorted(self.tree.selectedItems(), key=self.tree.indexOfTopLevelItem)]
+
+    def _mark_state(self):
+        picked = self._picked_plans()
+        self.extra_btn.setEnabled(any(getattr(p, "was", None) is None for p in picked))
+        self.cut_btn.setEnabled(len(picked) == 1 and getattr(picked[0], "was", None) is None)
+        self.unmark_btn.setVisible(any(getattr(p, "was", None) is not None for p in picked))
+
+    def _show_marked(self, picked):
+        """The list again after a mark, with the same titles selected."""
+        self._fill()
+        for i in range(self.tree.topLevelItemCount()):
+            it = self.tree.topLevelItem(i)
+            it.setSelected(any(it.data(0, Qt.UserRole) is p for p in picked))
+        self._mark_state()
+
+    def _mark_extra(self):
+        self._read_back()
+        picked = [p for p in self._picked_plans() if getattr(p, "was", None) is None]
+        for p in picked:
+            series.mark_extra(self.plans, p)
+        self._show_marked(picked)
+        if len(picked) == 1:                             # its name is ready to type over
+            it = self.tree.topLevelItem(self.plans.index(picked[0]))
+            self.tree.setCurrentItem(it, self.COL_TITLE)
+            self.tree.editItem(it, self.COL_TITLE)
+
+    def _mark_cut(self):
+        self._read_back()
+        picked = self._picked_plans()
+        if len(picked) != 1:
+            return
+        p = picked[0]
+        known = dict(getattr(self.session, "episode_titles", None) or {})
+        if getattr(self.session, "season", p.season) != p.season:
+            known = {}
+        names = {int(n): t for n, t in known.items() if str(n).isdigit()}
+        for q in series.included_episodes(self.plans):
+            if q is not p and q.season == p.season:
+                names.update({n: q.episode_title or names.get(n, "") for n in q.numbers})
+        of = series.likely_cut_of(self.plans, p)
+        d = CutDialog(p.season, names, of.episode if of else p.episode or 1, self,
+                      f"{p.title.source_file or 'Title ' + str(p.title.id)}, {fmt_duration(p.title.duration)}")
+        if d.exec() != QDialog.Accepted:
+            return
+        series.mark_cut(self.plans, p, *d.answer(), known)
+        self._show_marked(picked)
+
+    def _unmark(self):
+        self._read_back()
+        picked = self._picked_plans()
+        for p in reversed(picked):
+            series.undo_mark(self.plans, p)
+        self._show_marked(picked)
+
     def _renumber(self):
         self._read_back()
         series.renumber(self.plans, self.first.value())
@@ -516,11 +624,12 @@ class EpisodeReviewDialog(QDialog):
         for i in range(self.tree.topLevelItemCount()):
             it = self.tree.topLevelItem(i)
             p = it.data(0, Qt.UserRole)
-            if p.kind == "episode" and p.episode is not None:
+            if p.kind in ("episode", "cut") and p.episode is not None:
                 it.setText(self.COL_NAME, series.episode_name(self.naming, self.show_name, p.season, p.episode,
                                                              p.episode_title, p.episode_last))
             else:
-                it.setText(self.COL_NAME, "")
+                it.setText(self.COL_NAME, f"Extras/{p.episode_title}" if p.kind == "extra" and p.include
+                           and p.episode_title else "")
         self._filling = False
         self._mark_season()
         probs = series.validate_plan(self.plans)
