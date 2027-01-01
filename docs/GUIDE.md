@@ -308,7 +308,8 @@ More in the window:
   own time, like Serenity for Firefly. Choose for each where you want to watch it: where it's supposed to be, last in a season,
   another place, or not in the show. Each
   has a suggestion. A movie you have answered leaves the list and isn't asked about again; tick **Show the movies I've answered**
-  to change one. **Add a movie…** is for one that isn't in the list, also
+  to change one. When DiscRip has a login to your Jellyfin, your answers are kept there too, out of sight among the settings of DiscRip's
+  own user, so every PC with that login has them. Another Jellyfin has its own answers. **Add a movie…** is for one that isn't in the list, also
   one you don't have yet.
   When a movie is done, or the last waiting episode of a show, DiscRip looks whether they belong together:
   - **On DiscRip's own short list of story movies:** it gets its place without a question.

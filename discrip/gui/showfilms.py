@@ -10,7 +10,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
-from discrip import serverfilms, showlinks
+from discrip import jellyfin, serverfilms, showlinks
 from discrip.jobqueue import DONE, HELD, PENDING, RUNNING
 from discrip.logsetup import log
 from discrip.showfilm import SEASON, Place
@@ -60,6 +60,7 @@ def _save(parent, f, data) -> bool:
     except OSError as exc:
         QMessageBox.warning(parent, "Not saved", str(exc))
         return False
+    showlinks.share_soon(parent.cfg)
     f.answered, f.answer = data != CHOOSE, None if data in (CHOOSE, NOT) else data
     return True
 
@@ -157,6 +158,7 @@ class ShowFilmsDialog(QDialog):
         super().__init__(parent)
         self.cfg, self.queue, self.fetch = cfg, queue, fetch
         self.found, self.boxes, self._thread, self._done, self._said = [], [], None, None, ""
+        self.shared = ""                                      # why the answers couldn't be fetched from your server
         self._now = set()                                     # answered in this list just now: they stay in sight
         self._stop = threading.Event()
         self.setWindowTitle("Movies in shows")
@@ -233,6 +235,7 @@ class ShowFilmsDialog(QDialog):
         self._run(lambda: self._look(missing), self._fill, "Looking through your movies and shows…")
 
     def _look(self, missing: bool = False):
+        self.shared = showlinks.share(self.cfg)               # the answers from your other PC first
         if serverfilms.source(self.cfg):
             serverfilms.refresh(self.cfg)
         return showlinks.look(self.cfg, self.queue, fetch=self.fetch, missing=missing, stop=self._stop.is_set)
@@ -308,6 +311,7 @@ class ShowFilmsDialog(QDialog):
         except OSError as exc:
             QMessageBox.warning(self, "Not saved", str(exc))
             return
+        showlinks.share_soon(self.cfg)
         key = showlinks._pair(film, year, place.show)
         self._now.add(key)
         kept = [f for f in self.found if showlinks._pair(f.film, f.year, f.show) != key]
@@ -333,6 +337,10 @@ class ShowFilmsDialog(QDialog):
         n = sum(f.story is not False and not f.answered for f in self.found)
         self.said.setText((f"{n} movie{'s' * (n != 1)} left to answer." + (f" You have answered {done}." if done else ""))
                           if self.found else "No movie was found that belongs in one of your shows.")
+        if jellyfin.is_on(self.cfg):
+            self.said.setText(self.said.text() + (" Your answers are kept on this PC, and on your Jellyfin server as soon as it "
+                                                  f"can be reached. {self.shared}" if self.shared else
+                                                  " Your answers are kept on your Jellyfin server too, for every PC with DiscRip."))
 
     # -- the button
     def link(self):
@@ -383,6 +391,7 @@ class ShowFilmsDialog(QDialog):
 
     def _linked(self, report):
         self.stop_btn.hide()
+        showlinks.share_soon(self.cfg)
         self._count()
         if isinstance(report, Exception):
             QMessageBox.warning(self, "Movies in shows", str(report))
@@ -476,6 +485,7 @@ class ShowFilms:
         cfg, queue, out, settled, left = self.cfg, self.queue, [], [], []
 
         def work():
+            showlinks.share(cfg)                             # answered on another PC: not asked again
             serverfilms.films(cfg)                           # the list of your server, looked up again when it is old
             for (kind, name), its in todo.items():
                 try:
@@ -529,6 +539,7 @@ class ShowFilms:
         except OSError as exc:
             log.warning("The place of %s wasn't kept: %s", f.film, exc)
             return False
+        showlinks.share_soon(self.cfg)
         log.info("%s goes %s. Change it in Disc, Movies in shows.", f.film, f.place.text())
         return True
 

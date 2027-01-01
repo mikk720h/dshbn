@@ -1,7 +1,8 @@
 """The films and shows in Jellyfin, asked from Jellyfin itself: DiscRip never opens the folder they are in.
 
 DiscRip logs in as a user you make for it in Jellyfin, one that isn't an administrator and only sees your films and
-shows. It sends two kinds of request: the login, and "what is there". Nothing here can change the server. The
+shows. It asks "what is there", and keeps your answers in Movies in shows (share) among that user's own settings, where
+nothing in Jellyfin shows them, so every PC has them. Your films and shows are never changed. The
 password is typed in Settings and saved encrypted (jellyfin-password.bin), never in config.toml."""
 
 from __future__ import annotations
@@ -85,17 +86,19 @@ def _in_front(base: str, exc: urllib.error.HTTPError) -> str:
             f"password weren't looked at. {HOME}")
 
 
-def _ask(base: str, path: str, token: str = "", login: dict | None = None):
+def _ask(base: str, path: str, token: str = "", login: dict | None = None, send: dict | None = None):
     who = f'MediaBrowser Client="DiscRip", Device="DiscRip", DeviceId="discrip", Version="{__version__}"'
     headers = {"Authorization": who + (f', Token="{token}"' if token else ""), "Accept": "application/json",
                "User-Agent": f"DiscRip/{__version__}"}         # Python's own name is turned away by Cloudflare
-    if login is not None:
+    body = send if login is None else login
+    if body is not None:
         headers["Content-Type"] = "application/json"
     try:
         req = urllib.request.Request(base + path, headers=headers,
-                                     data=None if login is None else json.dumps(login).encode("utf-8"))
+                                     data=None if body is None else json.dumps(body).encode("utf-8"))
         with _open(req, timeout=TIMEOUT) as r:
-            return json.loads(r.read().decode("utf-8"))
+            text = r.read().decode("utf-8")
+            return json.loads(text) if text or send is None else None        # a kept setting is answered with nothing
     except urllib.error.HTTPError as exc:
         if exc.code == 401 and login is not None:
             raise LoginRefused("Jellyfin doesn't accept the username or password.") from exc
@@ -261,7 +264,39 @@ _refused: set[str] = set()       # logins Jellyfin said no to: not tried again b
 
 
 def everything(cfg, stop=lambda: False, asked: bool = False) -> tuple[list[dict], list[dict]]:
-    """(films, shows) with the login from Settings. One that was refused is only tried again when you ask for it."""
+    """(films, shows) with the login from Settings."""
+    return _with_login(cfg, lambda *login: fetch(*login, stop)[:2], asked)
+
+
+KEPT = "/DisplayPreferences/discrip-movies-in-shows?"
+ANSWERS = "answers"
+
+
+def share(cfg, merge) -> None:
+    """Your answers in Movies in shows, the same on every PC. merge(what the server has, the ids of the server and the user) gives what it should have, or None
+    when nothing is new. They are kept as a setting of DiscRip's own user. Raises JellyfinError."""
+    def work(base, username, password):
+        base = address(base)
+        try:
+            who = _ask(base, "/Users/AuthenticateByName", login={"Username": username, "Pw": password})
+            path = KEPT + urllib.parse.urlencode({"userId": who["User"]["Id"], "client": "DiscRip"})
+            kept = _ask(base, path, who["AccessToken"])
+            try:
+                theirs = json.loads((kept.get("CustomPrefs") or {}).get(ANSWERS) or "[]")
+            except ValueError:
+                theirs = []
+            new = merge(theirs if isinstance(theirs, list) else [], f"{who['ServerId']} {who['User']['Id']}")
+            if new is not None:
+                kept["CustomPrefs"] = {**(kept.get("CustomPrefs") or {}), ANSWERS: json.dumps(new, ensure_ascii=False)}
+                _ask(base, path, who["AccessToken"], send=kept)
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise JellyfinError(f"{base} answers, but not like Jellyfin does. Is the address right?") from exc
+    _with_login(cfg, work)
+
+
+def _with_login(cfg, work, asked: bool = False):
+    """work(address, username, password) with the login from Settings. One that was refused is only tried again when you ask
+    for it."""
     from discrip import mailer
     jf = cfg.jellyfin
     try:
@@ -272,7 +307,7 @@ def everything(cfg, stop=lambda: False, asked: bool = False) -> tuple[list[dict]
     if login in _refused and not asked:
         raise LoginRefused("Jellyfin doesn't accept the username or password.")
     try:
-        got = fetch(jf.address, jf.username, password, stop)[:2]
+        got = work(jf.address, jf.username, password)
     except LoginRefused:
         _refused.add(login)
         raise
@@ -296,7 +331,7 @@ def try_it(base: str, username: str, password: str) -> str:
             f"\n\nThis user sees no {missing}. To give it more: in Jellyfin, Dashboard, Users, DiscRip, the Access tab, "
             "tick the libraries and press Save.")
     if may.get("IsAdministrator"):
-        text += "\n\nThis user is an administrator in Jellyfin. DiscRip only reads, but a user that isn't one is safer."
+        text += "\n\nThis user is an administrator in Jellyfin. DiscRip never changes your films or shows, but a user that isn't one is safer."
     elif may.get("EnableContentDeletion") or may.get("EnableContentDeletionFromFolders"):
         text += "\n\nThis user may delete films in Jellyfin. DiscRip never does, but turning that off is safer."
     return text

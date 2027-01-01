@@ -11,6 +11,7 @@ import json
 import os
 import re
 import threading
+import time
 import unicodedata
 from dataclasses import asdict, dataclass, field
 from functools import lru_cache
@@ -127,12 +128,29 @@ ROMAN = {"ii", "iii", "iv", "v", "vi"}
 # --------------------------------------------------------------------------- what you answered
 
 def load(state_dir) -> list[dict]:
-    """[{"film", "year", "show", "show_year", "place": {…} or None for "not in the show"}]"""
+    """[{"film", "year", "show", "show_year", "place": {…} or None for "not in the show", "at": when}]"""
+    return [a for a in _every(state_dir) if not a.get("gone")]
+
+
+def _every(state_dir) -> list[dict]:
+    """Those you took back too ("gone"), so that another PC doesn't bring them again."""
     try:
         data = json.loads((Path(state_dir) / FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
-    return [a for a in data if isinstance(a, dict) and a.get("film") and a.get("show")] if isinstance(data, list) else []
+    return _sound(data)
+
+
+def _sound(data) -> list[dict]:
+    return [a for a in data if isinstance(a, dict) and isinstance(a.get("film"), str) and isinstance(a.get("show"), str)
+            and a["film"] and a["show"] and (a.get("gone") or _a_place(a.get("place")))] if isinstance(data, list) else []
+
+
+def _a_place(place) -> bool:
+    try:
+        return place is None or bool(Place(**place))
+    except TypeError:
+        return False
 
 
 def _save(state_dir, answers: list[dict]) -> None:
@@ -157,12 +175,12 @@ def remember(state_dir, film: str, year: int | None, show: str, place: Place | N
     "show_tmdb"), and "itself" when DiscRip chose the place. Raises OSError."""
     with _lock:
         mine = _pair(film, year, show)
-        every = load(state_dir)
+        every = _every(state_dir)
         was = next((a for a in every if _about(a) == mine), {})
         kept = {k: was[k] for k in ("tmdb", "show_tmdb", "linked") if was.get(k)}
         _save(state_dir, [a for a in every if _about(a) != mine] + [
             {"film": film, "year": year, "show": show, "show_year": show_year, **kept, **{k: v for k, v in more.items() if v},
-             "place": asdict(place) if place else None}])
+             "place": asdict(place) if place else None, "at": time.time()}])
 
 
 def title_of(answer: dict) -> str:
@@ -177,19 +195,101 @@ def to_do(state_dir) -> list[dict]:
 def _linked(state_dir, answer: dict) -> None:
     """This answer is carried out on the server."""
     with _lock:
-        every = load(state_dir)
+        every = _every(state_dir)
         for a in every:
-            if _about(a) == _about(answer) and a["place"] == answer["place"]:
-                a["linked"] = a["place"]
+            if _about(a) == _about(answer) and not a.get("gone") and a["place"] == answer["place"]:
+                a["linked"], a["at"] = a["place"], time.time()
         _save(state_dir, every)
 
 
 def forget(state_dir, film: str, year: int | None, show: str) -> None:
     with _lock:
-        old = load(state_dir)
+        old = _every(state_dir)
         left = [a for a in old if _about(a) != _pair(film, year, show)]
         if len(left) != len(old):
-            _save(state_dir, left)
+            _save(state_dir, [*left, {"film": film, "year": year, "show": show, "gone": True, "at": time.time()}])
+
+
+def merged(mine: list[dict], theirs: list[dict]) -> list[dict]:
+    """The answers of two PCs: the newest for each film and show, but one you gave goes before a place DiscRip chose."""
+    out = {_about(a): a for a in mine}
+    for a in theirs:
+        have = out.get(_about(a))
+        if have is None:
+            out[_about(a)] = a
+            continue
+        old, new = (have, a) if (not a.get("itself"), a.get("at") or 0) > (not have.get("itself"), have.get("at") or 0) else (a, have)
+        if old.get("linked") and "linked" not in new and not new.get("gone"):
+            new = {**new, "linked": old["linked"]}           # the link on the server is there, whoever made it
+        out[_about(a)] = new
+    return list(out.values())
+
+
+def _of_server(state_dir, server: str) -> None:
+    """The answers belong to one Jellyfin and your user there: with another one, those of the first are put aside until it is back."""
+    note, path = Path(state_dir) / "show_films_server.txt", Path(state_dir) / FILE
+    try:
+        was = note.read_text(encoding="utf-8").strip()
+    except OSError:
+        was = ""
+    if not server or server == was:
+        return
+
+    def aside(of):
+        return path.with_name(f"show_films-{re.sub(r'[^0-9A-Za-z]', '', of)}.json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if was:
+        if path.exists():
+            os.replace(path, aside(was))
+        if aside(server).exists():
+            os.replace(aside(server), path)
+    note.write_text(server, encoding="utf-8")
+
+
+def share(cfg) -> str:
+    """Get the answers you gave on another PC, and keep yours on your Jellyfin server for it. Gives what went wrong ("" for
+    nothing): then they wait here until the next time."""
+    from discrip import jellyfin
+    if not jellyfin.is_on(cfg):
+        return ""
+
+    def merge(theirs, server):
+        theirs = _sound(theirs)
+        with _lock:
+            _of_server(cfg.state_dir, server)
+            mine = _every(cfg.state_dir)
+            every = merged(mine, theirs)
+            if every != mine:
+                _save(cfg.state_dir, every)
+        return every if merged(theirs, every) != theirs else None
+    try:
+        jellyfin.share(cfg, merge)
+    except (jellyfin.JellyfinError, OSError) as exc:
+        log.info("Your answers in Movies in shows aren't on your Jellyfin server yet: %s", exc)
+        return str(exc)
+    return ""
+
+
+_sending = threading.Lock()
+_more = threading.Event()
+
+
+def share_soon(cfg, wait: float = 2.0) -> None:
+    """In the background, and once for answers given right after each other."""
+    from discrip import jellyfin
+    if not jellyfin.is_on(cfg):
+        return
+    _more.set()
+
+    def run():
+        while _more.is_set() and _sending.acquire(blocking=False):
+            try:
+                time.sleep(wait)
+                _more.clear()
+                share(cfg)
+            finally:
+                _sending.release()
+    threading.Thread(target=run, name="share-answers", daemon=True).start()
 
 
 # --------------------------------------------------------------------------- which films belong to which show

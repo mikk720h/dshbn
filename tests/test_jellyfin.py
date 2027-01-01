@@ -45,6 +45,7 @@ EPISODES = [episode("s1", "/tv/Matador/S1.E1 ∙ Skellet.mkv", 1, 1), episode("s
 class Server:
     def __init__(self):
         self.asked, self.admin, self.moved, self.plain, self.no, self.empty = [], False, "", False, None, False
+        self.id, self.kept = "srv1", {"CustomPrefs": {"chromecastVersion": "stable"}, "Client": "DiscRip"}
         me = self
 
         class H(BaseHTTPRequestHandler):
@@ -70,17 +71,23 @@ class Server:
                     self.end_headers()
                     self.wfile.write(text.encode())
                     return None
+                if self.path.startswith("/DisplayPreferences/"):
+                    me.kept = body
+                    self.send_response(204)                          # as Jellyfin 12.3: no text at all
+                    return self.end_headers()
                 if me.moved:
                     return self.say(302, Location=me.moved + self.path)
                 if (body["Username"], body["Pw"]) != ("DiscRip", "right"):
                     return self.say(401)
-                self.say(200, {"AccessToken": "tok", "User": {"Id": "u1", "Policy": {"IsAdministrator": me.admin}}})
+                self.say(200, {"AccessToken": "tok", "ServerId": me.id, "User": {"Id": "u1", "Policy": {"IsAdministrator": me.admin}}})
 
             def do_GET(self):
                 me.asked.append(("GET", self.path))
                 q = parse_qs(urlparse(self.path).query)
                 if 'Token="tok"' not in self.headers["Authorization"] or q["userId"] != ["u1"]:
                     return self.say(401)
+                if self.path.startswith("/DisplayPreferences/"):
+                    return self.say(200, me.kept)
                 a, n = int(q["StartIndex"][0]), int(q["Limit"][0])
                 every = {"Movie": FILMS, "Series": SHOWS, "Episode": EPISODES}[q["IncludeItemTypes"][0]]
                 if me.empty:
@@ -124,6 +131,62 @@ class JellyfinTests(unittest.TestCase):
         self.assertEqual(serverfilms.find(got, "Frozen", 2013)["name"], "Frost")         # by its original title
         self.assertEqual(serverfilms.find(got, "heat", 1995)["name"], "Heat")
         self.assertEqual(serverfilms.have(self.cfg, "Whatever", None, 348), (["DVD"], "on your server"))
+
+    def test_answers_are_the_same_on_every_pc(self):
+        from discrip import showlinks
+        from discrip.showfilm import SEASON, Place
+        home, other = self.cfg, NS(**{**vars(self.cfg), "state_dir": self.dir / "other"})
+        mailer.save_password(other.state_dir, "right", jellyfin.PASSWORD_FILE)
+        there = lambda cfg: {a["film"]: a["place"] and a["place"]["season"] for a in showlinks.load(cfg.state_dir)}
+        say = lambda cfg, film, season, **more: showlinks.remember(
+            cfg.state_dir, film, 2000, "Show", Place("Show", SEASON, season) if season else None, **more)
+        say(home, "A", 1)
+        say(home, "B", None)
+        self.assertEqual((showlinks.share(home), showlinks.share(other)), ("", ""))
+        self.assertEqual(there(other), {"A": 1, "B": None})
+        self.assertEqual(self.server.kept["CustomPrefs"]["chromecastVersion"], "stable")
+        say(other, "A", 2)                                               # the newest wins, and one you took back stays away
+        showlinks.forget(other.state_dir, "B", 2000, "Show")
+        say(other, "C", 3)
+        say(home, "C", 1, itself=True)                                   # DiscRip's own pick never beats yours
+        for cfg in (other, home, other):
+            self.assertEqual(showlinks.share(cfg), "")
+            self.assertEqual(there(cfg), {"A": 2, "C": 3})
+        posts = self.server.asked.count(("POST", next(p for m, p in self.server.asked if m == "POST" and "Display" in p)))
+        showlinks.share(home)
+        self.assertEqual(posts, sum("Display" in p and m == "POST" for m, p in self.server.asked))      # nothing new: nothing sent
+        self.server.kept["CustomPrefs"]["answers"] = "not json"          # a broken list takes nothing away
+        showlinks.share(home)
+        self.assertEqual(there(home), {"A": 2, "C": 3})
+        self.assertIn('"A"', self.server.kept["CustomPrefs"]["answers"])
+
+    def test_another_jellyfin_has_its_own_answers(self):
+        from discrip import showlinks
+        films = lambda: [a["film"] for a in showlinks.load(self.cfg.state_dir)]
+        showlinks.remember(self.cfg.state_dir, "A", 2000, "Show", None)
+        showlinks.share(self.cfg)
+        mine, self.server.id, self.server.kept = self.server.kept, "srv2", {"CustomPrefs": None}
+        showlinks.share(self.cfg)
+        self.assertEqual((films(), self.server.kept["CustomPrefs"]), ([], None))
+        showlinks.remember(self.cfg.state_dir, "B", 2000, "Show", None)
+        showlinks.share(self.cfg)
+        self.server.id, self.server.kept = "srv1", mine
+        showlinks.share(self.cfg)
+        self.assertEqual(films(), ["A"])
+        self.server.no = (503, "down", {})
+        showlinks.remember(self.cfg.state_dir, "C", 2000, "Show", None)   # the server is off: kept here
+        self.assertTrue(showlinks.share(self.cfg))
+        self.assertEqual(films(), ["A", "C"])
+        showlinks.share_soon(self.cfg, 0)
+        self.server.no = None
+        for _ in range(200):
+            showlinks.share_soon(self.cfg, 0)
+            if '"C"' in self.server.kept["CustomPrefs"]["answers"]:
+                break
+            threading.Event().wait(0.02)
+        self.assertIn('"C"', self.server.kept["CustomPrefs"]["answers"])
+        while showlinks._sending.locked():
+            threading.Event().wait(0.02)
 
     def test_shows(self):
         got = serverfilms.refresh(self.cfg)["shows"]
