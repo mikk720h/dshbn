@@ -637,7 +637,10 @@ class EpisodePlan:
 
 def covered(plans: list["EpisodePlan"]) -> list[int]:
     """All episode numbers of the ticked episodes (double episodes count twice)."""
-    return sorted(n for p in plans if p.include and p.kind == "episode" for n in p.numbers)
+    eps = [p for p in plans if p.include and p.kind == "episode"]
+    if any(p.season for p in eps):                # a special (season 0) has no place among them
+        eps = [p for p in eps if p.season]
+    return sorted(n for p in eps for n in p.numbers)
 
 
 def titled_discs(session) -> bool:
@@ -1146,6 +1149,21 @@ def _expand_parts(plans: list[EpisodePlan], parts: dict, sc: SeriesConfig, seaso
     return out
 
 
+def _specials_as_extras(plans: list[EpisodePlan], sc: SeriesConfig, season: int) -> None:
+    """TheDiscDB counts a bonus film as an episode of season 0 (Lost season 6: "New Man in Charge", 12 min, S0E16).
+    One far shorter than an episode is an extra of this season. It is ripped, as it was; one of an episode's
+    length (a Christmas special) stays an episode."""
+    eps = [p for p in plans if p.kind == "episode"]
+    usual = sorted(full_length(p.title) for p in eps if p.season)
+    if not usual:
+        return
+    limit = min(sc.min_episode_seconds, 0.6 * usual[len(usual) // 2])
+    for p in eps:
+        if not p.season and full_length(p.title) < limit:
+            p.kind, p.season, p.episode, p.episode_last = "extra", season, None, None
+            p.note = "TheDiscDB special: an extra of this season"
+
+
 def _plan_titles(info: DiscInfo, sc: SeriesConfig, season: int, first_episode: int,
                  db: DbDisc | None) -> tuple[list[EpisodePlan], str]:
     if db:
@@ -1171,6 +1189,7 @@ def _plan_titles(info: DiscInfo, sc: SeriesConfig, season: int, first_episode: i
                 plans.append(EpisodePlan(t, sc.rip_extras, dt_season, None, dt.item_title, "extra",
                                          "TheDiscDB extra", "thediscdb"))
         if any(p.kind == "episode" for p in plans):
+            _specials_as_extras(plans, sc, season)
             plans.sort(key=lambda p: (p.kind != "episode", p.season, p.episode or 0, _playlist_order(p.title)))
             return plans, "thediscdb"
         if films_disc(db):
@@ -1247,7 +1266,10 @@ def included_episodes(plans: list[EpisodePlan]) -> list[EpisodePlan]:
 def renumber(plans: list[EpisodePlan], first_episode: int) -> None:
     """Number the ticked episodes in list order, starting at first_episode."""
     n, season = first_episode, None
+    ordinary = any(p.season for p in plans if p.kind == "episode" and p.include)
     for p in plans:
+        if p.kind == "episode" and p.include and not p.season and ordinary and p.episode is not None:
+            continue                                      # a special among them keeps its own number
         if p.kind == "episode":
             if p.include:
                 if season and p.season > season:          # the next season starts on this disc
@@ -1761,6 +1783,8 @@ def episode_path(cfg: Config, show: str, plan: EpisodePlan, ext: str, year: int 
     season_dir_ = season_dir(cfg, show, plan.season, year, tmdb_id, imdb_id)
     if plan.kind == "extra":
         name = plan.episode_title or f"{plan.title.source_file or 'title'} {plan.title.id}"
+        if not cfg.series.season_folders:         # only its season shows it: Jellyfin goes by this folder
+            season_dir_ = season_dir_ / f"Season {plan.season:02d}"
         return season_dir_ / "Extras" / f"{safe_name(name)}.{ext}"
     title = plan.episode_title
     if plan.episode_last:                         # a double episode: "Part One & Part Two"

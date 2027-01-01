@@ -29,6 +29,28 @@ class SpecialsAndDoublesTests(unittest.TestCase):
         self.assertEqual(series.episode_path(cfg, "Show", plans[0], "mkv").parent.name, "Show")   # with the episodes
         self.assertIn("S00E01", series.episode_path(cfg, "Show", plans[0], "mkv").name)
 
+    def test_a_short_special_is_an_extra_of_its_season(self):
+        # Lost season 6, disc 5: TheDiscDB has The New Man in Charge (12 min) as S0E16
+        info = make_disc([make_title(0, 3120, source="00001.mpls"), make_title(1, 3100, source="00002.mpls"),
+                          make_title(2, 715, source="00186.m2ts")])
+        db = db_disc(DbTitle(0, "00001.mpls", 3120, 1, "The End (1)", "Episode", season=6, episode=17),
+                     DbTitle(1, "00002.mpls", 3100, 1, "The End (2)", "Episode", season=6, episode=18),
+                     DbTitle(2, "00186.m2ts", 715, 1, "New Man in Charge", "Episode", season=0, episode=16))
+        plans, _ = series.plan_episodes(info, SC, 6, 17, db)
+        self.assertEqual([(p.code, p.include, p.season) for p in plans],
+                         [("S06E17", True, 6), ("S06E18", True, 6), ("extra", True, 6)])
+        series.renumber(plans, 17)
+        self.assertEqual(series.covered(plans), [17, 18])
+        path = series.episode_path(make_config(Path("/tmp")), "Lost", plans[2], "mkv")
+        self.assertEqual(path.parts[-4:], ("Lost", "Season 06", "Extras", "New Man in Charge.mkv"))
+
+    def test_a_long_special_keeps_its_own_number(self):
+        plans = [EpisodePlan(make_title(0, 3000), True, 0, 4, "Christmas"), EpisodePlan(make_title(1, 3000), True, 2, 1),
+                 EpisodePlan(make_title(2, 3000), True, 2, 2)]
+        series.renumber(plans, 5)
+        self.assertEqual([p.code for p in plans], ["S00E04", "S02E05", "S02E06"])
+        self.assertEqual(series.covered(plans), [5, 6])
+
     def test_double_episode_from_thediscdb(self):
         info = make_disc([make_title(0, 2800, source="00001.mpls")])
         db = db_disc(DbTitle(0, "00001.mpls", 2800, 1, "Part One / Part Two", "Episode", season=1, episode=1,

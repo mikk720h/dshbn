@@ -211,7 +211,7 @@ class NamingTests(unittest.TestCase):
                              Path(d) / "tv" / "Marvel - Show" / "Marvel - Show - S01E03 - What If.mkv")
             extra = EpisodePlan(make_title(5, 600, source="00006.mpls"), True, 1, kind="extra", episode_title="Making of")
             self.assertEqual(episode_path(cfg, "Show", extra, "mkv"),
-                             Path(d) / "tv" / "Show" / "Extras" / "Making of.mkv")
+                             Path(d) / "tv" / "Show" / "Season 01" / "Extras" / "Making of.mkv")
             seasons = make_config(Path(d), series={"season_folders": True})      # the old layout, on request
             self.assertEqual(episode_path(seasons, "Show", ep, "mkv"),
                              Path(d) / "tv" / "Show" / "Season 01" / "Show - S01E03 - What If.mkv")

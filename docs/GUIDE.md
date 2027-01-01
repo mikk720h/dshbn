@@ -297,7 +297,7 @@ More in the window:
 * **Add files…** (or drop files and folders on the window) encodes video files you already have. Drag
   entries in the queue to change the order; double-click a finished one to play it.
   Which sound and subtitles an added `.mkv` keeps follows your settings, like a disc's (the best of each language,
-  commentary or not).
+  commentary or not). An added episode's file is named like the episodes from your discs.
 * **Posters** of the movie or show while it rips and encodes. The bars turn **green** when everything is done
   and **red** when something looks wrong (a failed or flagged encode, or no progress for a long time).
 * **Shut down the PC when everything is done** (60-second warning you can cancel) and
@@ -671,7 +671,8 @@ name. (In `watch` mode nobody is asked, so the session continues.) Typed the wro
 `discrip series rename "Right Name"` or **Rename…** in the Series tab.
 Before ripping you always get a review list where you can untick titles, reorder them, renumber them and type
 titles. Play-all titles, duplicates and extras are detected and skipped (`rip_extras = true` puts extras in
-`<Show>/Extras/`). In `watch` mode, a disc without a TheDiscDB match is ripped completely, but its final
+`<Show>/Season 06/Extras/`, where Jellyfin shows them under that season only). A short bonus film that TheDiscDB counts as
+season 0 (*New Man in Charge* on Lost season 6) becomes such an extra by itself. In `watch` mode, a disc without a TheDiscDB match is ripped completely, but its final
 names wait until you run `discrip series review`. Inserting the same disc twice in a session is detected.
 
 **Missed an episode?** **File → Continue a show…** (also in the Series tab) lists the shows you have ripped,
@@ -700,8 +701,8 @@ More about series discs:
   many files at the chapter marks nearest the even cuts (however uneven the parts). **Undo split** on any row
   puts it back. To keep it one file holding both instead, type `23-24` as its number.
 * **It's an extra.** A title in the list that is a bonus feature, not an episode: select it (several with Ctrl+click)
-  and press the button. It is ripped into the show's `Extras` folder (the season's, when you use season folders),
-  where Jellyfin shows it as an extra, and the episodes after it move down a number. It is called *Season 9 extra 1*
+  and press the button. It is ripped into `Season 09/Extras` in the show's folder (also when your episodes have
+  no season folders), where Jellyfin shows it as an extra of that season only, and the episodes after it move down a number. It is called *Season 9 extra 1*
   until you type a better name over it. **Undo** makes it what it was.
 * **Another cut of an episode.** An alternative ending, or a longer version: select it, press the button, and say which
   episode and which version. DiscRip guesses the episode: the one that plays the same pieces of the disc, else the one

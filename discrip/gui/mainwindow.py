@@ -3937,7 +3937,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         top.setEnabled(bool(waiting))
         ren = menu.addAction("Rename…")
         as_extra = menu.addAction("It's an extra…")
-        as_extra.setToolTip("This isn't an episode but a bonus feature: give it a name, and it goes in the show's Extras "
+        as_extra.setToolTip("This isn't an episode but a bonus feature: give it a name, and it goes in the season's Extras "
                             "folder, where Jellyfin shows it as one")
         as_cut = menu.addAction("It's another cut of an episode…")
         as_cut.setToolTip("An alternative ending or a longer version: it gets the episode's number and name, with the "

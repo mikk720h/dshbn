@@ -3056,10 +3056,13 @@ def rename_session(cfg: Config, queue: EncodeQueue | None, store: series.Session
                 rel, new_base = dst.relative_to(old_dir), new_dir
             except ValueError:
                 continue
-            if rel.parts[0].startswith(".pending-review") or (
+            extra = not cfg.series.season_folders and rel.parts[:2] == (f"Season {old_season:02d}", "Extras")
+            if extra:
+                rel = Path(f"Season {season:02d}", *rel.parts[1:])
+            elif rel.parts[0].startswith(".pending-review") or (
                     rel.parts[0].lower().startswith("season ") and len(rel.parts) > 1):
                 continue                                # another season's file (or one waiting for review)
-            if not cfg.series.season_folders and not code.search(rel.name) and job.disc_key not in ours:
+            if not extra and not cfg.series.season_folders and not code.search(rel.name) and job.disc_key not in ours:
                 continue                                # the show's folder holds every season: only this one's
         parts = list(rel.parts)
         parts[-1] = _renamed(parts[-1], safe_name(old_show), old_season, safe_name(show), season)

@@ -55,6 +55,14 @@ class JobTests(unittest.TestCase):
             self.assertEqual(film.relative_to(cfg.paths.output_dir).as_posix(),
                              "Alien (1979) [imdbid-tt0078748] [tmdbid-348]/Alien (1979).mkv")
 
+    def test_an_episode_is_named_like_the_ones_from_a_disc(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = make_config(Path(d), series={"naming": "S{season}.E{episode} ∙ {episode_title}"})
+            for name, want in (("Lost - S06E13 - The Last Recruit", "S6.E13 ∙ The Last Recruit.mkv"),
+                               ("Lost - S06E01-E02 - LA X", "S6.E1-E2 ∙ LA X.mkv"), ("Lost - S06E16", "S6.E16.mkv")):
+                job = addfiles.make_job(cfg, FileEntry(Path("x.mkv"), "episode", name))
+                self.assertEqual((Path(job.dst).name, job.label), (want, name))
+
     def test_movie_episode_and_dvd_preset(self):
         with tempfile.TemporaryDirectory() as d:
             cfg = make_config(Path(d), handbrake={"dvd_preset_name": "DVD", "dvd_preset_file": str(Path(d) / "p.json")})

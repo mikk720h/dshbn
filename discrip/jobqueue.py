@@ -476,8 +476,9 @@ def undo_rename(queue: EncodeQueue, job: Job) -> str:
     if not can_undo_rename(job):
         raise ValueError("There is no rename to undo")
     old, label, new = job.renamed[:3]
-    own_folder = Path(old).parent != Path(new).parent
-    said = move_output(queue, job, Path(old), label=label, cleanup_levels=1 if own_folder else 0)
+    was, now = Path(old).parent, Path(new).parent
+    levels = len(now.relative_to(was).parts) if now.is_relative_to(was) else 1      # the folders made for it go again
+    said = move_output(queue, job, Path(old), label=label, cleanup_levels=levels)
     if job.dst != old:
         raise ValueError(said)                 # another file has the old name now
     queue.update(job, renamed=[], **({"kind": job.renamed[3]} if len(job.renamed) == 4 else {}))
@@ -497,7 +498,13 @@ def mark_job(queue: EncodeQueue, job: Job, kind: str, name: str) -> str:
     if not name:
         raise ValueError("The name can't be empty")
     old, label, was = Path(job.dst), job.label, job.kind
-    folder = old.parent / "Extras" if kind == "extra" else old.parent
+    folder = old.parent
+    if kind == "extra":                         # as series.episode_path: in its season's folder, so only that shows it
+        from discrip.series import file_episodes
+        code = file_episodes(old.name)
+        if code and not re.match(r"(?i)season\s*\d+$", folder.name):
+            folder = folder / f"Season {code[0]:02d}"
+        folder = folder / "Extras"
     new = folder / f"{name}{old.suffix}"
     if new != old and (new.exists() or any(j is not job and Path(j.dst) == new for j in queue.jobs)):
         raise ValueError(f"There is a file called {new.name} there already")

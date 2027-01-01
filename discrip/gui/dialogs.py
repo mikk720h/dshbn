@@ -374,7 +374,7 @@ class EpisodeReviewDialog(QDialog):
         row.addWidget(QLabel("Not an episode?"))
         self.extra_btn = QPushButton("It's an extra")
         self.extra_btn.setToolTip("Select a title that isn't an episode but a bonus feature, and press this. It goes in "
-                                  "the show's Extras folder, and the episodes after it move down a number. Type its "
+                                  "the season's Extras folder, and the episodes after it move down a number. Type its "
                                   "name, or keep the one it gets")
         self.extra_btn.clicked.connect(self._mark_extra)
         row.addWidget(self.extra_btn)
@@ -659,7 +659,8 @@ class AddFilesDialog(QDialog):
         self.entries = list(entries)
         lay = QVBoxLayout(self)
         lay.addWidget(QLabel("Check the names: a movie becomes <i>Name (Year)</i> in your movie folder, an episode "
-                             "<i>Show - S01E02 - Title</i> in your TV folder. DVD uses your DVD preset."))
+                             "<i>Show - S01E02 - Title</i> in your TV folder (the file is named like your other "
+                             "episodes). DVD uses your DVD preset."))
         self.table = QTableWidget(len(self.entries), 4)
         self.table.setHorizontalHeaderLabels(["File", "Type", "Name", "Disc"])
         self.table.verticalHeader().hide()

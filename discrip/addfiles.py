@@ -80,10 +80,12 @@ def destination(cfg, entry: FileEntry, ext: str, ids=None) -> Path:
         m = NAMED_EPISODE_RE.match(entry.name.strip())
         if not m:
             raise ValueError(f'"{entry.name}": an episode needs a name like "Show - S01E02 - Title"')
-        from discrip.series import season_dir
+        from discrip.series import episode_name, season_dir
         found = (ids or _show_ids)(cfg, m.group("show"), int(m.group("s")))
-        return (season_dir(cfg, m.group("show"), int(m.group("s")), *found)
-                / f"{safe_name(entry.name.strip())}.{ext}")
+        show, season, last = m.group("show"), int(m.group("s")), m.group("e2")
+        title = re.sub(r"^\s*[-∙·•]\s*", "", entry.name.strip()[m.end():]).strip()
+        name = episode_name(cfg.series.naming, show, season, int(m.group("e")), title, int(last) if last else None)
+        return season_dir(cfg, show, season, *found) / f"{safe_name(name)}.{ext}"      # named like a disc's episodes
     display, name, year = movie_name(cfg.behavior.naming, override=entry.name.strip())
     return plan_movie_outputs(cfg.paths.output_dir, display, ext, [None], {}, _film_tag(cfg, name, year))[0][1]
 
@@ -134,7 +136,7 @@ def make_job(cfg, entry: FileEntry, delete_source: bool = False, duration: float
     pf, pn = cfg.handbrake.series_preset(disc) if entry.kind == "episode" else cfg.handbrake.movie_preset(disc)
     ext = handbrake.output_ext_for(cfg.handbrake.output_ext, pf, pn)
     dst = destination(cfg, entry, ext, ids)
-    label = dst.stem if entry.kind == "episode" else movie_name(cfg.behavior.naming, override=entry.name.strip())[0]
+    label = safe_name(entry.name.strip()) if entry.kind == "episode" else movie_name(cfg.behavior.naming, override=entry.name.strip())[0]
     return Job(src=str(entry.path), dst=str(dst), preset_file=str(pf), preset_name=pn,
                expected_duration=int(duration) if duration else None, delete_raw=delete_source,
                label=label, kind=entry.kind, **track_fields(cfg, mkvmerge, entry.path, ext))

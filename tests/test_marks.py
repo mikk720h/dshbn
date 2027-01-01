@@ -129,13 +129,13 @@ class QueueTests(Base):
         j = self.file("S9.E24 ∙ No Such")
         old = j.dst
         mark_job(self.queue, j, "extra", "Gag Reel")
-        new = self.dir / "TV" / "HIMYM" / "Extras" / "Gag Reel.mkv"
+        new = self.dir / "TV" / "HIMYM" / "Season 09" / "Extras" / "Gag Reel.mkv"
         self.assertEqual((j.kind, j.dst, j.label, new.is_file()), ("extra", str(new), "HIMYM Gag Reel", True))
         q = EncodeQueue(self.queue.path)
         j = q.get(j.id)
         self.assertTrue(can_undo_rename(j))
         undo_rename(q, j)
-        self.assertEqual((j.kind, j.dst, Path(old).is_file(), new.parent.exists()), ("episode", old, True, False))
+        self.assertEqual((j.kind, j.dst, Path(old).is_file(), new.parent.parent.exists()), ("episode", old, True, False))
 
     def test_cut_gets_the_episodes_name(self):
         self.file("S9.E23 ∙ Last Forever")
