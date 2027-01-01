@@ -166,19 +166,21 @@ def _raw_dir(cfg: Config, label: str) -> Path:
 def _rip_slot(queue: EncodeQueue | None, cfg: Config):
     """While a disc rips (unless encode_while_ripping): no new encode starts, and one that is
     already running is frozen in place, so MakeMKV gets the whole PC and the disc comes out
-    sooner. Afterwards the frozen encode carries on where it was and the queue continues."""
+    sooner. While you have paused the rip, encoding goes on meanwhile. Afterwards the frozen encode carries on where it was and the queue continues."""
     if queue is None:
         yield
         return
     with queue.ripping():
-        paused = [] if cfg.behavior.encode_while_ripping else proc.pause_matching("handbrake")
+        wait = not cfg.behavior.encode_while_ripping
+        paused = proc.rip_begins() if wait else 0
         if paused:
             log.info("Paused the running encode while the disc rips; it carries on afterwards.")
         try:
             yield
         finally:
+            if wait:
+                proc.rip_ends()
             if paused:
-                proc.resume(paused)
                 log.info("The paused encode carries on.")
 
 

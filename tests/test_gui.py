@@ -234,9 +234,9 @@ poll_interval_seconds = 2
         self.assertEqual(stats["Speed"].text(), "569 fps")
         self.win.refresh_queue()
         self.assertIn("done around", bar.format())                       # a refresh leaves it alone
-        self.win.pause_btn.setChecked(True)
+        self.win.toggle_pause()
         self.assertEqual(bar.format(), "21.3%  —  paused")               # no "done around" that isn't true
-        self.win.pause_btn.setChecked(False)
+        self.win.toggle_pause()
         self.win.on_encode_progress(job.id, "E08", 1.0, "569 fps", 0)
         self.assertEqual(bar.format(), "100.0%  —  Finishing the file")
         self.win.worker.current = None
@@ -871,14 +871,14 @@ poll_interval_seconds = 2
         self.win.refresh_queue()
         self.assertTrue(self.win.pause_btn.isEnabled())                  # an encode waits
         self.win._enc_moved = ("j1", 0.4, time.monotonic() - 3600)
-        self.win.pause_btn.setChecked(True)
+        self.win.toggle_pause()
         self.assertTrue(proc.user_paused())
         self.assertEqual(self.win.pause_btn.text(), "Resume")
         self.assertIn("paused, press Resume", self.win.enc_label.text())
         self.assertEqual(self.win._stuck_why(), "")                     # paused is not stuck
         before = self.win._enc_moved[2]
         time.sleep(0.2)
-        self.win.pause_btn.setChecked(False)
+        self.win.toggle_pause()
         self.assertFalse(proc.user_paused())
         self.assertEqual(self.win.pause_btn.text(), "Pause")
         self.assertGreater(self.win._enc_moved[2], before)               # the paused time doesn't count

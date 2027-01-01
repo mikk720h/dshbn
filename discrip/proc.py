@@ -19,8 +19,10 @@ _paused: dict[subprocess.Popen, set[str]] = {}     # frozen child -> who wants i
 _lock = threading.Lock()
 
 USER = "you"                          # the Pause button
-PAUSE_ALL = ("makemkvcon", "handbrake", "mkvmerge")   # ripping, encoding, cutting
-_user = {"words": (), "since": None}  # what the Pause button holds, and since when
+RIP, ENCODE = SIDES = ("ripping", "encoding")     # what Pause and Cancel can be about, one by one or both
+ENCODE_THREADS = ("encoder", "encode-check", "danish-subtitles", "xxx-warning")   # their mkvmerge isn't the rip's
+_user: dict[str, float] = {}          # the sides the Pause button holds, and since when
+_for_rip = {"rips": 0}                # rips going on that the encoding waits for
 
 
 class ProcessError(Exception):
@@ -71,6 +73,7 @@ def _popen(cmd: list[str], merge_stderr: bool) -> subprocess.Popen:
         )
     except OSError as exc:
         raise _why(exc, cmd) from exc
+    p.started_by = threading.current_thread().name
     with _lock:
         _active.add(p)
     return p
@@ -139,7 +142,7 @@ def stream(cmd: list[str], on_line: Callable[[str], None], *, split_cr: bool = F
     open (MakeMKV's Java helper for BD+ / BD-J discs does): that helper is then stopped.
     `on_tick(process)` comes about twice a second, output or not; what it raises stops the program."""
     p = _popen(cmd, merge_stderr)
-    if _user["words"] and _matches(p, _user["words"]):
+    if _user and _side(p) in _user:
         _hold(p, USER)                # started while you have paused: it waits too
     if on_start:
         on_start(p)
@@ -404,38 +407,87 @@ def is_paused(p: subprocess.Popen) -> bool:
     return p in _paused
 
 
-def pause_by_user(words=PAUSE_ALL) -> int:
-    """The Pause button: freeze ripping/encoding/cutting where they are (and whatever of those
-    starts while paused). Returns how many programs were running."""
-    _user.update(words=tuple(words), since=_user["since"] or time.monotonic())
+def _side(p: subprocess.Popen) -> str | None:
+    """RIP or ENCODE: what a running program works for. mkvmerge does both (cutting a rip into episodes, and
+    joining or adding subtitles to an encoded file), so there it counts who started it."""
+    for text in (_name(p).lower(), " ".join(map(str, p.args)).lower()):
+        if "handbrake" in text:
+            return ENCODE
+        if "makemkvcon" in text:
+            return RIP
+        if "mkvmerge" in text:
+            return ENCODE if getattr(p, "started_by", "") in ENCODE_THREADS else RIP
+    return None
+
+
+def _running(side: str) -> list[subprocess.Popen]:
     with _lock:
-        procs = [p for p in _active if p.poll() is None and _matches(p, words)]
+        active = list(_active)
+    return [p for p in active if p.poll() is None and _side(p) == side]
+
+
+def pause_by_user(*sides: str) -> int:
+    """The Pause button: freeze ripping, encoding or (neither named) both where they are, and whatever of those
+    starts while paused. Returns how many programs were running."""
+    sides = sides or SIDES
+    for side in sides:
+        _user.setdefault(side, time.monotonic())
+    procs = [p for side in sides for p in _running(side)]
     for p in procs:
         _hold(p, USER)
-    log.info("Paused%s", f": {', '.join(sorted({_name(p) for p in procs}))}" if procs else " (nothing running yet)")
+    if RIP in sides:                          # the disc stands still: an encode that waited for it may go on
+        _release_all("rip")
+    log.info("Paused %s%s", " and ".join(sides),
+             f": {', '.join(sorted({_name(p) for p in procs}))}" if procs else " (nothing running yet)")
     return len(procs)
 
 
-def resume_by_user() -> float:
-    """The Resume button: everything carries on where it was. Returns how long it was paused."""
-    since, words = _user["since"], _user["words"]
-    _user.update(words=(), since=None)
+def resume_by_user(*sides: str) -> float:
+    """Resume ripping, encoding or both: it carries on where it was. Returns how long it was paused."""
+    now = time.monotonic()
+    since = {side: _user.pop(side) for side in (sides or SIDES) if side in _user}
+    if RIP in since:
+        _hold_for_rip()
     with _lock:
         procs = [p for p, why in _paused.items() if USER in why]
     for p in procs:
-        _release(p, USER)
-    paused = time.monotonic() - since if since else 0.0
-    if words:
-        log.info("Carrying on after a pause of %d s", paused)
+        if _side(p) not in _user:
+            _release(p, USER)
+    paused = now - min(since.values()) if since else 0.0
+    if since:
+        log.info("Carrying on with %s after a pause of %d s", " and ".join(since), paused)
     return paused
 
 
-def user_paused() -> bool:
-    return bool(_user["words"])
+def user_paused(side: str | None = None) -> bool:
+    """Did you pause this side (RIP or ENCODE)? Without one: is anything paused?"""
+    return side in _user if side else bool(_user)
 
 
-def user_paused_since() -> float | None:
-    return _user["since"]
+def _release_all(reason: str) -> None:
+    with _lock:
+        procs = [p for p, why in _paused.items() if reason in why]
+    for p in procs:
+        _release(p, reason)
+
+
+def _hold_for_rip() -> int:
+    if not _for_rip["rips"] or user_paused(RIP):
+        return 0
+    return sum(_hold(p, "rip") for p in _running(ENCODE))
+
+
+def rip_begins() -> int:
+    """A disc rips and encoding waits for it: freeze the running encode. Pausing the rip lets it go on until the
+    rip carries on. Returns how many were frozen."""
+    _for_rip["rips"] += 1
+    return _hold_for_rip()
+
+
+def rip_ends() -> None:
+    _for_rip["rips"] = max(0, _for_rip["rips"] - 1)
+    if not _for_rip["rips"]:
+        _release_all("rip")
 
 
 def _name(p: subprocess.Popen) -> str:
@@ -446,6 +498,14 @@ def terminate_matching(word: str) -> int:
     """Stop running children whose program name contains `word` (e.g. 'makemkvcon')."""
     with _lock:
         procs = [p for p in _active if word.lower() in " ".join(map(str, p.args)).lower()]
+    for p in procs:
+        terminate(p)
+    return len(procs)
+
+
+def terminate_side(side: str) -> int:
+    """Cancel: stop what is ripping (or cutting a rip into episodes), or HandBrake. Returns how many were running."""
+    procs = [p for p in _running(side) if side == RIP or _matches(p, ("handbrake",))]
     for p in procs:
         terminate(p)
     return len(procs)

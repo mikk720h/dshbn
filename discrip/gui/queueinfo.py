@@ -34,19 +34,21 @@ def took(job) -> str:
 
 def status_tip(job, *, ahead: int = 0, disc_first: bool = False, paused: bool = False) -> str:
     """Why this encode has the status it has. `ahead`: unfinished encodes before it; `disc_first`: a disc
-    is ripping and encoding waits for it; `paused`: you pressed Pause."""
+    is ripping and encoding waits for it; `paused`: you paused encoding."""
     if job.status == DONE:
         return "Finished: checked and in your library." + {
             "due": "\nDiscRip looks for Danish subtitles for it.", "added": "\nIt has Danish subtitles from "
             "OpenSubtitles.com.", "filled": "\nIt has Danish subtitles from OpenSubtitles.com. A computer translated some "
             "missing lines.", "machine": "\nIt has Danish subtitles translated by a computer."}.get(getattr(job, "danish", ""), "") + (f"\nDone {job.finished}" if job.finished else "")
+    if job.cancelled:
+        return job.error
     if job.status == FAILED:
         return (f"Failed: {job.error or 'no reason given'}\n"
                 "Retry failed tries it again. The Log tab has the details.")
     if job.status == HELD:
         return "On hold: it waits for your answer before it goes on."
     if paused:
-        return "Paused by you: press Resume to carry on."
+        return "Encoding is paused by you: press Resume to carry on."
     if job.status == RUNNING:
         return {"encoded": "Encoded. Waiting to be checked.",
                 "checking": "Encoded. Checking that the file plays and has the right tracks.",
