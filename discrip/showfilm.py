@@ -46,8 +46,22 @@ class Place:
                 f"  <airsbefore_episode>{episode}</airsbefore_episode>")
 
 
+def on_server(cfg, show: str) -> list[tuple[int, int]] | None:
+    """The episodes of a show on your server, by the list DiscRip saved last; None when it isn't there. Only the same
+    name: a "chronological order" of a show is another show."""
+    from discrip import serverfilms
+    mine = [s for s in serverfilms.load(cfg.state_dir).get("shows") or [] if s["name"].casefold() == show.strip().casefold()]
+    return sorted((int(s), int(n)) for m in mine for s, numbers in m["seasons"].items() for n in numbers) if mine else None
+
+
+def folder_ids(cfg, show: str) -> tuple:
+    """(year, TMDB id, IMDb id) for the folder of a show that has none here. One on your server keeps its name as it is."""
+    from discrip.addfiles import _show_ids
+    return () if on_server(cfg, show) is not None else _show_ids(cfg, show, 1)
+
+
 def episodes(cfg, queue, show: str) -> dict[tuple[int, int], str]:
-    """{(season, episode): name} of a show, from its folder and the queue, in order. Without season 0. A file with two
+    """{(season, episode): name} of a show, from its folder, the queue and your server, in order. Without season 0. A file with two
     episodes counts as its last one: the film can't be put in the middle of it."""
     folder = series.show_dir(cfg, show)
     try:
@@ -61,11 +75,14 @@ def episodes(cfg, queue, show: str) -> dict[tuple[int, int], str]:
         code = series.file_episodes(f.name)
         if code and code[0]:
             found.setdefault((code[0], code[1][-1]), f.stem)
+    for season, n in on_server(cfg, show) or []:
+        if season:
+            found.setdefault((season, n), f"S{season}.E{n}")
     return dict(sorted(found.items()))
 
 
 def shows(cfg, queue) -> list[str]:
-    """The shows there are: the folders in the TV folder, and what is in the queue."""
+    """The shows there are: the folders in the TV folder, what is in the queue, and your server's."""
     root = Path(cfg.paths.series_dir)
     try:
         names = {series.show_name(d.name) for d in root.iterdir() if d.is_dir() and not d.name.startswith(".")}
@@ -74,6 +91,9 @@ def shows(cfg, queue) -> list[str]:
     for j in queue.jobs if queue else []:
         if j.kind == "episode" and Path(j.dst).is_relative_to(root):
             names.add(series.show_name(Path(j.dst).relative_to(root).parts[0]))
+    from discrip import serverfilms
+    have = {n.casefold() for n in names}
+    names |= {s["name"] for s in serverfilms.load(cfg.state_dir).get("shows") or [] if s["name"].casefold() not in have}
     return sorted(names, key=str.casefold)
 
 
@@ -85,6 +105,7 @@ def destination(cfg, queue, film: str, place: Place, ext: str, ids=()) -> Path:
         code = series.file_episodes(Path(j.dst).name)
         if code and not code[0] and Path(j.dst).parent == folder:
             taken.update(code[1])
+    taken.update(n for season, n in on_server(cfg, place.show) or [] if not season)
     number = FIRST_NUMBER
     while number in taken:
         number += 1

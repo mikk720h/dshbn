@@ -4961,14 +4961,14 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
 
     def put_in_show(self, job) -> None:
         """A film in the queue that is part of a show: where in it."""
-        from discrip import addfiles, showfilm
+        from discrip import showfilm
         from discrip.gui.dialogs import ShowPlaceDialog
         d = ShowPlaceDialog(self.cfg, self.queue, job.label, showfilm.Place(**job.place) if job.place else None, self)
         if d.exec() != QDialog.Accepted:
             return
         place = d.answer()
         try:
-            log.info("%s", showfilm.put_in_show(self.cfg, self.queue, job, place, addfiles._show_ids(self.cfg, place.show, 1)))
+            log.info("%s", showfilm.put_in_show(self.cfg, self.queue, job, place, showfilm.folder_ids(self.cfg, place.show)))
         except (ValueError, OSError) as exc:
             QMessageBox.warning(self, "Not changed", str(exc))
         self.refresh_queue()

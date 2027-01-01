@@ -323,6 +323,20 @@ class ShowPlaceDialog(QDialog):
         form.addRow("Show:", self.show_box)
         self.where_box = QComboBox()
         form.addRow("Watch it:", self.where_box)
+        self.season, self.episode = QSpinBox(), QSpinBox()        # only for a show DiscRip knows no episodes of
+        self.season.setRange(1, 99)
+        self.episode.setRange(1, 999)
+        self.numbers = QWidget()
+        row = QHBoxLayout(self.numbers)
+        row.setContentsMargins(0, 0, 0, 0)
+        for w in (QLabel("Season"), self.season, QLabel("Episode"), self.episode):
+            row.addWidget(w)
+        row.addStretch()
+        form.addRow("", self.numbers)
+        if place:
+            self.season.setValue(place.season)
+            self.episode.setValue(place.episode)
+        self.form = form
         lay.addLayout(form)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(self._ok)
@@ -332,15 +346,17 @@ class ShowPlaceDialog(QDialog):
         self._fill()
         if place:
             at = next((i for i in range(self.where_box.count())
-                       if self.where_box.itemData(i) == [place.where, place.season, place.episode]), -1)
+                       if self.where_box.itemData(i) in ([place.where, place.season, place.episode], [place.where])), -1)
             if at >= 0:
                 self.where_box.setCurrentIndex(at)
 
     @staticmethod
     def _guess(names, film: str) -> str:
         """The show whose name is most like the film's: the longest one that is in it, or holds it."""
-        bare = film.partition(" (")[0].casefold()
-        like = [n for n in names if n.casefold() in bare or bare in n.casefold()]
+        def key(name):
+            return "".join(c for c in name.casefold() if c.isalnum())
+        bare = key(film.partition(" (")[0])
+        like = [n for n in names if key(n) and (key(n) in bare or bare in key(n))]
         return max(like, key=len) if like and bare else ""
 
     def _fill(self):
@@ -350,7 +366,12 @@ class ShowPlaceDialog(QDialog):
         box.clear()
         eps = showfilm.episodes(self.cfg, self.queue, show) if show else {}
         seasons = sorted({s for s, _ in eps})
+        self.form.setRowVisible(self.numbers, bool(show) and not eps)
         if not eps:
+            if show:
+                box.addItem("After this episode:", [showfilm.AFTER])
+                box.addItem("Last in this season:", [showfilm.SEASON])
+                box.addItem("First, before everything else", [showfilm.START])
             return
         box.addItem("First, before everything else", [showfilm.START, seasons[0], 1])
         for s in seasons:
@@ -361,15 +382,20 @@ class ShowPlaceDialog(QDialog):
 
     def _ok(self):
         if self.answer() is None:
-            QMessageBox.warning(self, "A movie in a show", "Choose a show that has episodes in your TV folder or in the "
-                                "queue, so you can say where the movie goes.")
+            QMessageBox.warning(self, "A movie in a show", "Choose the show the movie belongs in.")
             return
         self.accept()
 
     def answer(self):
         from discrip import showfilm
         show, at = self.show_box.currentText().strip(), self.where_box.currentData()
-        return showfilm.Place(show, *at) if show and at else None
+        if not show or not at:
+            return None
+        if len(at) == 1:                                          # typed by you
+            where = at[0]
+            at = [where, 1 if where == showfilm.START else self.season.value(),
+                  self.episode.value() if where == showfilm.AFTER else 1]
+        return showfilm.Place(show, *at)
 
 
 class EpisodeReviewDialog(QDialog):

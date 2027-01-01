@@ -91,8 +91,7 @@ def destination(cfg, entry: FileEntry, ext: str, ids=None, queue=None) -> Path:
     if entry.kind == showfilm.KIND:
         if entry.place is None:
             raise ValueError(f'"{entry.name}": choose where in the show it goes')
-        found = (ids or _show_ids)(cfg, entry.place.show, 1)
-        return showfilm.destination(cfg, queue, entry.name.strip(), entry.place, ext, found)
+        return showfilm.destination(cfg, queue, entry.name.strip(), entry.place, ext, showfilm.folder_ids(cfg, entry.place.show))
     display, name, year = movie_name(cfg.behavior.naming, override=entry.name.strip())
     return plan_movie_outputs(cfg.paths.output_dir, display, ext, [None], {}, _film_tag(cfg, name, year))[0][1]
 

@@ -62,6 +62,21 @@ class ShowFilmTests(Base):
         with self.assertRaises(ValueError):
             addfiles.make_job(self.cfg, FileEntry(Path("x.mkv"), "showfilm", FILM))
 
+    def test_a_show_that_is_only_on_the_server(self):
+        import json
+        name = "star wars the clone wars - chronological order"
+        self.cfg.state_dir.mkdir(parents=True, exist_ok=True)
+        listed = self.cfg.state_dir / "server_films.json"
+        self.addCleanup(listed.unlink)
+        listed.write_text(json.dumps({"films": [], "shows": [
+            {"name": name, "year": 2008, "tmdb": 4194, "seasons": {"0": {"101": ["DVD"]}, "1": {"1": ["DVD"], "2": ["DVD"]}}}]}))
+        self.assertEqual(showfilm.shows(self.cfg, self.queue), [SHOW, name])
+        self.assertEqual(showfilm.episodes(self.cfg, self.queue, name), {(1, 1): "S1.E1", (1, 2): "S1.E2"})
+        with mock.patch("discrip.addfiles._show_ids", side_effect=AssertionError("looked up")):
+            job = addfiles.make_job(self.cfg, FileEntry(Path("x.mkv"), "showfilm", FILM, place=Place(name, AFTER, 1, 2)))
+        self.assertEqual(Path(job.dst).relative_to(self.cfg.paths.series_dir).as_posix(),
+                         f"{name}/S0.E102 ∙ Star Wars - The Clone Wars.mkv")          # 101 is on the server
+
     def test_season_folders(self):
         cfg = make_config(self.cfg.paths.series_dir.parent, series={"naming": IMDB, "season_folders": True})
         self.assertEqual(showfilm.destination(cfg, None, FILM, Place(SHOW), "mkv").parent, self.folder / "Season 00")
@@ -138,7 +153,7 @@ class WindowTests(Base):
 
     def test_choosing_the_place(self):
         from discrip.gui.dialogs import ShowPlaceDialog
-        d = ShowPlaceDialog(self.cfg, self.queue, "Star Wars The Clone Wars (2008)")
+        d = ShowPlaceDialog(self.cfg, self.queue, FILM)
         self.assertEqual(d.show_box.currentText(), SHOW)
         self.assertEqual([d.where_box.itemText(i) for i in range(d.where_box.count())],
                          ["First, before everything else", "After S1.E1 ∙ Ambush", "After S1.E2 ∙ Rising", "Last in season 1",
@@ -147,7 +162,13 @@ class WindowTests(Base):
         self.assertEqual(d.answer(), Place(SHOW, AFTER, 1, 2))
         again = ShowPlaceDialog(self.cfg, self.queue, FILM, Place(SHOW, SEASON, 1))
         self.assertEqual(again.where_box.currentText(), "Last in season 1")
-        d.show_box.setCurrentText("Nothing Like It")
+        d.show_box.setCurrentText("Nothing Like It")              # no episodes known: type the numbers
+        d.season.setValue(3)
+        d.episode.setValue(4)
+        self.assertEqual(d.answer(), Place("Nothing Like It", AFTER, 3, 4))
+        d.where_box.setCurrentIndex(2)
+        self.assertEqual(d.answer(), Place("Nothing Like It", START, 1, 1))
+        d.show_box.setCurrentText("")
         self.assertIsNone(d.answer())
 
     def test_adding_a_file(self):
