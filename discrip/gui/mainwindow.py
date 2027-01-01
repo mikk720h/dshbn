@@ -3187,6 +3187,8 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
 
     def _tick_step(self):
         """Between two looks at the queue: only the bar and the numbers under it."""
+        if self.worker and getattr(self.worker.current, "step", None):
+            self._show_encode_step([], label=False)
         if self.worker and self.worker.current is None and getattr(self.worker.checking, "step", None):
             self._show_encode_step([self.worker.checking], label=False)
 
@@ -3194,11 +3196,14 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         """The encode bar while HandBrake reports nothing: a new encode starts, it is paused, or the finished
         file is checked and moved. Without this the last encode's 100% stayed there."""
         current = self.worker.current if self.worker else None
+        step = getattr(current, "step", None)
         waits = self.queue.is_ripping and not self.cfg.behavior.encode_while_ripping
         if current is not None:
             at = self._enc_fraction
             if at[0] != current.id or at[1] is None:
-                fraction, text = 0.0, "Starting the encode"
+                fraction = 0.0                                   # what it waits for, and for how long already
+                text = (f"Getting ready  —  now: {step.text} ({fmt_duration(step.so_far())} so far)" if step
+                        else "Starting the encode")
             elif at[1] >= 0.9995:
                 return
             elif proc.user_paused() or waits:                    # its "done around" is no longer true
@@ -3236,7 +3241,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
                 values |= {"Speed": fmt_speed(step.speed()) if left is not None else "",
                            "Time left": fmt_duration(left) if left is not None else "",
                            "Size": f"{step.done / 1e9:.1f} of {step.total / 1e9:.1f} GB"}
-            if text == "Starting the encode":
+            if current is not None and fraction == 0.0:
                 values["Size"] = ""
             self.enc_stats.show_values(values)
 
@@ -3274,7 +3279,14 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
             self._show_encode_poster(job)
         self._enc_fraction = (job_id, fraction)
         self._refresh_new()
-        self.enc_label.setText(f"Encoding {label}  —  ETA {fmt_duration(eta)}" + (f"  ({status})" if status else ""))
+        self.enc_label.setText(f"Encoding {label}  —  ETA {fmt_duration(eta)}" + (f"  ({status})" if status else "")
+                               + self._also_checking())
+
+    def _also_checking(self) -> str:
+        """The finished file that is checked or moved while the next one already encodes."""
+        job = self.worker.checking if self.worker else None
+        step = getattr(job, "step", None)
+        return f"  ·  {job.label}: {step.text} ({fmt_duration(step.so_far())} so far)" if step else ""
 
     def selected_job(self):
         rows = {i.row() for i in self.queue_table.selectedIndexes()}
@@ -5206,6 +5218,8 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
                 self.enc_label.setText(f"Encoding {current.label}  —  paused while the disc rips")
             elif any(j.status == PENDING for j in jobs):
                 self.enc_label.setText("Encoding starts when the disc is ripped")
+        elif self.worker and self.worker.waits_for and not any(j.status == RUNNING for j in jobs):
+            self.enc_label.setText(f"The next encode starts when {self.worker.waits_for}")
         if proc.user_paused():                    # last of all: paused by you
             current = self.worker.current if self.worker else None
             self.enc_label.setText(f"Encoding {current.label}  —  paused, press Resume to carry on" if current
