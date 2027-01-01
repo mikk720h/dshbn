@@ -61,9 +61,17 @@ def of_show(files: list[dict]) -> dict:
     for `drop`. A file from DVD can only go when every episode in it is there from Blu-ray. A file whose name has no
     episode number ("Blake V5 Character Short") only has Jellyfin's guess at one: its name must be the same too."""
     files = list({f["path"]: f for f in files if f["path"]}.values())
+    stems: dict[tuple, list[str]] = {}
+    for f in files:
+        stems.setdefault((f["season"], tuple(f["numbers"])), []).append(_split(f["path"])[1].casefold())
 
     def named(f) -> str:
-        return "" if f.get("coded") else _split(f["path"])[1].casefold()
+        stem = _split(f["path"])[1].casefold()
+        if not f.get("coded"):
+            return stem
+        # "S9.E23 ∙ Last Forever - Alternative Cut" beside "S9.E23 ∙ Last Forever" is another version of it
+        plain = min((s for s in stems[f["season"], tuple(f["numbers"])] if stem.startswith(s + " - ")), key=len, default="")
+        return " ".join(re.findall(r"[^\W_]+", _JUNK.sub(" ", stem[len(plain):]))) if plain else ""
     good = {(f["season"], n, named(f)) for f in files if f["kind"] == "Blu-ray" for n in f["numbers"]}
     drop, episodes, left = [], set(), {}
     for f in files:

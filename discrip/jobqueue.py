@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import queue as _queue_mod
+import re
 import shutil
 import threading
 import time
@@ -39,7 +40,7 @@ class Job:
     expected_duration: int | None = None
     delete_raw: bool = True
     label: str = ""               # what to show in lists, e.g. "Alien (1979)" or "Matador S01E03"
-    kind: str = "movie"           # movie | episode | extra
+    kind: str = "movie"           # movie | episode | extra | cut (another version of an episode)
     flag: str = ""                # e.g. "several cuts ripped, check which is right"
     sure: str = ""                # how sure the film's name is, with the reason (sure.py): "A guess: only ..."
     first: bool = False           # Move to top: before the shorter ones too, with "shortest first" on
@@ -371,7 +372,7 @@ def _renamed_to(gone: Path) -> list[Path]:
 def follow_show_folder(cfg: Config, queue: EncodeQueue, job: Job) -> None:
     """Before an episode is encoded: its show's folder may have been renamed since it was queued ("Lost (2004)
     [tmdbid-4607]" got its IMDb id too). Then it goes there, instead of making the old folder again."""
-    if job.kind != "episode":
+    if job.kind not in ("episode", "cut"):
         return
     try:
         root = Path(cfg.paths.series_dir)
@@ -445,20 +446,64 @@ def rename_job(queue: EncodeQueue, job: Job, new_name: str) -> str:
 
 def can_undo_rename(job: Job) -> bool:
     """Your last rename can be taken back: nothing else has moved the file since."""
-    return len(job.renamed) == 3 and job.dst == job.renamed[2] and job.status != RUNNING
+    return len(job.renamed) in (3, 4) and job.dst == job.renamed[2] and job.status != RUNNING
 
 
 def undo_rename(queue: EncodeQueue, job: Job) -> str:
     """Back to the name (and a film's own folder) from before the last rename."""
     if not can_undo_rename(job):
         raise ValueError("There is no rename to undo")
-    old, label, new = job.renamed
+    old, label, new = job.renamed[:3]
     own_folder = Path(old).parent != Path(new).parent
     said = move_output(queue, job, Path(old), label=label, cleanup_levels=1 if own_folder else 0)
     if job.dst != old:
         raise ValueError(said)                 # another file has the old name now
-    queue.update(job, renamed=[])
+    queue.update(job, renamed=[], **({"kind": job.renamed[3]} if len(job.renamed) == 4 else {}))
     return said
+
+
+def can_mark(job: Job) -> bool:
+    """An episode in the queue that can be made an extra or another cut of an episode."""
+    return job.kind == "episode" and job.status != RUNNING and not job.review
+
+
+def mark_job(queue: EncodeQueue, job: Job, kind: str, name: str) -> str:
+    """An episode that turns out to be an extra (kind "extra": its file goes in Extras as `name`), or another version of
+    an episode ("cut": it is called `name`, which has the episode's number). Undo rename takes it back."""
+    from discrip.naming import safe_name
+    name = safe_name(name.strip())
+    if not name:
+        raise ValueError("The name can't be empty")
+    old, label, was = Path(job.dst), job.label, job.kind
+    folder = old.parent / "Extras" if kind == "extra" else old.parent
+    new = folder / f"{name}{old.suffix}"
+    if new != old and (new.exists() or any(j is not job and Path(j.dst) == new for j in queue.jobs)):
+        raise ValueError(f"There is a file called {new.name} there already")
+    m = re.match(r"(.*?) S\d+E", label)                    # "Firefly S01E04 Shindig" -> "Firefly"
+    said = move_output(queue, job, new, label=f"{m[1]} {name}" if m else name, cleanup_levels=0)
+    if Path(job.dst) != new:
+        raise ValueError(said)
+    queue.update(job, kind=kind, renamed=[str(old), label, str(new), was], sure="", names_due=False, ask_with=[])
+    return said
+
+
+def cut_name(queue: EncodeQueue, job: Job, episode: int, version: str, naming: str) -> str:
+    """The file name of another version of `episode` of this job's season: that episode's own name with the version
+    after it, from the folder or the queue; else a new name in the [series] naming style, without a title."""
+    from discrip.series import episode_name, file_episodes
+    dst = Path(job.dst)
+    season, numbers = file_episodes(dst.name) or (None, [])
+    found = [Path(j.dst) for j in queue.jobs if j is not job and j.kind == "episode" and Path(j.dst).parent == dst.parent]
+    try:
+        found += [p for p in sorted(dst.parent.iterdir()) if p != dst and p.suffix.lower() in (".mkv", ".mp4", ".m4v")]
+    except OSError:
+        pass
+    for p in found:
+        if file_episodes(p.name) == (season, [episode]):
+            return f"{p.stem} - {version}"
+    if numbers == [episode]:
+        return f"{dst.stem} - {version}"
+    return episode_name(naming, re.split(r" S\d+E", job.label)[0], season, episode, version)
 
 
 def _remove_empty_dirs(path: Path, levels: int) -> None:
@@ -685,7 +730,7 @@ def finish_job(job: Job, cfg: Config, tools: Toolset, shared: Callable[[Job], bo
     tracknames.name_audio_tracks(tools.mkvmerge, work, job.original_language, danish)   # "English AAC 5.1 (dub)"
     if job.title_tag:
         tracknames.set_file_title(tools.mkvmerge, work, job.title_tag)
-    if cfg.languages.drop_warning_line and job.kind in ("movie", "episode"):    # "This film contains violence"
+    if cfg.languages.drop_warning_line and job.kind in ("movie", "episode", "cut"):    # "This film contains violence"
         from discrip import warnline
         warnline.drop_warnings(tools.mkvmerge, work)
     doing("Checking its subtitles")
@@ -761,7 +806,7 @@ _bw_by_disc: dict[str, bool | None] = {}     # one check per disc: every episode
 def _black_and_white(job: Job, cfg: Config, src: Path) -> bool:
     """[handbrake] grayscale_for_bw: is this film black and white (a few frames, looked at with VLC)?
     Checked once per disc; extras are never checked (a colour film's extras can be black and white)."""
-    if not cfg.handbrake.grayscale_for_bw or job.kind not in ("movie", "episode"):
+    if not cfg.handbrake.grayscale_for_bw or job.kind not in ("movie", "episode", "cut"):
         return False
     key = f"{job.disc_key}:{job.kind}" if job.disc_key and job.kind == "episode" else str(src)
     if key not in _bw_by_disc:

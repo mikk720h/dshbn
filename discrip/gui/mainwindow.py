@@ -66,7 +66,7 @@ def poster_key(job):
     """(name, year, kind) to look a job's poster up by, from its label; None when there is no name."""
     import re
     label = (job.label or Path(job.dst).stem).strip()
-    if job.kind == "episode":
+    if job.kind in ("episode", "cut"):
         m = re.match(r"^(.*?)\s+S\d+E\d+", label, re.IGNORECASE)
         name = (m.group(1) if m else label).strip()
         return (name, None, "tv") if name else None
@@ -3808,7 +3808,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
                 self._season_menu(rows.pop(), pos)
             return
         menu = QMenu(self)
-        from discrip.jobqueue import can_undo_rename, find_moved
+        from discrip.jobqueue import can_mark, can_undo_rename, find_moved
         find_moved(self.queue, job)                # its folder may have been renamed outside DiscRip
         top = menu.addAction("Move to top")
         top.setToolTip("Encode this next (all the rows you selected)")
@@ -3816,6 +3816,15 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
             [job.id] if job.status == PENDING else [])
         top.setEnabled(bool(waiting))
         ren = menu.addAction("Rename…")
+        as_extra = menu.addAction("It's an extra…")
+        as_extra.setToolTip("This isn't an episode but a bonus feature: give it a name, and it goes in the show's Extras "
+                            "folder, where Jellyfin shows it as one")
+        as_cut = menu.addAction("It's another cut of an episode…")
+        as_cut.setToolTip("An alternative ending or a longer version: it gets the episode's number and name, with the "
+                          "version after it")
+        for a in (as_extra, as_cut):
+            a.setVisible(job.kind == "episode")
+            a.setEnabled(can_mark(job))
         undo = menu.addAction("Undo rename") if can_undo_rename(job) else None
         from discrip import epcheck
         unswap = menu.addAction("Undo name swap") if epcheck.can_undo_swap(self.queue, job) else None
@@ -3845,6 +3854,8 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         chosen = menu.exec(self.queue_table.viewport().mapToGlobal(pos))
         if chosen is ren:
             self.rename_job(job)
+        elif chosen in (as_extra, as_cut):
+            self.mark_job(job, cut=chosen is as_cut)
         elif chosen is top:
             self.move_to_top(waiting)
         elif undo is not None and chosen is undo:
@@ -4766,6 +4777,35 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
             log.info("%s", rename_job(self.queue, job, text))
         except (ValueError, OSError) as exc:
             QMessageBox.warning(self, "Not renamed", str(exc))
+        self.refresh_queue()
+
+    def mark_job(self, job, cut: bool = False) -> None:
+        """An episode in the queue that is an extra, or another version of an episode."""
+        from discrip.gui.dialogs import CutDialog
+        from discrip.jobqueue import cut_name, mark_job
+        season, numbers = series.file_episodes(Path(job.dst).name) or (None, [])
+        if cut:
+            if season is None:
+                return
+            names = {}
+            for j in self.queue.jobs:
+                code = series.file_episodes(Path(j.dst).name)
+                if j.kind == "episode" and code and code[0] == season and Path(j.dst).parent == Path(job.dst).parent:
+                    names.setdefault(code[1][0], j.label)
+            d = CutDialog(season, names, max(1, numbers[0] - 1), self)
+            if d.exec() != QDialog.Accepted:
+                return
+            kind, name = "cut", cut_name(self.queue, job, *d.answer(), self.cfg.series.naming)
+        else:
+            start = f"Season {season} extra" if season is not None else ""
+            text, ok = QInputDialog.getText(self, "It's an extra", "What is it called?", text=start)
+            if not ok or not text.strip():
+                return
+            kind, name = "extra", text
+        try:
+            log.info("%s", mark_job(self.queue, job, kind, name))
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "Not changed", str(exc))
         self.refresh_queue()
 
     def undo_rename(self, job=None):

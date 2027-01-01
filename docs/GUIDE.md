@@ -685,6 +685,17 @@ More about series discs:
   title's number and the ones after, and the episodes after it move up. It is ripped once and cut into that
   many files at the chapter marks nearest the even cuts (however uneven the parts). **Undo split** on any row
   puts it back. To keep it one file holding both instead, type `23-24` as its number.
+* **It's an extra.** A title in the list that is a bonus feature, not an episode: select it (several with Ctrl+click)
+  and press the button. It is ripped into the show's `Extras` folder (the season's, when you use season folders),
+  where Jellyfin shows it as an extra, and the episodes after it move down a number. It is called *Season 9 extra 1*
+  until you type a better name over it. **Undo** makes it what it was.
+* **Another cut of an episode.** An alternative ending, or a longer version: select it, press the button, and say which
+  episode and which version. DiscRip guesses the episode: the one that plays the same pieces of the disc, else the one
+  before it. It becomes `S9.E23 ∙ Last Forever - Alternative Cut`, beside the episode itself. Jellyfin 12 and newer show
+  the two as one episode with two versions; an older Jellyfin shows two episodes with the same number.
+* **Found out after the rip?** Right-click the episode in the queue: **It's an extra…** and **It's another cut of an
+  episode…** do the same, also when it is encoded already. **Undo rename** takes it back. The other episodes keep
+  their numbers there.
 * **Length check.** An episode more than 20% longer or shorter than the disc's usual episode gets a note
   ("check: 52 min, 21% longer than the others"), so you look at it before ripping. A file holding two
   episodes is compared against twice the usual length, so a double-length pilot doesn't make the others look
