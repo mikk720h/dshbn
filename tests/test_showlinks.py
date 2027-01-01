@@ -103,6 +103,16 @@ class AlreadyAnEpisode(Base):
 
 
 class Pairs(unittest.TestCase):
+    def test_another_shows_film(self):
+        """Dragon Ball Super's films aren't Dragon Ball's, also when you don't have Super."""
+        films, shows = [item("Dragon Ball Super: Broly", 2018), item("Dragon Ball Super: Super Hero", 2022)], [show("Dragon Ball", 1986), show("Dragon Ball Z", 1989)]
+        self.assertEqual(self.names(films, shows), [])
+        self.assertEqual(len(self.names(films, [*shows, show("Dragon Ball Super", 2015)])), 2)
+
+    def test_known_under_another_name(self):
+        self.assertEqual(self.names([item("The Gold of Valhalla", 2007, 25173)], [show("Jul i Valhal", 2005)]),
+                         [("The Gold of Valhalla", "Jul i Valhal")])
+
     def names(self, films, shows):
         return [(f["name"], s["name"]) for f, s in showlinks.pairs(films, shows)]
 
@@ -219,10 +229,26 @@ class NotHad(Base):
         got = {"movie/5": {"release_date": "2001-02-03"}, "tv/1/season/2": {"episodes": [{"air_date": "2001-02-03"}]}}
         got["tv/1/season/2"]["episodes"].append({"name": "The Loner", "air_date": "2001-09-01"})
         got["movie/6"] = {"release_date": "2002-01-01"}
-        known = lambda name, n: showlinks._an_episode(self.cfg, item(name, 2001, n), {"tmdb": 1}, None, got)
+        known = lambda name, n: showlinks._an_episode(self.cfg, item(name, 2001, n), {"name": "Beck", "tmdb": 1}, None, got)
         self.assertEqual([known("Beck", 5), known("Beck", 6), known("Beck 12 - The Loner", 6)], [True, False, True])
         got["movie/6"]["release_date"] = "2010-01-01"                 # years later: only the same name
         self.assertFalse(known("Beck 12 - The Loner", 6))
+        got["tv/1/season/2"]["episodes"][0]["runtime"] = 24           # One Piece's weekly episode, the day a film came out
+        self.assertFalse(known("Chopper's Kingdom", 5))
+
+    def test_a_new_film_has_few_votes(self):
+        """Two of the show's actors in their own roles tell it from a fan film. More than one page is read."""
+        cfg = replace(self.cfg, tmdb=replace(self.cfg.tmdb, api_key="k"))
+        self.listed([], [show("The Apothecary Diaries", 2023, 7)])
+        hit = lambda i, title: {"id": i, "title": title, "release_date": "2024-12-11", "vote_count": 5}
+        cast = [{"id": n, "character": f"Role {n}", "roles": [{"character": f"Role {n}", "episode_count": 9}]} for n in (1, 2)]
+
+        def asked(key, path, fetch, **params):
+            if path == "search/movie":
+                return {"total_pages": 2, "results": [hit(1, "The Apothecary Diaries: Fan")] if "page" not in params else [hit(2, "The Apothecary Diaries: Film")]}
+            return {"tv/7/aggregate_credits": {"cast": cast}, "movie/1/credits": {"cast": cast[:1]}, "movie/2/credits": {"cast": cast}}.get(path, {})
+        with mock.patch.object(showlinks, "_tmdb", asked):
+            self.assertEqual([f.film for f in showlinks.look(cfg, missing=True)], ["The Apothecary Diaries: Film"])
 
     def test_films_you_dont_have(self):
         cfg = replace(self.cfg, tmdb=replace(self.cfg.tmdb, api_key="k"))
