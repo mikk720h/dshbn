@@ -9,15 +9,17 @@ The pure helpers (disc_steps, disc_rows, box_states) take plain data and are tes
 from __future__ import annotations
 
 import re
+import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QIntValidator, QPainter, QPen
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QSizePolicy, QWidget
 
 from discrip.jobqueue import DONE, FAILED, PENDING, RUNNING
 
 DONE_C, WORK_C, WAIT_C, BAD_C = "#2e9d42", "#3b82f6", "#888888", "#d23f3f"
+MARK_C = "#f5b301"                  # yellow: something you wrote waits for you (not a state of a disc or file)
 STATE_COLORS = {"done": DONE_C, "now": WORK_C, "todo": WAIT_C, "failed": BAD_C}
 RUN_BAR_STYLE = ("QProgressBar { border: 1px solid #888; border-radius: 3px; text-align: center; }"
                  f"QProgressBar::chunk {{ background-color: {WORK_C}; }}")
@@ -103,10 +105,13 @@ def job_status(job, fraction: float | None = None) -> tuple[str, str]:
     if job.status == FAILED:
         return "Encode failed", "failed"
     if job.status == RUNNING and getattr(job, "stage", "") in ("encoded", "checking"):
-        return "Checking the file", "now"
+        step = getattr(job, "step", None)
+        return f"{step.text} ({fmt_length(step.so_far()) or '0:00'})" if step else "Checking the file", "now"
     if job.status == RUNNING and getattr(job, "stage", "") == "moving":
         at = job.step.fraction if getattr(job, "step", None) else None
         return "Moving to the library" + (f" {at * 100:.0f}%" if at is not None else ""), "now"
+    if job.status == RUNNING and fraction is None and getattr(job, "step", None):
+        return "Getting ready to encode", "now"
     if job.status == RUNNING:
         return (f"Encoding {fraction * 100:.0f}%" if fraction is not None else "Encoding"), "now"
     if job.status == "held":
@@ -600,6 +605,76 @@ def fmt_speed(bps: float | None) -> str:
 
 # --------------------------------------------------------------------------- widgets
 
+class PopMark(QWidget):
+    """A question mark that pops in, stays a moment and pops out again, over and over, so it isn't overlooked.
+    It keeps its place when it is out, so nothing beside it moves."""
+
+    clicked = Signal()
+    IN, STAY, OUT, GONE = 0.35, 1.4, 0.25, 0.6       # seconds
+
+    def __init__(self, size: int = 32, parent=None):
+        from PySide6.QtCore import QTimer
+        super().__init__(parent)
+        self.setFixedSize(size, size)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAccessibleName("Something is in your notes")
+        self.scale, self._start = 1.0, 0.0
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self._tick)
+
+    def showEvent(self, event):
+        self._start = time.monotonic()
+        self._tick()
+        super().showEvent(event)
+
+    def hideEvent(self, event):
+        self._timer.stop()
+        super().hideEvent(event)
+
+    def at(self, seconds: float) -> tuple[float, float]:
+        """(how big it is, 0 to a little over 1; seconds until it must be drawn again)."""
+        t = seconds % (self.IN + self.STAY + self.OUT + self.GONE)
+        if t < self.IN:
+            x = t / self.IN - 1
+            return max(1 + 2.7 * x ** 3 + 1.7 * x ** 2, 0.0), 0.03       # a little too big, then back
+        t -= self.IN
+        if t < self.STAY:
+            return 1.0, self.STAY - t
+        t -= self.STAY
+        if t < self.OUT:
+            return 1 - t / self.OUT, 0.03
+        return 0.0, self.GONE - (t - self.OUT)
+
+    def _tick(self) -> None:
+        self.scale, wait = self.at(time.monotonic() - self._start)
+        self._timer.start(max(int(wait * 1000), 10))
+        self.update()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
+
+    def paintEvent(self, _event):
+        if self.scale <= 0:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.translate(self.width() / 2, self.height() / 2)
+        p.scale(self.scale, self.scale)
+        r = self.width() / 2 * 0.86                       # room for the moment it is a little too big
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(MARK_C))
+        p.drawEllipse(QRectF(-r, -r, 2 * r, 2 * r))
+        f = p.font()
+        f.setPixelSize(int(r * 1.5))
+        f.setBold(True)
+        p.setFont(f)
+        p.setPen(QColor("#1b1b1b"))
+        p.drawText(QRectF(-r, -r, 2 * r, 2 * r), Qt.AlignCenter, "?")
+        p.end()
+
+
 class SpinningDisc(QWidget):
     """A live disc beside the Disc box: it turns while the drive reads the disc (scan and rip), stands
     still when a disc is in but not being read, and is a faint outline when the drive is empty."""
@@ -701,8 +776,10 @@ def disc_progress(rows, rip_fraction: float = 0.0, enc_fraction: float | None = 
             parts.append(0.5 + 0.5 * (enc_fraction or 0.0))
         elif status.startswith("Ripping"):
             parts.append(0.5 * min(max(rip_fraction, 0.0), 1.0))
-        elif status.startswith("Ripped"):
+        elif status.startswith(("Ripped", "Getting ready")):
             parts.append(0.5)
+        elif state == "now":                         # encoded: being checked or moved
+            parts.append(0.99)
         else:
             parts.append(0.0)
     return sum(parts) / len(parts) if parts else None

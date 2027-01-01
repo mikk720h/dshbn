@@ -61,6 +61,19 @@ def pgs_part(path: Path, numbers: list[int], start: float, end: float) -> dict[i
     return _quietly(path, lambda f: _by_time(_Mkv(f, numbers), start, end))
 
 
+def times(path: Path, numbers: list[int]) -> dict[int, list[float]] | None:
+    """{track number: when each of its subtitles is shown (s)} from the index alone, whatever kind they are. None when
+    the index doesn't list every one of these tracks (a rip, or an empty track): the file has to be read then."""
+    def read(f):
+        out: dict[int, set] = {n: set() for n in numbers}
+        m = _Mkv(f, [])
+        for when, track, _, off in m.cues:
+            if track in out and off is not None:
+                out[track].add(when)
+        return {n: [m.seconds(t) for t in sorted(ts)] for n, ts in out.items()} if all(out.values()) else None
+    return _quietly(path, read)
+
+
 def _quietly(path: Path, read):
     try:
         with open(path, "rb", buffering=0) as f:

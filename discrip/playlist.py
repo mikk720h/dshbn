@@ -231,7 +231,7 @@ _COUNTED: dict[tuple, list[SubTrack] | None] = {}
 
 def count_subtitles(mkvmerge: Tool, src: Path) -> list[SubTrack] | None:
     """Every subtitle track of src with its number of lines; None when they can't be counted.
-    Reads the whole file once; asking again about the same, unchanged file costs nothing (a DVD
+    A finished encode is counted by its index, in a moment. Otherwise the whole file is read once; asking again about the same, unchanged file costs nothing (a DVD
     title is counted for empty tracks and for mislabelled ones: one pass serves both)."""
     import json
     try:
@@ -243,10 +243,16 @@ def count_subtitles(mkvmerge: Tool, src: Path) -> list[SubTrack] | None:
         return _COUNTED[key]
     r = proc.capture(mkvmerge.cmd("-J", src))
     info = json.loads(r.stdout or "{}")
-    subs = [(t["id"], (t.get("properties") or {}).get("language") or "und", t.get("codec") or "")
-            for t in info.get("tracks") or [] if t.get("type") == "subtitles"]
+    tracks = [t for t in info.get("tracks") or [] if t.get("type") == "subtitles"]
+    subs = [(t["id"], (t.get("properties") or {}).get("language") or "und", t.get("codec") or "") for t in tracks]
+    from discrip import mkvsubs
+    numbers = [(t.get("properties") or {}).get("number") for t in tracks]
+    listed = mkvsubs.times(Path(src), numbers) if numbers and all(numbers) else None
     result: list[SubTrack] | None = []
-    if subs:
+    if listed:
+        result = [SubTrack(tid, lang, len(at), codec, n, at[len(at) // 10])
+                  for n, ((tid, lang, codec), at) in enumerate(zip(subs, (listed[i] for i in numbers)), 1)]
+    elif subs:
         with tempfile.TemporaryDirectory(prefix="discrip-") as tmp:
             outs = {tid: Path(tmp) / f"t{tid}.txt" for tid, _, _ in subs}
             r = proc.capture(mkvextract_tool(mkvmerge).cmd(src, "timestamps_v2",

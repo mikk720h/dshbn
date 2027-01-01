@@ -250,6 +250,7 @@ class BehaviorConfig:
     shortest_first: bool = False         # the queue encodes the shortest first, not in the order it is listed
     sound_when_done: bool = True         # a sound when a disc is ripped (time to swap) or a rip fails
     done_sound: str = ""                 # your own .wav for "disc done" (blank = DiscRip's, "windows" = Windows' sound)
+    done_volume: int = 75                # how loud it is played, 0-100, whatever the file's own volume (sounds.py)
     theme: str = "auto"                  # auto (follow Windows) | light | dark
     server_link: str = ""                # your server's address: a button on the main page (blank = none)
     server_films: str = ""               # the films' folder on your server, only looked at (serverfilms.py)
@@ -593,6 +594,7 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         shortest_first=s.bool("shortest_first", False),
         sound_when_done=s.bool("sound_when_done", True),
         done_sound=s.str("done_sound"),
+        done_volume=min(max(s.int("done_volume", 75), 0), 100),
         theme=s.choice("theme", "auto", ("auto", "light", "dark")),
         server_link=s.str("server_link").strip(),
         server_films=s.str("server_films").strip(),
