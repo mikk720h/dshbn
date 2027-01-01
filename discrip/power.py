@@ -62,6 +62,32 @@ class keep_awake:
         return False
 
 
+# what Windows says when it asks (WM_QUERYENDSESSION's lParam)
+CLOSE_APP, CRITICAL, LOGOFF = 0x1, 0x40000000, 0x80000000
+JUST_NOW = 120                 # seconds: somebody used the PC this recently, so the shutdown was asked for by hand
+
+
+def asked_first() -> None:
+    """Have Windows ask DiscRip before the other programs when it shuts down. HandBrake and MakeMKV run without a
+    window, so they aren't asked but closed at their turn: DiscRip has to say "not now" before that."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+    try:
+        ctypes.windll.kernel32.SetProcessShutdownParameters(0x3FF, 0)
+    except (AttributeError, OSError) as exc:
+        log.debug("Windows doesn't ask DiscRip first: %s", exc)
+
+
+def shutdown_by_hand(flags: int) -> bool:
+    """Did somebody at the PC ask for this shutdown? Not when they only sign out, when an installer wants DiscRip
+    closed, or when nobody is there (Windows restarting for an update)."""
+    if flags & (CLOSE_APP | LOGOFF):
+        return False
+    idle = idle_seconds()
+    return idle is None or idle < JUST_NOW
+
+
 class RestartGuard:
     """Windows asks every program before it restarts or shuts down. While DiscRip works it answers "not
     now", and Windows shows the reason. A restart that is forced (some Windows updates) or a "Restart

@@ -6,6 +6,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+from tests import POWER_CALLS
 from tests.test_window_fit import HAVE_QT, WindowFitTests as _Base
 
 if HAVE_QT:
@@ -156,6 +157,73 @@ class WindowIdeasTests(_Base):
         win._hold_windows()
         self.assertFalse(win._restart_guard.active)
         win.worker = real
+
+    def asked(self, win, flags=0, idle=1.0):
+        """Windows asks to shut down: what DiscRip answers, once it has had a moment."""
+        with mock.patch.object(power, "idle_seconds", return_value=idle):
+            said_no = win._windows_asks(flags)
+        self.app.processEvents()
+        return said_no
+
+    def working(self):
+        win = self.open()
+        self.busy = True
+        patch = mock.patch.object(type(win.worker), "busy", property(lambda w: self.busy))
+        patch.start()
+        self.addCleanup(patch.stop)
+        return win
+
+    def test_shutdown_is_refused_and_done_later(self):
+        POWER_CALLS.clear()
+        win = self.working()
+        self.assertTrue(self.asked(win))
+        self.assertTrue(win.shutdown_box.isChecked())
+        win.refresh_queue()
+        self.assertEqual(POWER_CALLS, [])                    # still encoding
+        self.busy = False
+        win.refresh_queue()
+        self.assertEqual(len(POWER_CALLS), 1)                # done: DiscRip shuts the PC down
+        self.assertFalse(self.asked(win))                    # and doesn't stop its own shutdown
+        self.busy = True                               # new work during the countdown
+        win.refresh_queue()
+        self.assertEqual(len(POWER_CALLS), 2)                # the countdown is stopped ...
+        self.assertTrue(win.shutdown_box.isChecked())        # ... and comes back later
+        win.shutdown_box.setChecked(False)
+
+    def test_nothing_to_finish_lets_windows_go(self):
+        win = self.open()
+        self.assertFalse(self.asked(win))
+        self.assertFalse(win.shutdown_box.isChecked())
+
+    def test_refused_without_a_shutdown_later(self):
+        win = self.working()
+        for flags, idle in ((power.LOGOFF, 1.0), (power.CLOSE_APP, 1.0), (0, 3600.0)):     # the last: an update at night
+            self.assertTrue(self.asked(win, flags, idle))
+            self.assertFalse(win.shutdown_box.isChecked())
+        self.assertFalse(self.asked(win, power.CRITICAL))    # "Shut down anyway"
+
+    def test_waiting_encodes_hold_the_shutdown_but_not_without_the_library(self):
+        j = job("Alien")
+        win = self.with_jobs(j)
+        win.worker.stop()
+        j.status, j.away = PENDING, False
+        self.assertIn("encoding", win._working_on())
+        j.away = True
+        self.assertEqual(win._working_on(), "")
+
+    def test_shutdown_windows_did_not_take_is_tried_again(self):
+        win = self.working()
+        self.asked(win)
+        self.busy = False
+        with mock.patch.object(power, "schedule_shutdown", return_value=False) as ask:
+            win.refresh_queue()
+            win.refresh_queue()
+            self.assertEqual(ask.call_count, 1)              # not every two seconds
+            self.assertTrue(win.shutdown_box.isChecked())
+            win._shutdown_again = 0.0
+            win.refresh_queue()
+            self.assertEqual(ask.call_count, 2)
+        win.shutdown_box.setChecked(False)
 
 
 for _name in [n for n in dir(_Base) if n.startswith("test_")]:      # the base class's own tests run in its module
