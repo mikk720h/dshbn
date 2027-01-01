@@ -88,15 +88,42 @@ class ShowFilmTests(Base):
         new, note = Path(job.dst), Path(job.dst).with_suffix(".nfo")
         self.assertEqual((new.read_bytes(), old.parent.exists(), job.kind), (b"film", False, "showfilm"))
         self.assertIn("<airsbefore_episode>3<", note.read_text("utf-8"))
-        showfilm.put_in_show(self.cfg, self.queue, job, Place(SHOW, SEASON, 1))       # another place, the same file
+        showfilm.put_in_show(self.cfg, self.queue, job, Place(SHOW, AFTER, 1, 1))     # another place, the same file
         self.assertEqual(Path(job.dst), new)
-        self.assertIn("<airsafter_season>1<", note.read_text("utf-8"))
+        self.assertIn("<airsbefore_episode>2<", note.read_text("utf-8"))
         ask = opensubs.what_to_ask(new, job.kind)
         self.assertEqual(ask, {"query": "star wars - the clone wars", "year": 2008, "type": "movie"})
         undo_rename(self.queue, job)
         self.assertEqual((Path(job.dst), job.kind, job.place, old.read_bytes()), (old, "movie", {}, b"film"))
         self.assertFalse(note.exists())
         self.assertTrue((self.folder / "S0.E1 ∙ Special.mkv").is_file())
+
+    def test_last_in_a_season_is_the_next_episode(self):
+        job = self.film()
+        old, last = Path(job.dst), Place(SHOW, SEASON, 2)
+        showfilm.put_in_show(self.cfg, self.queue, job, last)
+        new = Path(job.dst)
+        self.assertEqual((new.parent, new.name), (self.folder, "S2.E3 ∙ Star Wars - The Clone Wars.mkv"))
+        self.assertFalse(new.with_suffix(".nfo").exists())
+        showfilm.put_in_show(self.cfg, self.queue, job, last)                         # the same again: nothing moves
+        self.assertEqual(Path(job.dst), new)
+        self.assertEqual(opensubs.what_to_ask(new, job.kind), {"query": "star wars - the clone wars", "type": "movie"})
+        rename_job(self.queue, job, "S2.E3 ∙ The Film")
+        with self.assertRaises(ValueError):
+            rename_job(self.queue, job, "S0.E3 ∙ The Film")
+        showfilm.put_in_show(self.cfg, self.queue, job, Place(SHOW, START, 1))        # and to a place in between
+        self.assertEqual(Path(job.dst).name, "S0.E101 ∙ The Film.mkv")
+        self.assertTrue(Path(job.dst).with_suffix(".nfo").is_file())
+        showfilm.put_in_show(self.cfg, self.queue, job, last)
+        self.assertEqual(sorted(p.name for p in self.folder.glob("*.nfo")), [])
+        self.assertFalse(old.exists())
+
+    def test_the_number_leaves_room_for_episodes_still_to_be_ripped(self):
+        from discrip import series
+        s = series.Session(SHOW, 2)
+        s.episode_titles = {str(n): "x" for n in range(1, 14)}
+        with mock.patch.object(series.SessionStore, "all", lambda _: [s, series.Session("Lost", 2, 99)]):
+            self.assertEqual(showfilm.free_number(self.cfg, self.queue, Place(SHOW, SEASON, 2)), (2, 14))
 
     def test_renaming_it(self):
         job = self.film()
@@ -156,12 +183,12 @@ class WindowTests(Base):
         d = ShowPlaceDialog(self.cfg, self.queue, FILM)
         self.assertEqual(d.show_box.currentText(), SHOW)
         self.assertEqual([d.where_box.itemText(i) for i in range(d.where_box.count())],
-                         ["First, before everything else", "After S1.E1 ∙ Ambush", "After S1.E2 ∙ Rising", "Last in season 1",
-                          "After S2.E1-E2 ∙ Two", "Last in season 2 (the end of the show)"])
+                         ["First, before everything else", "After S1.E1 ∙ Ambush", "After S1.E2 ∙ Rising", "Last in season 1, as S1.E3",
+                          "After S2.E1-E2 ∙ Two", "Last in season 2, as S2.E3 (the end of the show)"])
         d.where_box.setCurrentIndex(2)
         self.assertEqual(d.answer(), Place(SHOW, AFTER, 1, 2))
         again = ShowPlaceDialog(self.cfg, self.queue, FILM, Place(SHOW, SEASON, 1))
-        self.assertEqual(again.where_box.currentText(), "Last in season 1")
+        self.assertEqual(again.where_box.currentText(), "Last in season 1, as S1.E3")
         d.show_box.setCurrentText("Nothing Like It")              # no episodes known: type the numbers
         d.season.setValue(3)
         d.episode.setValue(4)

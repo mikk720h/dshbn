@@ -2,7 +2,9 @@
 
 Jellyfin is told it is a special of the show (season 0) with a place among the episodes, in a small .nfo file beside
 it. It then shows the film in that place in the season, and "next up" goes through it (tried in Jellyfin 12.4). No
-episode gets another number. The numbers start at 101, so they never meet a special the show has on TMDB."""
+episode gets another number. The numbers start at 101, so they never meet a special the show has on TMDB.
+
+A film that comes last in a season is simply its next episode (S5.E14): then it needs no note."""
 
 from __future__ import annotations
 
@@ -97,20 +99,33 @@ def shows(cfg, queue) -> list[str]:
     return sorted(names, key=str.casefold)
 
 
-def destination(cfg, queue, film: str, place: Place, ext: str, ids=()) -> Path:
-    """The film's file in the show's folder (or its Season 00), with the next free number."""
-    folder = series.season_dir(cfg, place.show, 0, *ids)
-    taken = set(series.library_episodes(cfg, place.show, 0, *ids))
+def free_number(cfg, queue, place: Place, ids=()) -> tuple[int, int]:
+    """(season, episode) for the film: the one after the season's last episode, or the next free special from 101. Also
+    after the episodes the season has but that aren't ripped yet, as far as DiscRip knows its length."""
+    season = place.season if place.where == SEASON else 0
+    folder = series.season_dir(cfg, place.show, season, *ids)
+    taken = set(series.library_episodes(cfg, place.show, season, *ids))
     for j in queue.jobs if queue else []:
         code = series.file_episodes(Path(j.dst).name)
-        if code and not code[0] and Path(j.dst).parent == folder:
+        if code and code[0] == season and Path(j.dst).parent == folder:
             taken.update(code[1])
-    taken.update(n for season, n in on_server(cfg, place.show) or [] if not season)
+    taken.update(n for s, n in on_server(cfg, place.show) or [] if s == season)
+    if season:
+        taken.update(series.season_length(s) for s in series.SessionStore(cfg.state_dir).all()
+                     if s.season == season and series.same_show(s.show, place.show))
+        return season, max(taken, default=0) + 1
     number = FIRST_NUMBER
     while number in taken:
         number += 1
+    return 0, number
+
+
+def destination(cfg, queue, film: str, place: Place, ext: str, ids=()) -> Path:
+    """The film's file in the show's folder (or its season's), with its number."""
+    season, number = free_number(cfg, queue, place, ids)
     title = movie_name(cfg.behavior.naming, override=film)[1]
-    return folder / f"{safe_name(series.episode_name(cfg.series.naming, place.show, 0, number, title))}.{ext.lstrip('.')}"
+    name = series.episode_name(cfg.series.naming, place.show, season, number, title)
+    return series.season_dir(cfg, place.show, season, *ids) / f"{safe_name(name)}.{ext.lstrip('.')}"
 
 
 def _nfo(path: Path) -> Path:
@@ -128,7 +143,7 @@ def nfo_text(film: str, place: Place, number: int) -> str:
 def write_note(job, path: Path) -> None:
     """The .nfo for the film at `path`. Never raises: without it the film is only a special."""
     code = series.file_episodes(path.name)
-    if not job.place or not code:
+    if not job.place or not code or code[0]:              # an ordinary episode number says it all
         return
     try:
         long_path(path.parent).mkdir(parents=True, exist_ok=True)
@@ -166,8 +181,10 @@ def put_in_show(cfg, queue, job, place: Place, ids=()) -> str:
     if not can_place(job):
         raise ValueError("This film can't be put in a show right now")
     old, was, label = Path(job.dst), job.kind, job.label
-    if was == KIND and series.show_dir(cfg, place.show, *ids) in old.parents:
-        new = old                                                # another place in the same show
+    code = series.file_episodes(old.name)
+    if was == KIND and code and code[0] == (place.season if place.where == SEASON else 0) \
+            and series.show_dir(cfg, place.show, *ids) in old.parents:
+        new = old                                                # its number still fits the place
     else:
         new = destination(cfg, queue, strip_id(label), place, old.suffix, ids)
         said = jobqueue.move_output(queue, job, new, cleanup_levels=1)

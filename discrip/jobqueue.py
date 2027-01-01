@@ -463,9 +463,9 @@ def rename_job(queue: EncodeQueue, job: Job, new_name: str) -> str:
     label, new = job.label, folder / f"{new_name}{old.suffix}"
     if job.place:                                 # "S0.E101 ∙ The Clone Wars": the film is called what follows the number
         from discrip.retitle import parse
-        code = parse(new_name)
-        if code is None or code[0]:
-            raise ValueError(f'Keep the number in front, as in "{old.stem}": Jellyfin needs it')
+        code, had = parse(new_name), parse(old.stem)
+        if code is None or had and code[0] != had[0]:
+            raise ValueError(f'Keep the number in front, as in "{old.stem}": Jellyfin goes by it')
         m = re.search(r" \(\d{4}\)$", label)
         year = m[0] if m and not re.search(r"\(\d{4}\)$", code[3]) else ""
         said = move_output(queue, job, new, label=(code[3] + year if code[3] else label), cleanup_levels=0)

@@ -310,8 +310,8 @@ class ShowPlaceDialog(QDialog):
         self.setWindowTitle("A movie in a show")
         self.setMinimumWidth(560)
         lay = QVBoxLayout(self)
-        top = QLabel(f"<b>{escape(film)}</b><br>Jellyfin plays it in this place among the episodes. The episodes keep "
-                     "their numbers.")
+        top = QLabel(f"<b>{escape(film)}</b><br>Jellyfin plays it in this place among the episodes, and they keep their "
+                     "numbers. A movie that comes last gets the next episode number.")
         top.setWordWrap(True)
         lay.addWidget(top)
         form = QFormLayout()
@@ -378,7 +378,9 @@ class ShowPlaceDialog(QDialog):
             for (season, n), name in eps.items():
                 if season == s:
                     box.addItem(f"After {name}", [showfilm.AFTER, s, n])
-            box.addItem(f"Last in season {s}" + (" (the end of the show)" if s == seasons[-1] else ""), [showfilm.SEASON, s, 1])
+            n = showfilm.free_number(self.cfg, self.queue, showfilm.Place(show, showfilm.SEASON, s))[1]
+            box.addItem(f"Last in season {s}, as S{s}.E{n}" + (" (the end of the show)" if s == seasons[-1] else ""),
+                        [showfilm.SEASON, s, 1])
 
     def _ok(self):
         if self.answer() is None:
