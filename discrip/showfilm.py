@@ -1,22 +1,19 @@
 """A film that belongs in a show: The Clone Wars' film is the third thing to watch, between two episodes.
 
-The film stays among the films. The show's folder gets the same file under a second name (a hard link, which takes no
-space; a copy where the drive can't do that), as a special of the show (season 0), with a small .nfo file that says where
-among the episodes it goes. Jellyfin shows it there, and "next up" goes through it (tried in Jellyfin 12.4). No episode
-gets another number. The numbers start at 101, so they never meet a special the show has on TMDB."""
+The film stays among the films. Here DiscRip only remembers its place. On your server, after you moved both, the show's
+folder gets the same file under a second name (showlinks.py), as a special of the show (season 0), with a small .nfo file
+that says where among the episodes it goes. Jellyfin shows it there, and "next up" goes through it (tried in Jellyfin
+12.4). No episode gets another number. The numbers start at 101, so they never meet a special the show has on TMDB."""
 
 from __future__ import annotations
 
-import os
-import shutil
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from xml.sax.saxutils import escape
 
 from discrip import jobqueue, series
 from discrip.logsetup import log
-from discrip.naming import long_path, movie_name, safe_name, strip_id
-from discrip.step import Step, copy
+from discrip.naming import movie_name, strip_id
 
 KIND = "showfilm"                 # the type in Add files; in the queue it is a film with a `place`
 FIRST_NUMBER = 101
@@ -56,12 +53,6 @@ def on_server(cfg, show: str) -> list[tuple[int, int]] | None:
     return sorted((int(s), int(n)) for m in mine for s, numbers in m["seasons"].items() for n in numbers) if mine else None
 
 
-def folder_ids(cfg, show: str) -> tuple:
-    """(year, TMDB id, IMDb id) for the folder of a show that has none here. One on your server keeps its name as it is."""
-    from discrip.addfiles import _show_ids
-    return () if on_server(cfg, show) is not None else _show_ids(cfg, show, 1)
-
-
 def episodes(cfg, queue, show: str) -> dict[tuple[int, int], str]:
     """{(season, episode): name} of a show, from its folder, the queue and your server, in order. Without season 0. A file with two
     episodes counts as its last one: the film can't be put in the middle of it."""
@@ -99,23 +90,6 @@ def shows(cfg, queue) -> list[str]:
     return sorted(names, key=str.casefold)
 
 
-def second_name(cfg, queue, film: str, place: Place, ids=()) -> Path:
-    """The film's name in the show's folder (or its Season 00), with the next free number and without its ending."""
-    folder = series.season_dir(cfg, place.show, 0, *ids)
-    taken = set(series.library_episodes(cfg, place.show, 0, *ids))
-    for j in queue.jobs if queue else []:
-        for p in (Path(j.dst), Path(j.in_show)):
-            code = series.file_episodes(p.name)
-            if code and not code[0] and p.parent == folder:
-                taken.update(code[1])
-    taken.update(n for s, n in on_server(cfg, place.show) or [] if not s)
-    number = FIRST_NUMBER
-    while number in taken:
-        number += 1
-    title = movie_name(cfg.behavior.naming, override=film)[1]
-    return folder / safe_name(series.episode_name(cfg.series.naming, place.show, 0, number, title))
-
-
 def _beside(name: str, end: str) -> Path:
     """`name` with an ending (with_suffix would cut a title with a dot in it)."""
     return Path(name + end)
@@ -137,60 +111,6 @@ def _ours(name: str) -> bool:
         return False
 
 
-def _same(a: Path, b: Path) -> bool:
-    try:
-        x, y = a.stat(), b.stat()
-    except OSError:
-        return False
-    return x.st_size == y.st_size and abs(x.st_mtime - y.st_mtime) < 3
-
-
-def _second(job, src: Path, dst: Path) -> None:
-    """The same file under a second name: a link, or a copy on a drive without them."""
-    if _same(src, dst):
-        return
-    part = long_path(dst.with_name(dst.name + ".part"))         # Jellyfin never sees half a file
-    part.unlink(missing_ok=True)
-    try:
-        try:
-            os.link(long_path(src), part)
-        except OSError as exc:
-            log.info("%s can't be linked in the show's folder (%s): it is copied, which takes its space once more", src.name, exc)
-            step = Step("Copying the movie to the show", src.stat().st_size)
-            if job.status == jobqueue.RUNNING:
-                job.step = step
-            copy(src, part, step)
-            shutil.copystat(src, part)
-        os.replace(part, long_path(dst))
-    finally:
-        part.unlink(missing_ok=True)
-
-
-def sync(job) -> None:
-    """The film is encoded (or changed, or renamed): what the show's folder has of it is made to fit. Raises OSError."""
-    film = Path(job.dst)
-    if not (job.place and job.in_show and film.is_file()):
-        return
-    target = _beside(job.in_show, film.suffix)
-    if target.exists() and not _ours(job.in_show):
-        raise OSError(f"{target.name} is in the show's folder already")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    number = series.file_episodes(target.name)[1][0]
-    _beside(job.in_show, ".nfo").write_text(nfo_text(job.label, Place(**job.place), number), encoding="utf-8")   # first
-    _second(job, film, target)
-    for p in film.parent.iterdir():                            # its subtitle files too
-        if p.suffix.lower() in jobqueue.SUBTITLE_EXTS and p.name.startswith(film.stem + "."):
-            _second(job, p, _beside(job.in_show, p.name[len(film.stem):]))
-
-
-def sync_quietly(job) -> None:
-    """sync(), where nobody is there to tell: the film itself is fine without it."""
-    try:
-        sync(job)
-    except OSError as exc:
-        log.warning("%s isn't in the show's folder: %s", job.label, exc)
-
-
 def _clear(name: str) -> None:
     """What DiscRip put in the show's folder for a film goes; the film itself has its own name."""
     if not name or not _ours(name):
@@ -207,25 +127,47 @@ def can_place(job) -> bool:
     return job.kind == "movie" and job.status != jobqueue.RUNNING and not (job.part or job.stage or job.review)
 
 
-def put_in_show(cfg, queue, job, place: Place, ids=()) -> str:
-    """A film in the queue is part of a show from now on; an encoded one is put in the show's folder at once."""
+def remember(state_dir, job) -> None:
+    """Keep where this film goes, for when it is on your server; the film may be gone from the queue by then."""
+    from discrip import showlinks
+    from discrip.library import _name_year
+    place = Place(**job.place)
+    show, show_year = _name_year(place.show)
+    showlinks.remember(state_dir, *_name_year(job.label), place.show, place, show_year)
+
+
+def forget(state_dir, label: str, place: dict) -> None:
+    from discrip import showlinks
+    from discrip.library import _name_year
+    showlinks.forget(state_dir, *_name_year(label), place["show"])
+
+
+def remember_quietly(state_dir, job, old_label: str = "") -> None:
+    """An encoded or renamed film; nobody is there to tell."""
+    try:
+        if old_label and old_label != job.label:
+            forget(state_dir, old_label, job.place)
+        remember(state_dir, job)
+    except OSError as exc:
+        log.warning("The place of %s in %s wasn't kept: %s", job.label, job.place.get("show"), exc)
+
+
+def put_in_show(cfg, queue, job, place: Place) -> str:
+    """A film in the queue is part of a show from now on."""
     if not can_place(job):
         raise ValueError("This film can't be put in a show right now")
-    folder = series.show_dir(cfg, place.show, *ids)
-    if not job.in_show or folder not in Path(job.in_show).parents:
-        name = second_name(cfg, queue, strip_id(job.label), place, ids)
-        _clear(job.in_show)
-        queue.update(job, in_show=str(name))
+    take_out(cfg, queue, job)
     queue.update(job, place=asdict(place))
-    if job.status == jobqueue.DONE:
-        sync(job)
-    return f"{job.label}: it is watched {place.text()} ({job.in_show})"
+    remember(cfg.state_dir, job)
+    return f"{job.label}: it is watched {place.text()}, once it is linked on your server"
 
 
-def take_out(queue, job) -> str:
-    """Only a film again. What is in the show's folder goes, but never when the film itself isn't there."""
+def take_out(cfg, queue, job) -> str:
+    """Only a film again. A second name an earlier DiscRip (0.8.8.3) made here goes, but never when the film itself isn't there."""
     if job.status == jobqueue.DONE and _ours(job.in_show) and not Path(job.dst).is_file():
         raise ValueError(f"The movie isn't where DiscRip put it ({job.dst}), so the one in the show is left alone")
     _clear(job.in_show)
+    if job.place:
+        forget(cfg.state_dir, job.label, job.place)
     queue.update(job, place={}, in_show="")
     return f"{job.label}: it isn't part of the show any more"

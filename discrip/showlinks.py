@@ -1,0 +1,580 @@
+"""Films that belong in a show: which of yours do, what you answered, and the link on your server.
+
+DiscRip only remembers the place (show_films.json) until both the film and the show are in your server's folders. When
+you press the button, the show's folder there gets the film's file under a second name: a hard link, which takes no
+space. A link made before the files are moved would become a second full file, so none is made before, and when a link
+can't be made it is never a copy instead."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+import unicodedata
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from discrip import series
+from discrip.logsetup import log
+from discrip.naming import long_path, safe_name, strip_id
+from discrip.showfilm import AFTER, FIRST_NUMBER, MARK, SEASON, START, Place, nfo_text
+
+FILE = "show_films.json"
+VIDEO = {".mkv", ".mp4", ".m4v"}
+SUBTITLES = {".srt", ".ass", ".ssa", ".sub", ".idx", ".sup", ".vtt"}
+BIG = 100 * 1024 ** 2              # smaller files are never looked at as copies of a film
+BLOCK = 4 * 1024 ** 2
+VOTES = 20                         # a film TMDB's users hardly know isn't asked about
+_lock = threading.RLock()
+
+# Films whose name doesn't say which show they are from, or whose place isn't told by the dates:
+# (film, its year, show, the show's year, where, season)
+KNOWN = (
+    ("Serenity", 2005, "Firefly", 2002, SEASON, 1),
+    ("Batman: Mask of the Phantasm", 1993, "Batman: The Animated Series", 1992, SEASON, 1),
+    ("Batman & Mr. Freeze: SubZero", 1998, "Batman: The Animated Series", 1992, SEASON, 4),
+    ("Batman: Mystery of the Batwoman", 2003, "The New Batman Adventures", 1997, SEASON, 2),
+    ("Prescription: Murder", 1968, "Columbo", 1971, START, 1),
+    ("Ransom for a Dead Man", 1971, "Columbo", 1971, START, 1),
+    ("Oskar og Josefine", 2005, "Jesus & Josefine", 2003, SEASON, 1),
+    *((f"Star Trek: {name}", year, show, 1966, SEASON, 3) for show in ("Star Trek", "Star Trek: The Original Series")
+      for name, year in (("The Motion Picture", 1979), ("The Wrath of Khan", 1982), ("The Search for Spock", 1984),
+                         ("The Voyage Home", 1986), ("The Final Frontier", 1989), ("The Undiscovered Country", 1991))),
+    *((f"Star Trek: {name}", year, "Star Trek: The Next Generation", 1987, SEASON, 7)
+      for name, year in (("Generations", 1994), ("First Contact", 1996), ("Insurrection", 1998), ("Nemesis", 2002))),
+)
+ROMAN = {"ii", "iii", "iv", "v", "vi"}
+
+
+# --------------------------------------------------------------------------- what you answered
+
+def load(state_dir) -> list[dict]:
+    """[{"film", "year", "show", "show_year", "place": {…} or None for "not in the show"}]"""
+    try:
+        data = json.loads((Path(state_dir) / FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [a for a in data if isinstance(a, dict) and a.get("film") and a.get("show")] if isinstance(data, list) else []
+
+
+def _save(state_dir, answers: list[dict]) -> None:
+    path = Path(state_dir) / FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(answers, indent=1, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _pair(film: str, year, show: str) -> tuple:
+    return " ".join(words(film)), year, " ".join(words(show))
+
+
+def _about(answer: dict) -> tuple:
+    return _pair(answer["film"], answer.get("year"), answer["show"])
+
+
+def remember(state_dir, film: str, year: int | None, show: str, place: Place | None, show_year: int | None = None) -> None:
+    """Your answer for a film and a show: its place, or None for "not in the show". Raises OSError."""
+    with _lock:
+        mine = _pair(film, year, show)
+        _save(state_dir, [a for a in load(state_dir) if _about(a) != mine] + [
+            {"film": film, "year": year, "show": show, "show_year": show_year, "place": asdict(place) if place else None}])
+
+
+def forget(state_dir, film: str, year: int | None, show: str) -> None:
+    with _lock:
+        old = load(state_dir)
+        left = [a for a in old if _about(a) != _pair(film, year, show)]
+        if len(left) != len(old):
+            _save(state_dir, left)
+
+
+# --------------------------------------------------------------------------- which films belong to which show
+
+def words(name: str) -> list[str]:
+    plain = unicodedata.normalize("NFKD", strip_id(name).casefold().replace("&", " and "))
+    plain = "".join(c for c in plain if not unicodedata.combining(c)).replace("'", "").replace("’", "")
+    found = ["and" if w == "og" else w for w in re.findall(r"\w+", plain)]
+    return found[1:] if found[:1] == ["the"] and len(found) > 1 else found
+
+
+def _plain(name: str) -> tuple:
+    """Star Trek II: The Wrath of Khan is also called Star Trek: The Wrath of Khan (the year tells sequels apart)."""
+    return tuple(w for w in words(name) if w not in ROMAN)
+
+
+def left_alone(name: str) -> bool:
+    """A show put in an order of your own ("chronological order") is never offered and never touched."""
+    return "chronological" in name.casefold()
+
+
+def _names(item: dict) -> list[str]:
+    return [n for n in (item["name"], item.get("original")) if n]
+
+
+def _by_name(show: str, film: str) -> int:
+    """How many words of the film's name are the show's name (0: it isn't one of the show's, by its name)."""
+    s, f = words(show), words(film)
+    if not s or len(s) > len(f):
+        return 0
+    if len(s) > 1:
+        return len(s) if any(f[i:i + len(s)] == s for i in range(len(f) - len(s) + 1)) else 0
+    if f[0] != s[0]:                                     # one word: "24: Redemption", not "24 Hour Party People"
+        return 0
+    rest = re.sub(r"^\W*(the\s+)?\w+", "", film.strip(), count=1, flags=re.I)
+    return 1 if len(f) == 1 or f[1] in ("movie", "film") or f[1].isdigit() or re.match(r"\s*[:∙]|\s+[-–]\s", rest) else 0
+
+
+def _known(film: dict, show: dict) -> tuple | None:
+    for name, year, its_show, show_year, where, season in KNOWN:
+        if film.get("year") and abs(film["year"] - year) > 1 or show.get("year") and abs(show["year"] - show_year) > 1:
+            continue
+        ours = [_plain(n) for n in _names(film)]
+        if _plain(name) in ours and any(words(n) == words(its_show) for n in _names(show)):
+            return where, season
+    return None
+
+
+def _inside(film: dict, show: dict) -> bool:
+    """The show has a file as long as the film, to the second: you put the film in it already."""
+    return bool(film.get("seconds")) and any(abs(film["seconds"] - n) <= 1 for n in show.get("long") or [])
+
+
+def pairs(films: list[dict], shows: list[dict]) -> list[tuple[dict, dict]]:
+    """(film, show) for every film that belongs to one of the shows, by the known ones and by name. Batman Beyond's film
+    isn't Batman's, and a film from before a show isn't from it."""
+    shows = [s for s in shows if not left_alone(s["name"])]
+    out = []
+    for film in films:
+        known = [s for s in shows if _known(film, s)]
+        if not known:
+            fits = [(max(_by_name(a, b) for a in _names(s) for b in _names(film)), s) for s in shows
+                    if not (film.get("year") and s.get("year") and film["year"] < s["year"] - 1)]
+            best = max((n for n, _ in fits), default=0)
+            known = [s for n, s in fits if n and n == best]
+            newest = max((s.get("year") or 0 for s in known), default=0)      # Battlestar Galactica: the one of its time
+            known = [s for s in known if (s.get("year") or 0) == newest]
+        out += [(film, s) for s in known if not _inside(film, s)]
+    return out
+
+
+@dataclass
+class Found:
+    """A film that may belong in a show, and your answer if you gave one."""
+    film: str
+    year: int | None
+    show: str
+    show_year: int | None
+    place: Place                           # where it is supposed to be
+    sure: bool = False                     # the place is known or told by the dates, not only "last"
+    seasons: list[int] = field(default_factory=list)
+    answer: Place | None = None
+    answered: bool = False
+    missing: bool = False                  # you don't have the film yet
+
+
+def _tmdb(api_key: str, path: str, fetch, **params) -> dict:
+    from discrip import discinfo
+    try:
+        return discinfo._get(api_key, path, fetch, **params) or {}
+    except Exception as exc:  # noqa: BLE001 - the place is only guessed less well
+        log.info("TMDB doesn't tell about %s: %s", path, exc)
+        return {}
+
+
+def supposed(cfg, film: dict, show: dict, fetch=None, asked: dict | None = None) -> tuple[Place, bool, list[int]]:
+    """(where the film goes, whether that is known, the show's seasons): the known place, else by the day it came out
+    among the episodes, else last in the show."""
+    own = sorted(int(s) for s in show.get("seasons") or {} if int(s))
+    asked = {} if asked is None else asked
+
+    def get(path):
+        if path not in asked:
+            asked[path] = _tmdb(cfg.tmdb.api_key, path, fetch) if cfg.tmdb.api_key else {}
+        return asked[path]
+    known = _known(film, show)
+    listed = [s for s in get(f"tv/{show['tmdb']}").get("seasons") or [] if s.get("season_number") and s.get("air_date")] \
+        if show.get("tmdb") else []
+    numbers = own or sorted(s["season_number"] for s in listed) or [1]
+    if known:
+        where, season = known
+        return Place(show["name"], where, numbers[0] if where == START else season), True, numbers
+    out = get(f"movie/{film['tmdb']}").get("release_date") if film.get("tmdb") else ""
+    before = [s for s in listed if out and s["air_date"] <= out]
+    if out and listed and not before:
+        return Place(show["name"], START, numbers[0]), True, numbers
+    if before:
+        season = max(before, key=lambda s: s["air_date"])["season_number"]
+        aired = [e for e in get(f"tv/{show['tmdb']}/season/{season}").get("episodes") or [] if e.get("air_date")]
+        seen = [e for e in aired if e["air_date"] <= out]
+        if season in numbers and aired:                  # your own numbering can differ from TMDB's: then not by it
+            if len(seen) == len(aired):
+                return Place(show["name"], SEASON, season), True, numbers
+            if seen:
+                return Place(show["name"], AFTER, season, max(e["episode_number"] for e in seen)), True, numbers
+    return Place(show["name"], SEASON, numbers[-1]), False, numbers
+
+
+def _own(cfg, queue) -> tuple[list[dict], list[dict]]:
+    """Your films and shows on this PC's side: the Movies and TV folders and what the queue will put there."""
+    from discrip import serverfilms
+    from discrip.library import _name_year
+
+    def about(folder: str) -> dict:
+        name, year = _name_year(folder)
+        m = serverfilms._TMDB.search(folder)
+        return {"name": name, "year": year, "tmdb": int(m[1]) if m else None}
+    try:
+        films = serverfilms.films_in(Path(cfg.paths.output_dir))
+    except OSError:
+        films = []
+    root = Path(cfg.paths.series_dir)
+    try:
+        folders = {d.name for d in root.iterdir() if d.is_dir() and not d.name.startswith((".", "#", "@"))}
+    except OSError:
+        folders = set()
+    for j in queue.jobs if queue else []:
+        if j.kind == "episode" and Path(j.dst).is_relative_to(root):
+            folders.add(Path(j.dst).relative_to(root).parts[0])
+        elif j.kind == "movie" and not j.review:
+            films.append(about(Path(j.dst).parent.name))
+    return films, [about(f) for f in sorted(folders)]
+
+
+def _merged(*lists) -> list[dict]:
+    """The same film or show in two lists counts once; the first one wins."""
+    out, seen = [], set()
+    for item in (i for each in lists for i in each):
+        keys = {("name", *_plain(item["name"]), item.get("year"))} | ({("id", item["tmdb"])} if item.get("tmdb") else set())
+        if not keys & seen and words(item["name"]):
+            out.append(item)
+        seen |= keys
+    return out
+
+
+def not_had(cfg, shows: list[dict], films: list[dict], fetch=None, stop=lambda: False) -> list[dict]:
+    """Films of these shows that you don't have. TMDB has no list of a show's films, so it is asked for films with the
+    show's name; few-voted ones (a making-of, a fan film) are left out. Those DiscRip knows are added."""
+    out = []
+    for s in shows:
+        if left_alone(s["name"]) or stop():
+            continue
+        out += [item for name, year, *_ in KNOWN for item in [{"name": name, "year": year, "tmdb": None}] if _known(item, s)]
+        hits = _tmdb(cfg.tmdb.api_key, "search/movie", fetch, query=s["name"]).get("results") or [] if cfg.tmdb.api_key else []
+        for h in hits:
+            year = str(h.get("release_date") or "")[:4]
+            if h.get("title") and year.isdigit() and not h.get("video") and (h.get("vote_count") or 0) >= VOTES:
+                out.append({"name": h["title"], "original": h.get("original_title"), "year": int(year), "tmdb": h.get("id")})
+    had = _merged(films)
+    return [f for f in _merged(had, out) if not any(f is h for h in had)
+            and not any(h.get("year") and abs(h["year"] - f["year"]) <= 1 and {_plain(n) for n in _names(h)}
+                        & {_plain(n) for n in _names(f)} for h in had)]
+
+
+def look(cfg, queue=None, show: str = "", film: str = "", fetch=None, missing: bool = False, stop=lambda: False) -> list[Found]:
+    """The films that belong in a show, those you answered too. `show`/`film`: only for that one (a folder's name).
+    `missing`: also the films you don't have. Nothing is opened but the list of your server DiscRip saved and your own
+    Movies and TV folders."""
+    from discrip import serverfilms
+    listed = serverfilms.load(cfg.state_dir)
+    own_films, own_shows = _own(cfg, queue)
+    films = _merged(listed.get("films") or [], own_films)
+    shows = _merged(listed.get("shows") or [], own_shows)
+    answers, asked, out = load(cfg.state_dir), {}, []
+    found = pairs(films, shows)
+    its = [s for s in shows if words(_bare(show)[0]) in map(words, _names(s))] if show else shows
+    new = not_had(cfg, its, films, fetch, stop) if missing else []
+    found += pairs(new, shows)
+    if show:
+        found = [p for p in found if any(p[1] is s for s in its)]
+    if film:
+        found = [p for p in found if words(_bare(film)[0]) in map(words, _names(p[0]))]
+    for f, s in found:
+        place, sure, seasons = supposed(cfg, f, s, fetch, asked)
+        out.append(Found(f["name"], f.get("year"), s["name"], s.get("year"), place, sure, seasons,
+                         missing=any(f is n for n in new)))
+    if not show and not film:                            # those you put in a show yourself
+        have = {_pair(f.film, f.year, f.show) for f in out}
+        out += [Found(a["film"], a.get("year"), a["show"], a.get("show_year"), Place(**a["place"]), True)
+                for a in answers if a.get("place") and _about(a) not in have]
+    given = {_about(a): a for a in answers}
+    for f in out:
+        a = given.get(_pair(f.film, f.year, f.show))
+        if a:
+            f.answered, f.answer = True, Place(**a["place"]) if a["place"] else None
+    return sorted(out, key=lambda f: (f.show.casefold(), f.year or 0, f.film.casefold()))
+
+
+def _bare(label: str) -> tuple[str, int | None]:
+    from discrip.library import _name_year
+    return _name_year(label)
+
+
+# --------------------------------------------------------------------------- the links on your server
+
+class Problem(Exception):
+    """Nothing was done; the text says why."""
+
+
+@dataclass
+class Report:
+    linked: list[str] = field(default_factory=list)
+    there: list[str] = field(default_factory=list)
+    moved: list[str] = field(default_factory=list)
+    out: list[str] = field(default_factory=list)
+    freed: list[str] = field(default_factory=list)
+    size: int = 0
+    waiting: list[str] = field(default_factory=list)
+    failed: list[str] = field(default_factory=list)
+    stopped: bool = False
+
+
+def folders(cfg) -> tuple[Path, Path]:
+    """Your server's Movies and TV folders. Raises Problem."""
+    movies, shows = cfg.behavior.server_movies_folder, cfg.behavior.server_tv_folder
+    if not (movies and shows):
+        raise Problem("Choose your server's Movies folder and TV folder in Settings, Behaviour first.")
+    for p in (movies, shows):
+        if not Path(p).is_dir():
+            raise Problem(f"{p} can't be opened now. Is the server on?")
+    return Path(movies), Path(shows)
+
+
+def _dirs(root: Path) -> list[dict]:
+    from discrip.library import _name_year
+    out = []
+    with os.scandir(root) as it:
+        for e in it:
+            if e.is_dir() and not e.name.startswith((".", "#", "@", "$")):
+                name, year = _name_year(e.name)
+                out.append({"name": name, "year": year, "path": Path(e.path)})
+    return out
+
+
+def _folder(dirs: list[dict], name: str, year: int | None) -> Path | None:
+    """The one folder of this name (and year). Two that fit: none, as it can't be told which."""
+    fits = [d for d in dirs if words(d["name"]) == words(name) and not (year and d["year"] and d["year"] != year)]
+    exact = [d for d in fits if year and d["year"] == year]
+    fits = exact or fits
+    return fits[0]["path"] if len(fits) == 1 else None
+
+
+def _main_file(folder: Path) -> Path | None:
+    """The film itself: of several versions the one from Blu-ray, then the biggest."""
+    from discrip.serverfilms import _EXTRA
+    files = [f for f in folder.iterdir() if f.suffix.lower() in VIDEO and ".incomplete" not in f.name
+             and not _EXTRA.search(f.stem) and f.is_file()]
+    return max(files, key=lambda f: (f.suffix.lower() == ".mkv", f.stat().st_size), default=None)
+
+
+def _videos(folder: Path):
+    """Every video under a folder, with what the folder's list says of it (no file is opened)."""
+    with os.scandir(folder) as it:
+        entries = list(it)
+    for e in entries:
+        if e.is_dir(follow_symlinks=False):
+            if not e.name.startswith((".", "#", "@")):
+                yield from _videos(Path(e.path))
+        elif Path(e.name).suffix.lower() in VIDEO and ".part" not in e.name:
+            yield Path(e.path), e.stat().st_size
+
+
+def _nfo(video: Path) -> Path:
+    return video.with_name(video.name[:-len(video.suffix)] + ".nfo")
+
+
+def _ours(video: Path) -> bool:
+    try:
+        return MARK in _nfo(video).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+
+
+def _link(film: Path, name: Path) -> None:
+    """`name` becomes the film's file under a second name, in the place of what is there. Raises OSError; then what was
+    there is still there."""
+    part = long_path(name.with_name(name.name + ".part"))
+    part.unlink(missing_ok=True)
+    try:
+        os.link(long_path(film), part)
+        if not os.path.samefile(film, part):
+            raise OSError("the server made something else than a link")
+        os.replace(part, long_path(name))
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def _specials(folder: Path, videos: list[Path]) -> Path:
+    """Where the show keeps its specials: their folder, a new one when its episodes are in season folders, else loose."""
+    for d in folder.iterdir():
+        if d.is_dir() and re.fullmatch(r"season 0+|specials", d.name, re.I):
+            return d
+    return folder if not videos or any(v.parent == folder for v in videos) else folder / "Season 00"
+
+
+def _put(cfg, film: Path, title: str, place: Place, folder: Path, report: Report) -> None:
+    videos = [v for v, _ in _videos(folder)]
+    label = f"{title} {place.text()}"
+    for v in videos:
+        if os.path.samefile(film, v):
+            code = series.file_episodes(v.name)
+            if code and not code[0] and _ours(v):
+                text = nfo_text(title, place, code[1][0])
+                if _nfo(v).read_text(encoding="utf-8") != text:
+                    _nfo(v).write_text(text, encoding="utf-8")
+                    report.moved.append(label)
+                    return
+            report.there.append(label)
+            return
+    size = film.stat().st_size
+    if any(v.stat().st_size == size for v in videos):    # the same film as a file of its own: not a third one
+        report.failed.append(f"{title}: {folder.name} has a file just as big that isn't a link, so nothing was added")
+        return
+    taken = {n for v in videos for c in [series.file_episodes(v.name)] if c and not c[0] for n in c[1]}
+    number = next(n for n in range(FIRST_NUMBER, 1000) if n not in taken)
+    where = _specials(folder, [v for v in videos if (series.file_episodes(v.name) or (0,))[0]])
+    where.mkdir(exist_ok=True)
+    stem = safe_name(series.episode_name(cfg.series.naming, place.show, 0, number, _bare(title)[0]))
+    target, note = where / (stem + film.suffix), where / (stem + ".nfo")
+    if target.exists() or note.exists():
+        raise OSError(f"{stem} is there already")
+    note.write_text(nfo_text(title, place, number), encoding="utf-8")       # first: Jellyfin reads it with the film
+    try:
+        _link(film, target)
+    except OSError:
+        note.unlink(missing_ok=True)
+        raise
+    for p in film.parent.iterdir():
+        if p.suffix.lower() in SUBTITLES and p.name.startswith(film.stem + "."):
+            try:
+                _link(p, where / (stem + p.name[len(film.stem):]))
+            except OSError as exc:
+                log.info("%s isn't linked: %s", p.name, exc)
+    log.info("Linked on your server: %s -> %s", film, target)
+    report.linked.append(label)
+
+
+def _take(film: Path, title: str, folder: Path, report: Report) -> None:
+    """You said "not in the show" about one DiscRip linked: its second name goes, the film stays under your films."""
+    for v, _ in list(_videos(folder)):
+        if _ours(v) and v.parent != film.parent and os.path.samefile(film, v):
+            stem = v.name[:-len(v.suffix)]
+            for p in list(v.parent.iterdir()):
+                if p.name == v.name or p.name.startswith(stem + ".") and p.suffix.lower() in SUBTITLES:
+                    p.unlink()
+            _nfo(v).unlink()
+            report.out.append(f"{title} ({folder.name})")
+
+
+def _equal(a: Path, b: Path, stop, said) -> bool:
+    """Every byte is the same, read from both files now."""
+    before = [(s.st_size, s.st_mtime_ns) for s in (a.stat(), b.stat())]
+    size, done = before[0][0], 0
+    with open(long_path(a), "rb") as x, open(long_path(b), "rb") as y:
+        while True:
+            if stop():
+                return False
+            p, q = x.read(BLOCK), y.read(BLOCK)
+            if p != q:
+                return False
+            if not p:
+                break
+            done += len(p)
+            said(done * 100 // max(size, 1))
+    return done == size and before == [(s.st_size, s.st_mtime_ns) for s in (a.stat(), b.stat())]
+
+
+def _copies(movies: list[dict], shows: list[dict], report: Report, say, stop) -> None:
+    """Films that lie in a show as a file of their own, byte for byte the same: that file becomes a link."""
+    by_size: dict[int, list[Path]] = {}
+    for d in movies:
+        if stop():
+            return
+        try:
+            for v, size in _videos(d["path"]):
+                if size >= BIG:
+                    by_size.setdefault(size, []).append(v)
+        except OSError as exc:
+            log.info("%s can't be looked in: %s", d["path"], exc)
+    for d in shows:
+        if left_alone(d["path"].name):
+            continue
+        say(f"Looking for films stored twice: {d['path'].name}")
+        try:
+            videos = list(_videos(d["path"]))
+        except OSError as exc:
+            log.info("%s can't be looked in: %s", d["path"], exc)
+            continue
+        for v, size in videos:
+            for film in by_size.get(size, []):
+                if stop():
+                    return
+                try:
+                    if os.path.samefile(film, v):
+                        break
+                    if _equal(film, v, stop, lambda n, v=v: say(f"Comparing {v.name} with your movie: {n}%")):
+                        _link(film, v)
+                        log.info("Stored twice, a link now: %s -> %s", film, v)
+                        report.freed.append(f"{v.name} ({d['path'].name})")
+                        report.size += size
+                        break
+                except OSError as exc:
+                    report.failed.append(f"{v.name}: {exc}")
+                    break
+
+
+def fix(cfg, say=lambda text: None, stop=lambda: False) -> Report:
+    """What the button does, on your server: the links you chose, and films stored twice become links. Raises Problem."""
+    movies_root, tv_root = folders(cfg)
+    report = Report()
+    try:
+        say("Looking at your server's folders")
+        movies, shows = _dirs(movies_root), _dirs(tv_root)
+    except OSError as exc:
+        raise Problem(f"Your server's folders can't be read: {exc}") from exc
+    _copies(movies, shows, report, say, stop)
+    for a in load(cfg.state_dir):
+        if stop():
+            break
+        title = a["film"] + (f" ({a['year']})" if a.get("year") else "")
+        if left_alone(a["show"]):
+            continue
+        name, year = _bare(a["show"])
+        film, show = _folder(movies, a["film"], a.get("year")), _folder(shows, name, year or a.get("show_year"))
+        if film is None or show is None or left_alone(show.name):
+            if a["place"]:
+                report.waiting.append(f"{title}: " + " and ".join(
+                    w for w, p in (("the movie", film), (a["show"], show)) if p is None) + " isn't found on your server")
+            continue
+        try:
+            file = _main_file(film)
+            if file is None:
+                report.waiting.append(f"{title}: there is no movie file in {film.name}")
+            elif a["place"]:
+                say(f"Linking {title}")
+                _put(cfg, file, title, Place(**a["place"]), show, report)
+            else:
+                _take(file, title, show, report)
+        except OSError as exc:
+            log.warning("%s can't be linked in %s: %s", title, show, exc)
+            report.failed.append(f"{title}: {exc}")
+    report.stopped = stop()
+    return report
+
+
+def told(r: Report) -> str:
+    """What was done, in words."""
+    parts = []
+    for head, lines in (("Linked", r.linked), ("Moved to another place in the show", r.moved), ("Taken out of the show", r.out),
+                        (f"Stored twice, links now ({r.size / 1e9:.0f} GB)", r.freed), ("There already", r.there),
+                        ("Waiting", r.waiting), ("Didn't work (nothing was copied)", r.failed)):
+        if lines:
+            parts.append(f"{head}:\n" + "\n".join(f"  • {x}" for x in lines))
+    if r.linked:
+        parts.append("Now let Jellyfin scan the library, and the movies show up in their shows.")
+    if r.moved:
+        parts.append("For those that moved: in Jellyfin, choose Refresh metadata on the show, and Search for missing metadata.")
+    if r.freed:
+        parts.append("The replaced copies may be in your NAS's recycle bin; then the space is free when you empty it.")
+    return ("Stopped before everything was looked at.\n\n" if r.stopped else "") + ("\n\n".join(parts) or "There was nothing to do.")

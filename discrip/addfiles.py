@@ -132,7 +132,7 @@ def track_fields(cfg, mkvmerge, path: Path, ext: str) -> dict:
 
 
 def make_job(cfg, entry: FileEntry, delete_source: bool = False, duration: float | None = None, ids=None,
-             mkvmerge=None, queue=None) -> Job:
+             mkvmerge=None) -> Job:
     from discrip import handbrake
     disc = "dvd" if entry.disc == "dvd" else None
     pf, pn = cfg.handbrake.series_preset(disc) if entry.kind == "episode" else cfg.handbrake.movie_preset(disc)
@@ -140,11 +140,10 @@ def make_job(cfg, entry: FileEntry, delete_source: bool = False, duration: float
     dst = destination(cfg, entry, ext, ids)
     label = safe_name(entry.name.strip()) if entry.kind == "episode" else movie_name(cfg.behavior.naming, override=entry.name.strip())[0]
     show = {}
-    if entry.kind == showfilm.KIND:                 # a film like any other, that is in a show's folder too
+    if entry.kind == showfilm.KIND:                 # a film like any other, that is linked in a show on your server later
         if entry.place is None:
             raise ValueError(f'"{entry.name}": choose where in the show it goes')
-        name = showfilm.second_name(cfg, queue, entry.name.strip(), entry.place, showfilm.folder_ids(cfg, entry.place.show))
-        show = {"place": asdict(entry.place), "in_show": str(name)}
+        show = {"place": asdict(entry.place)}
     return Job(src=str(entry.path), dst=str(dst), preset_file=str(pf), preset_name=pn,
                expected_duration=int(duration) if duration else None, delete_raw=delete_source,
                label=label, kind="movie" if show else entry.kind, **show, **track_fields(cfg, mkvmerge, entry.path, ext))

@@ -1,0 +1,333 @@
+"""Movies in shows: which of your movies belong in a show, where you want each, and the button that links them on your
+server. Also the question DiscRip asks by itself when a new show or movie is done (ShowFilms)."""
+
+from __future__ import annotations
+
+import threading
+import time
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
+                               QLineEdit, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout)
+
+from discrip import serverfilms, showlinks
+from discrip.jobqueue import DONE, HELD, PENDING, RUNNING
+from discrip.logsetup import log
+from discrip.showfilm import SEASON, Place
+
+CHOOSE, NOT, OTHER = "choose", "not", "other"
+MISSING = ", you don't have it yet"
+
+
+def short(place: Place) -> str:
+    """"Last in season 5": the show has its own column."""
+    text = place.text()
+    if place.where == SEASON:
+        return f"Last in season {place.season}"
+    return "First, before everything else" if text.startswith("at the start") else f"After S{place.season}.E{place.episode}"
+
+
+class ShowFilmsDialog(QDialog):
+    """`found`: only these are asked about (a new show is done). None: all of them, with the button for the server."""
+
+    def __init__(self, cfg, queue, parent=None, found: list | None = None, fetch=None):
+        super().__init__(parent)
+        self.cfg, self.queue, self.fetch = cfg, queue, fetch
+        self.asking = found is not None
+        self.found, self.boxes, self._thread, self._done, self._said = [], [], None, None, ""
+        self._stop = threading.Event()
+        self.setWindowTitle("Movies in shows")
+        self.resize(820, 300 if self.asking else 600)
+        lay = QVBoxLayout(self)
+        hint = QLabel(("This movie seems" if len(found) == 1 else "These movies seem") + " to belong in "
+                      "a show. Where do you want to watch " + ("it" if found and len(found) == 1 else "each one") + "?"
+                      if self.asking else
+                      "These movies seem to belong in one of your shows. Choose where you want to watch each one; nothing happens "
+                      "to those you leave. A movie stays under your movies too. After you have moved the movie and the show to "
+                      "your server, the button makes the links there. A link takes no extra space.")
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self._filter)
+        self.search.setVisible(not self.asking)
+        lay.addWidget(self.search)
+        self.missing_box = QCheckBox("Also movies I don't have yet (asks TMDB about each of your shows)")
+        self.missing_box.setVisible(not self.asking)
+        self.missing_box.toggled.connect(lambda _: self._look_again())
+        lay.addWidget(self.missing_box)
+        self.table = QTableWidget(0, 3)
+        self.table.setHorizontalHeaderLabels(["Movie", "Show", "Watch it"])
+        self.table.verticalHeader().hide()
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionMode(QAbstractItemView.NoSelection)
+        for c in (0, 1):
+            self.table.horizontalHeader().setSectionResizeMode(c, QHeaderView.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        lay.addWidget(self.table, 1)
+        self.said = QLabel("")
+        self.said.setWordWrap(True)
+        lay.addWidget(self.said)
+        row = QHBoxLayout()
+        self.link_btn = QPushButton("Make the links on my server")
+        self.link_btn.setToolTip("Opens your server's Movies and TV folders, links the movies you chose into their shows, and "
+                                 "turns movies that are stored twice into links. Nothing is ever copied")
+        self.link_btn.clicked.connect(self.link)
+        self.link_btn.setVisible(not self.asking)
+        self.add_btn = QPushButton("Add a movie…")
+        self.add_btn.setToolTip("A movie that isn't in the list, also one you don't have yet: its place is ready for when you get it")
+        self.add_btn.clicked.connect(self.add)
+        self.add_btn.setVisible(not self.asking)
+        self.stop_btn = QPushButton("Stop")
+        self.stop_btn.clicked.connect(self._stop.set)
+        self.stop_btn.hide()
+        self.close_btn = QPushButton("Done" if self.asking else "Close")
+        self.close_btn.clicked.connect(self.close)
+        row.addWidget(self.link_btn)
+        row.addWidget(self.add_btn)
+        row.addWidget(self.stop_btn)
+        row.addStretch(1)
+        row.addWidget(self.close_btn)
+        lay.addLayout(row)
+        self._timer = QTimer(self)
+        self._timer.setInterval(200)
+        self._timer.timeout.connect(self._poll)
+        if self.asking:
+            self._fill(found)
+        else:
+            self._look_again()
+
+    # -- the list
+    def _look_again(self):
+        self._stop.clear()
+        missing = self.missing_box.isChecked()
+        self._run(lambda: self._look(missing), self._fill, "Looking through your movies and shows…")
+
+    def _look(self, missing: bool = False):
+        if serverfilms.source(self.cfg):
+            serverfilms.refresh(self.cfg)
+        return showlinks.look(self.cfg, self.queue, fetch=self.fetch, missing=missing, stop=self._stop.is_set)
+
+    def _fill(self, found):
+        if isinstance(found, Exception):
+            self.said.setText(f"That didn't work: {found}")
+            return
+        self.found, self.boxes = found, []
+        self.table.setRowCount(len(found))
+        for r, f in enumerate(found):
+            for c, text in enumerate((f.film + (f" ({f.year})" if f.year else "") + (MISSING if f.missing else ""), f.show)):
+                self.table.setItem(r, c, QTableWidgetItem(text))
+            box = QComboBox()
+            self.boxes.append(box)
+            self._options(r)
+            box.activated.connect(lambda _, r=r: self._picked(r))
+            self.table.setCellWidget(r, 2, box)
+        self._filter()
+        self._count()
+
+    def _options(self, r: int):
+        f, box = self.found[r], self.boxes[r]
+        box.clear()
+        box.addItem("Choose…", CHOOSE)
+        box.addItem(f"{short(f.place)} (where it's supposed to be)" if f.sure else short(f.place), f.place)
+        for s in f.seasons:
+            if Place(f.show, SEASON, s) != f.place:
+                box.addItem(f"Last in season {s}", Place(f.show, SEASON, s))
+        if f.answer and all(box.itemData(i) != f.answer for i in range(box.count())):
+            box.addItem(short(f.answer), f.answer)
+        box.addItem("Another place…", OTHER)
+        box.addItem("Not in the show", NOT)
+        want = CHOOSE if not f.answered else f.answer or NOT
+        box.setCurrentIndex(next(i for i in range(box.count()) if box.itemData(i) == want))
+
+    def _picked(self, r: int):
+        f, data = self.found[r], self.boxes[r].currentData()
+        if data == OTHER:
+            from discrip.gui.dialogs import ShowPlaceDialog
+            d = ShowPlaceDialog(self.cfg, self.queue, f.film, f.answer or f.place, self)
+            d.show_box.setEnabled(False)                      # the show is this row's
+            data = d.answer() if d.exec() == QDialog.Accepted else None
+            if data is None:
+                self._options(r)
+                return
+        try:
+            if data == CHOOSE:
+                showlinks.forget(self.cfg.state_dir, f.film, f.year, f.show)
+                f.answered, f.answer = False, None
+            else:
+                f.answered, f.answer = True, None if data == NOT else data
+                showlinks.remember(self.cfg.state_dir, f.film, f.year, f.show, f.answer, f.show_year)
+        except OSError as exc:
+            QMessageBox.warning(self, "Not saved", str(exc))
+        self._options(r)
+        self._count()
+
+    def add(self):
+        """A film the list doesn't have, maybe one you don't own yet."""
+        from discrip.gui.dialogs import ShowPlaceDialog
+        from discrip.library import _name_year
+        text, ok = QInputDialog.getText(self, "Add a movie", "The movie's name and year, like Serenity (2005).\n"
+                                        "You don't need to have it yet:")
+        if not ok or not text.strip():
+            return
+        film, year = _name_year(text.strip())
+        if not year:
+            QMessageBox.information(self, "Add a movie", "Write the year too, like Serenity (2005), so DiscRip knows it "
+                                    "when it comes.")
+            return
+        d = ShowPlaceDialog(self.cfg, self.queue, text.strip(), None, self)
+        if d.exec() != QDialog.Accepted:
+            return
+        place = d.answer()
+        show, show_year = _name_year(place.show)
+        try:
+            showlinks.remember(self.cfg.state_dir, film, year, place.show, place, show_year)
+        except OSError as exc:
+            QMessageBox.warning(self, "Not saved", str(exc))
+            return
+        key = showlinks._pair(film, year, place.show)
+        kept = [f for f in self.found if showlinks._pair(f.film, f.year, f.show) != key]
+        self._fill([showlinks.Found(film, year, place.show, show_year, place, False, [], place, True), *kept])
+
+    def _filter(self, *_):
+        text = self.search.text().strip().casefold()
+        for r, f in enumerate(self.found):
+            self.table.setRowHidden(r, text not in f"{f.film} {f.show}".casefold())
+
+    def _count(self):
+        if self.asking:
+            return
+        chosen = sum(f.answer is not None for f in self.found)
+        self.said.setText(f"{len(self.found)} movies found. You chose a place for {chosen} of them."
+                          if self.found else "No movie was found that belongs in one of your shows.")
+
+    # -- the button
+    def link(self):
+        try:
+            showlinks.folders(self.cfg)
+        except showlinks.Problem as exc:
+            QMessageBox.information(self, "Movies in shows", str(exc))
+            return
+        self._stop.clear()
+
+        def say(text):
+            self._said = text
+        self.stop_btn.show()
+        self._run(lambda: showlinks.fix(self.cfg, say, self._stop.is_set), self._linked, "Looking at your server's folders…")
+
+    def _linked(self, report):
+        self.stop_btn.hide()
+        self._count()
+        if isinstance(report, Exception):
+            QMessageBox.warning(self, "Movies in shows", str(report))
+            return
+        text = showlinks.told(report)
+        log.info("Movies in shows, on your server: %s", text.replace("\n", " "))
+        QMessageBox.information(self, "Movies in shows", text)
+
+    # -- in the background
+    def _run(self, work, done, text: str):
+        out = []
+
+        def run():
+            try:
+                out.append(work())
+            except Exception as exc:  # noqa: BLE001 - shown to you
+                log.warning("Movies in shows: %s", exc)
+                out.append(exc)
+        self._said = text
+        self.said.setText(text)
+        self.link_btn.setEnabled(False)
+        self.missing_box.setEnabled(False)
+        self.add_btn.setEnabled(False)
+        self.table.setEnabled(False)
+        self._done = lambda: done(out[0])
+        self._thread = threading.Thread(target=run, name="show-films", daemon=True)
+        self._thread.start()
+        self._timer.start()
+
+    def _poll(self):
+        if self._thread is None:
+            return
+        if self._thread.is_alive():
+            self.said.setText(self._said)
+            return
+        self._timer.stop()
+        self._thread = None
+        self.link_btn.setEnabled(True)
+        self.missing_box.setEnabled(True)
+        self.add_btn.setEnabled(True)
+        self.table.setEnabled(True)
+        self._done()
+
+    def closeEvent(self, event):
+        self._stop.set()                                     # a comparison under way ends; every link is made whole or not
+        self._timer.stop()
+        super().closeEvent(event)
+
+
+class ShowFilms:
+    """The main window's part: when the last waiting file of a show, or a movie, is done, look once whether a movie
+    belongs in it and ask about those you haven't answered."""
+
+    def show_films_in_shows(self):
+        d = ShowFilmsDialog(self.cfg, self.queue, self)
+        d.setAttribute(Qt.WA_DeleteOnClose)
+        d.show()
+        return d
+
+    def _check_show_films(self, jobs):
+        done = {j.id for j in jobs if j.status == DONE and not j.review}
+        if not hasattr(self, "_films_seen"):                 # what was done before DiscRip opened
+            self._films_seen, self._films_asked, self._films_look = done, set(), None
+            return
+        if self._films_look is not None or done <= self._films_seen or self._quitting:
+            return
+        root = Path(self.cfg.paths.series_dir)
+
+        def show_of(job):
+            dst = Path(job.dst)
+            return dst.relative_to(root).parts[0] if job.kind == "episode" and dst.is_relative_to(root) else ""
+        busy = {show_of(j) for j in jobs if j.status in (PENDING, RUNNING, HELD)}
+        todo = []
+        for j in jobs:
+            if j.id not in done or j.id in self._films_seen or (show_of(j) and show_of(j) in busy):
+                continue
+            self._films_seen.add(j.id)
+            what = ("show", show_of(j)) if j.kind == "episode" else ("film", j.label)
+            if j.kind in ("episode", "movie") and what[1] and not j.place and what not in self._films_asked:
+                self._films_asked.add(what)
+                todo.append(what)
+        if not todo:
+            return
+        cfg, queue, out = self.cfg, self.queue, []
+
+        def work():
+            for kind, name in todo:
+                try:
+                    out.extend(f for f in showlinks.look(
+                        cfg, queue, missing=kind == "show", **{kind: name}) if not f.answered and f not in out)
+                except Exception as exc:  # noqa: BLE001 - only a question
+                    log.info("Is there a movie for %s? %s", name, exc)
+        t = self._films_look = threading.Thread(target=work, name="show-films", daemon=True)
+        t.start()
+        since = time.monotonic()
+
+        def poll():
+            if t.is_alive() and time.monotonic() - since < 120:
+                QTimer.singleShot(300, poll)
+                return
+            self._films_look = None
+            if out and not self._quitting:
+                self._ask_show_films(list(out))
+        QTimer.singleShot(300, poll)
+
+    def _ask_show_films(self, found):
+        log.info("Movies that seem to belong in a show: %s", ", ".join(f"{f.film} ({f.show})" for f in found))
+        self.notify("A movie in a show", f"{found[0].film} seems to belong in {found[0].show}. Where do you want to watch it?"
+                    if len(found) == 1 else f"{len(found)} movies seem to belong in a show. Where do you want them?")
+        d = ShowFilmsDialog(self.cfg, self.queue, self, found)
+        d.setAttribute(Qt.WA_DeleteOnClose)
+        d.show()

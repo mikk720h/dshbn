@@ -311,7 +311,8 @@ class ShowPlaceDialog(QDialog):
         self.setMinimumWidth(560)
         lay = QVBoxLayout(self)
         top = QLabel(f"<b>{escape(film)}</b><br>Jellyfin plays it in this place among the episodes, and they keep their "
-                     "numbers. The movie is also still under your movies.")
+                     "numbers. The movie is also still under your movies. DiscRip remembers it, and makes the link "
+                     "on your server when you press the button in Disc, Movies in shows.")
         top.setWordWrap(True)
         lay.addWidget(top)
         form = QFormLayout()
@@ -1666,6 +1667,10 @@ class SettingsDialog(QDialog):
             ("That user's password", self._jellyfin_password()),
             ("Or the folder the films are in, which DiscRip only looks in (used when Jellyfin is blank)",
              line("behavior", "server_films", browse="dir")),
+            ("My server's Movies folder, for movies in shows (only opened when you press the button there)",
+             line("behavior", "server_movies_folder", browse="dir")),
+            ("My server's TV folder (DiscRip makes links in it, only when you press the button)",
+             line("behavior", "server_tv_folder", browse="dir")),
             ("Poster size", slider("behavior", "poster_size", 150, 80, 400, "px")),
             ("Encode while still ripping", check("behavior", "encode_while_ripping", False)),
             ("Test the disc for scratches before a rip (30 seconds at most)", check("behavior", "read_test", True)),

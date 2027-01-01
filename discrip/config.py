@@ -254,6 +254,8 @@ class BehaviorConfig:
     theme: str = "auto"                  # auto (follow Windows) | light | dark
     server_link: str = ""                # your server's address: a button on the main page (blank = none)
     server_films: str = ""               # the films' folder on your server, only looked at (serverfilms.py)
+    server_movies_folder: str = ""       # your server's Movies and TV folders: links are made there, only when you
+    server_tv_folder: str = ""           # press "Make the links on my server" (showlinks.py)
     poster_size: int = 150               # the posters: width in pixels (80-400; height x1.5)
     keep_awake: bool = True              # the PC doesn't go to sleep while ripping or encoding
     check_episodes: bool = True          # read each disc's episode subtitles and hold them up against TMDB
@@ -598,6 +600,8 @@ def parse_config(raw: dict, base_dir: Path) -> tuple[Config, list[str]]:
         theme=s.choice("theme", "auto", ("auto", "light", "dark")),
         server_link=s.str("server_link").strip(),
         server_films=s.str("server_films").strip(),
+        server_movies_folder=s.str("server_movies_folder").strip(),
+        server_tv_folder=s.str("server_tv_folder").strip(),
         poster_size=min(max(s.int("poster_size", 150), POSTER_MIN), POSTER_MAX),
         keep_awake=s.bool("keep_awake", True),
         check_episodes=s.bool("check_episodes", True),

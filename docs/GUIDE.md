@@ -303,13 +303,23 @@ More in the window:
   when you want to watch it: first, after an episode, or last in a season. For a movie that is in the queue already (also
   one from a disc, or an encoded one), right-click it and choose **It belongs in a show…**. **Where in the show…** moves it
   later, and **Take it out of the show** makes it only a movie again.
-  The movie goes under your movies as always. The show's folder gets the same file under a second name, as
-  `S0.E101 ∙ The Clone Wars`, which takes no extra space (on a drive that can't do that, it is a copy), and a small `.nfo`
-  file that tells Jellyfin its place. Keep those two together when you move the show. Moved to another drive, the second
-  name becomes a real copy. The episodes keep their numbers; Jellyfin also lists the movie under *Specials*, and has a
-  watched mark for each of the two. In Jellyfin, *Display specials within their series they aired in* must be on
-  (Dashboard → Library → Display; it is from the start). A show that is only on your Jellyfin server can be chosen too:
-  the second name then lands in a folder with that show's name in your TV folder, for you to move over.
+  DiscRip only remembers the place at first, for as long as it takes. Nothing is linked or copied in your own TV folder.
+* **Movies in shows** (Disc → Movies in shows…) lists the movies you have that seem to belong in one of your shows, found by
+  name, by a list of known ones (Serenity belongs in Firefly) and by the day they came out. Choose for each: where it's
+  supposed to be, last in a season, another place, or not in the show. Nothing is chosen for you. **Add a movie…** is for one
+  that isn't in the list, also one you don't have yet. When the last waiting episode of a show is done, or a movie that
+  belongs in a show you have, DiscRip asks about those you haven't answered. For a new show it also asks TMDB for movies
+  with the show's name that you don't have yet, so their place is ready when you get them; tick **Also movies I don't have
+  yet** to see those for all your shows.
+  After you have moved both the movie and the show to your server, press **Make the links on my server**. Choose your
+  server's Movies folder and TV folder in Settings → Behaviour first (`server_movies_folder`, `server_tv_folder`; both on
+  the same shared folder). They are only opened when you press the button. The show's folder there gets the movie's file under
+  a second name, as `S0.E101 ∙ Serenity`, which takes no extra space, and a small `.nfo` file that tells Jellyfin its place.
+  When a link can't be made DiscRip says so; it never makes a copy. Movies you put in a show as a file of their own, the
+  same byte for byte, become links too, with the name they have. A show with "chronological" in its name is never touched.
+  Then let Jellyfin scan its library. The episodes keep their numbers; Jellyfin also lists the movie under *Specials*, and
+  has a watched mark for each of the two. In Jellyfin, *Display specials within their series they aired in* must be on
+  (Dashboard → Library → Display; it is from the start). Moving a linked show to another drive makes real copies.
 * **Posters** of the movie or show while it rips and encodes. The bars turn **green** when everything is done
   and **red** when something looks wrong (a failed or flagged encode, or no progress for a long time).
 * **Shut down the PC when everything is done** (60-second warning you can cancel) and

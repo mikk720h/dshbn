@@ -22,6 +22,7 @@ from discrip.config import Config, load_config
 from discrip.gui.bridge import Bridge, GuiUI, QtLogHandler, Request
 from discrip.gui.autoupdate import AutoUpdate
 from discrip.gui.seriesrun import SeriesRun
+from discrip.gui.showfilms import ShowFilms
 from discrip.gui.helpers import WindowHelpers, next_disc_text
 from discrip.gui.dialogs import (AddFilesDialog, EpisodeReviewDialog, ExtraLanguageDialog, SettingsDialog, SubtitleCheckDialog,
                                  RipLaterDialog, StartSessionDialog, TitlePickerDialog, EditionsDialog,
@@ -216,7 +217,7 @@ class _LetTextShrink(QObject):
         return False
 
 
-class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
+class MainWindow(AutoUpdate, SeriesRun, ShowFilms, WindowHelpers, QMainWindow):
     def __init__(self, cfg: Config, start_encoder: bool = True):
         super().__init__()
         self.cfg = cfg
@@ -667,6 +668,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
                       ("Rip &later…", self.rip_later_btn.click),
                       (None, None), ("&Continue a show…", self.continue_show),
                       (None, None), ("Films and shows on my &server…", self.show_server_films),
+                      ("&Movies in shows…", self.show_films_in_shows),
                       (None, None), ("&Extra language…", self.extra_lang_btn.click),
                       ("Check &subtitles on disc…", self.disc_subs_btn.click),
                       ("Copy disc &info for help", self.copy_disc_info)))
@@ -3990,7 +3992,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         elif chosen is in_show:
             self.put_in_show(job)
         elif no_show is not None and chosen is no_show:
-            self._show_changed(showfilm.take_out(self.queue, job) if Path(job.dst).is_file() or job.status != DONE else
+            self._show_changed(showfilm.take_out(self.cfg, self.queue, job) if Path(job.dst).is_file() or job.status != DONE else
                                ValueError("The movie itself isn't there, so the one in the show is left alone."))
         elif chosen is top:
             self.move_to_top(waiting)
@@ -4605,7 +4607,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
             try:
                 job = addfiles.make_job(self.cfg, entry, dlg.delete_box.isChecked(),
                                         probe.duration if probe else None, lambda _cfg, *show: ids(*show),
-                                        mkvmerge=self.tools.mkvmerge, queue=self.queue)
+                                        mkvmerge=self.tools.mkvmerge)
             except ValueError as exc:
                 log.warning("Not added: %s", exc)
                 continue
@@ -4973,7 +4975,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
             return
         place = d.answer()
         self._background("Putting the movie in the show…", lambda: showfilm.put_in_show(
-            self.cfg, self.queue, job, place, showfilm.folder_ids(self.cfg, place.show)), self._show_changed)
+            self.cfg, self.queue, job, place), self._show_changed)
 
     def _show_changed(self, said) -> None:
         if isinstance(said, Exception):
@@ -5557,6 +5559,7 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         self._count_notes()
         jobs = list(self.queue.jobs)
         self._check_away(jobs)
+        self._check_show_films(jobs)
         self._fill_queue_table(jobs)
         self._follow_encode(jobs)
         left = sum(j.status in (PENDING, RUNNING) for j in jobs)

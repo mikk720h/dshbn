@@ -193,6 +193,8 @@ def _films(items) -> list[dict]:
         film = found.setdefault(_key(about), {**about, "kinds": [], "files": []})
         film["kinds"] = sorted({FROM[ext] for _, ext in files} | set(film["kinds"]))
         film["files"] += [f for f, _ in files if f not in film["files"]]
+        film["seconds"] = max(round((s.get("RunTimeTicks") or 0) / 10 ** 7) for s in i.get("MediaSources") or [{}]) \
+            or film.get("seconds", 0)
     for key, film in found.items():
         twice = duplicates.of_film([film["name"], film.get("original", "")], every[key])
         if twice:
@@ -214,6 +216,9 @@ def _shows(shows, episodes) -> list[dict]:
         show, ext = found.get(e.get("SeriesId")), _kind({}, e)
         if show is None or not ext:                  # one that hasn't been made or bought has no file
             continue
+        seconds = round((e.get("RunTimeTicks") or 0) / 10 ** 7)
+        if seconds >= 40 * 60:                       # a film in the show is known by its length (showlinks.py)
+            show["long"] = sorted({*show.get("long", []), seconds})
         code = file_episodes(_name(str(e["Path"])))
         coded = bool(code)
         if not code:

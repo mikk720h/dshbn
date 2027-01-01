@@ -43,7 +43,7 @@ class Job:
     label: str = ""               # what to show in lists, e.g. "Alien (1979)" or "Matador S01E03"
     kind: str = "movie"           # movie | episode | extra | cut (another version of an episode)
     place: dict = field(default_factory=dict)      # a film that is part of a show too: where in it (showfilm.Place)
-    in_show: str = ""             # ... and its second name in the show's folder, without the ending
+    in_show: str = ""             # its second name in the show's folder here, only made by 0.8.8.3
     flag: str = ""                # e.g. "several cuts ripped, check which is right"
     sure: str = ""                # how sure the film's name is, with the reason (sure.py): "A guess: only ..."
     first: bool = False           # Move to top: before the shorter ones too, with "shortest first" on
@@ -372,10 +372,11 @@ def move_output(queue: EncodeQueue, job: Job, new_dst: Path, label: str | None =
         os.replace(old, new_dst)
         _move_subtitles(old, new_dst)
         _remove_empty_dirs(old.parent, cleanup_levels)
+    was = job.label
     queue.update(job, dst=str(new_dst), **({"label": label} if label is not None else {}))
-    if job.place and job.status == DONE:
+    if job.place:
         from discrip import showfilm
-        showfilm.sync_quietly(job)
+        showfilm.remember_quietly(queue.path.parent, job, was)
     return f"{label or job.label}: {new_dst}"
 
 
@@ -1078,7 +1079,7 @@ class EncodeWorker(threading.Thread):
                 log.warning("Couldn't check for a DVD version of %s: %s", job.label, exc)
         if job.place:
             from discrip import showfilm
-            showfilm.sync_quietly(job)
+            showfilm.remember_quietly(self.cfg.state_dir, job)
         from discrip import opensubs
         if job.danish == opensubs.DUE:       # Find Danish subtitles was pressed for it
             self.danish.kick()

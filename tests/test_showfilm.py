@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
-from discrip import addfiles, jobqueue, showfilm
+from discrip import addfiles, jobqueue, showfilm, showlinks
 from discrip.addfiles import FileEntry
 from discrip.jobqueue import DONE, PENDING, RUNNING, EncodeQueue, Job, rename_job
 from discrip.showfilm import AFTER, SEASON, START, Place
@@ -27,6 +27,10 @@ class Base(unittest.TestCase):
         self.folder.mkdir(parents=True)
         for n in ("S1.E1 ∙ Ambush", "S1.E2 ∙ Rising", "S2.E1-E2 ∙ Two", "S0.E1 ∙ Special"):
             (self.folder / f"{n}.mkv").write_bytes(b"x")
+        self.cfg.state_dir.mkdir(parents=True, exist_ok=True)
+        kept = self.cfg.state_dir / showlinks.FILE
+        kept.unlink(missing_ok=True)
+        self.addCleanup(kept.unlink, missing_ok=True)
         self.queue = EncodeQueue(Path(tmp.name) / "queue.json")
 
     def film(self, status=DONE):
@@ -54,12 +58,10 @@ class ShowFilmTests(Base):
 
     def test_an_added_film_is_in_both(self):
         entry = FileEntry(Path("x.mkv"), "showfilm", FILM, place=Place(SHOW, AFTER, 1, 2))
-        job = addfiles.make_job(self.cfg, entry, queue=self.queue)
+        job = addfiles.make_job(self.cfg, entry)
         self.assertEqual(Path(job.dst), self.cfg.paths.output_dir / FILM / f"{FILM}.mkv")
-        self.assertEqual(Path(job.in_show), self.folder / "S0.E101 ∙ Star Wars - The Clone Wars")
         self.assertEqual((job.kind, job.label, job.place["episode"]), ("movie", FILM, 2))
         self.queue.add(job)
-        self.assertEqual(Path(addfiles.make_job(self.cfg, entry, queue=self.queue).in_show).name[:7], "S0.E102")
         self.assertEqual(EncodeQueue(self.queue.path).jobs[0].place, job.place)
         with self.assertRaises(ValueError):
             addfiles.make_job(self.cfg, FileEntry(Path("x.mkv"), "showfilm", FILM))
@@ -74,76 +76,6 @@ class ShowFilmTests(Base):
             {"name": name, "year": 2008, "tmdb": 4194, "seasons": {"0": {"101": ["DVD"]}, "1": {"1": ["DVD"], "2": ["DVD"]}}}]}))
         self.assertEqual(showfilm.shows(self.cfg, self.queue), [SHOW, name])
         self.assertEqual(showfilm.episodes(self.cfg, self.queue, name), {(1, 1): "S1.E1", (1, 2): "S1.E2"})
-        with mock.patch("discrip.addfiles._show_ids", side_effect=AssertionError("looked up")):
-            job = addfiles.make_job(self.cfg, FileEntry(Path("x.mkv"), "showfilm", FILM, place=Place(name, AFTER, 1, 2)))
-        self.assertEqual(Path(job.in_show).relative_to(self.cfg.paths.series_dir).as_posix(),
-                         f"{name}/S0.E102 ∙ Star Wars - The Clone Wars")          # 101 is on the server
-
-    def test_season_folders(self):
-        cfg = make_config(self.cfg.paths.series_dir.parent, series={"naming": IMDB, "season_folders": True})
-        self.assertEqual(showfilm.second_name(cfg, None, FILM, Place(SHOW)).parent, self.folder / "Season 00")
-
-    def names(self):
-        return sorted(p.name for p in self.folder.iterdir() if p.name.startswith("S0.E1") and "Special" not in p.name)
-
-    def test_an_encoded_film_goes_in_and_out(self):
-        job = self.film()
-        film = Path(job.dst)
-        film.with_name(f"{FILM}.Danish.da.srt").write_text("hej")
-        showfilm.put_in_show(self.cfg, self.queue, job, Place(SHOW, AFTER, 1, 2))
-        t = "S0.E101 ∙ Star Wars - The Clone Wars"
-        self.assertEqual(self.names(), [f"{t}.Danish.da.srt", f"{t}.mkv", f"{t}.nfo"])
-        self.assertTrue(os.path.samefile(film, self.folder / f"{t}.mkv"))
-        self.assertIn("<airsbefore_episode>3<", (self.folder / f"{t}.nfo").read_text("utf-8"))
-        showfilm.put_in_show(self.cfg, self.queue, job, Place(SHOW, SEASON, 1))       # another place, the same file
-        self.assertIn("<airsafter_season>1<", (self.folder / f"{t}.nfo").read_text("utf-8"))
-        self.assertEqual(len(self.names()), 3)
-        rename_job(self.queue, job, "Another Name (2008)")
-        self.assertIn("<title>Another Name</title>", (self.folder / f"{t}.nfo").read_text("utf-8"))
-        showfilm.take_out(self.queue, job)
-        self.assertEqual((self.names(), job.place, job.in_show), ([], {}, ""))
-        self.assertEqual(Path(job.dst).read_bytes(), b"film")
-        self.assertTrue((self.folder / "S0.E1 ∙ Special.mkv").is_file())
-
-    def test_a_changed_film_changes_in_the_show(self):
-        job = self.film()
-        showfilm.put_in_show(self.cfg, self.queue, job, Place(SHOW))
-        new = Path(job.dst).with_name("new")
-        new.write_bytes(b"with Danish")
-        os.replace(new, job.dst)                                    # a second file: the link still has the old one
-        showfilm.sync(job)
-        self.assertEqual(Path(job.in_show + ".mkv").read_bytes(), b"with Danish")
-
-    def test_a_copy_where_links_dont_work(self):
-        job = self.film()
-        with mock.patch.object(showfilm.os, "link", side_effect=OSError("no links here")):
-            showfilm.put_in_show(self.cfg, self.queue, job, Place(SHOW))
-            with mock.patch.object(showfilm, "copy", side_effect=AssertionError("copied twice")):
-                showfilm.sync(job)
-        self.assertEqual(Path(job.in_show + ".mkv").read_bytes(), b"film")
-        self.assertFalse(any(p.name.endswith(".part") for p in self.folder.iterdir()))
-
-    def test_what_isnt_discrips_stays(self):
-        job = self.film()
-        showfilm.put_in_show(self.cfg, self.queue, job, Place(SHOW))
-        Path(job.in_show + ".nfo").write_text("<episodedetails/>")       # somebody else's now
-        showfilm.take_out(self.queue, job)
-        self.assertEqual(len(self.names()), 2)
-
-    def test_the_only_file_left_is_never_deleted(self):
-        job = self.film()
-        showfilm.put_in_show(self.cfg, self.queue, job, Place(SHOW))
-        Path(job.dst).unlink()
-        with self.assertRaises(ValueError):
-            showfilm.take_out(self.queue, job)
-        self.assertTrue(Path(job.in_show + ".mkv").is_file())
-
-    def test_another_show(self):
-        job = self.film()
-        showfilm.put_in_show(self.cfg, self.queue, job, Place(SHOW))
-        showfilm.put_in_show(self.cfg, self.queue, job, Place("Other", SEASON, 1))
-        self.assertEqual(self.names(), [])
-        self.assertTrue((self.cfg.paths.series_dir / "Other" / "S0.E101 ∙ Star Wars - The Clone Wars.mkv").is_file())
 
     def test_not_while_it_is_encoded_or_split(self):
         job = self.film(PENDING)
@@ -152,11 +84,33 @@ class ShowFilmTests(Base):
             with mock.patch.multiple(job, **change):
                 self.assertFalse(showfilm.can_place(job), change)
 
-    def test_it_goes_in_the_show_when_it_is_encoded(self):
-        job = self.film(PENDING)
-        showfilm.put_in_show(self.cfg, self.queue, job, Place(SHOW))
-        self.assertEqual(self.names(), [])
+    def test_the_place_is_only_remembered(self):
+        job = self.film()
+        before = sorted(self.folder.iterdir())
+        showfilm.put_in_show(self.cfg, self.queue, job, Place(SHOW, AFTER, 1, 2))
+        self.assertEqual(sorted(self.folder.iterdir()), before)              # nothing is linked or copied here
+        kept = showlinks.load(self.cfg.state_dir)
+        self.assertEqual([(a["film"], a["year"], a["place"]["episode"]) for a in kept], [("Star Wars - The Clone Wars", 2008, 2)])
+        with mock.patch.object(self.queue, "path", self.cfg.state_dir / "queue.json"):
+            rename_job(self.queue, job, "Another Name (2008)")
+        self.assertEqual([a["film"] for a in showlinks.load(self.cfg.state_dir)], ["Another Name"])
+        showfilm.take_out(self.cfg, self.queue, job)
+        self.assertEqual((showlinks.load(self.cfg.state_dir), job.place), ([], {}))
+
+    def test_what_an_earlier_version_linked_here_goes(self):
+        job = self.film()
+        name = self.folder / "S0.E101 ∙ Film"
+        os.link(job.dst, f"{name}.mkv")
+        Path(f"{name}.nfo").write_text(showfilm.MARK)
+        self.queue.update(job, in_show=str(name), place={"show": SHOW})
+        showfilm.take_out(self.cfg, self.queue, job)
+        self.assertFalse(Path(f"{name}.mkv").exists() or Path(f"{name}.nfo").exists())
+        self.assertEqual(Path(job.dst).read_bytes(), b"film")
+
+    def test_it_is_remembered_when_it_is_encoded(self):
         from types import SimpleNamespace
+        job = self.film(PENDING)
+        self.queue.update(job, place={"show": SHOW, "where": SEASON, "season": 2, "episode": 1})     # from Add files
         worker = jobqueue.EncodeWorker(self.queue, self.cfg, SimpleNamespace(mkvmerge=None, ffprobe=None))
 
         def finish(j, *a, **k):
@@ -165,7 +119,7 @@ class ShowFilmTests(Base):
             return Path(j.dst)
         with mock.patch.object(jobqueue, "finish_job", finish):
             worker._finish(job)
-        self.assertEqual((job.status, len(self.names())), (DONE, 2))
+        self.assertEqual(showlinks.load(self.cfg.state_dir)[0]["place"]["season"], 2)
 
 
 @unittest.skipUnless(HAVE_QT, "PySide6 not installed")

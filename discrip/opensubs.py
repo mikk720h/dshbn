@@ -705,9 +705,6 @@ class Finder:
             try:
                 self._settle(job, state=add_danish(self.cfg, self.tools, Path(job.dst), job.kind, job.disc_kind,
                                                    site=site, fetch=self.fetch))
-                if job.place:                              # the film's second name in a show
-                    from discrip import showfilm
-                    showfilm.sync_quietly(job)
             except translator.Stopped as exc:
                 log.info("Danish subtitles for %s: %s. They are made the next time.", name, exc)
                 return

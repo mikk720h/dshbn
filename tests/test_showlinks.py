@@ -1,0 +1,317 @@
+"""Which of your films belong in a show, where, and the links on the server."""
+
+import json
+import os
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import mock
+
+from discrip import showlinks
+from discrip.jobqueue import DONE, PENDING, EncodeQueue, Job
+from discrip.showfilm import AFTER, MARK, SEASON, START, Place
+from tests.helpers import make_config
+from tests.test_gui import HAVE_QT
+
+
+def item(name, year, tmdb=None, **more):
+    return {"name": name, "year": year, "tmdb": tmdb, **more}
+
+
+def show(name, year, tmdb=None, seasons=(1,), **more):
+    return item(name, year, tmdb, seasons={str(s): {"1": ["DVD"]} for s in seasons}, **more)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.movies, self.tv = self.dir / "srv" / "movies", self.dir / "srv" / "tv"
+        for d in (self.movies, self.tv):
+            d.mkdir(parents=True)
+        cfg = make_config(self.dir, series={"naming": "S{season}.E{episode} ∙ {episode_title}"})
+        self.cfg = replace(cfg, behavior=replace(cfg.behavior, server_movies_folder=str(self.movies),
+                                                 server_tv_folder=str(self.tv)))
+        self.cfg.state_dir.mkdir(parents=True, exist_ok=True)
+        for name in (showlinks.FILE, "server_films.json"):
+            (self.cfg.state_dir / name).unlink(missing_ok=True)
+            self.addCleanup((self.cfg.state_dir / name).unlink, missing_ok=True)
+
+    def listed(self, films, shows):
+        (self.cfg.state_dir / "server_films.json").write_text(json.dumps({"films": films, "shows": shows}), encoding="utf-8")
+
+    def film(self, name, data=b"film"):
+        f = self.movies / name / f"{name}.mkv"
+        f.parent.mkdir()
+        f.write_bytes(data)
+        return f
+
+    def episodes(self, folder, *names):
+        d = self.tv / folder
+        d.mkdir(exist_ok=True)
+        for n in names:
+            (d / n).parent.mkdir(exist_ok=True)
+            (d / n).write_bytes(n.encode())
+        return d
+
+    def answer(self, film, year, its_show, place):
+        showlinks.remember(self.cfg.state_dir, film, year, its_show, place)
+
+
+class Pairs(unittest.TestCase):
+    def names(self, films, shows):
+        return [(f["name"], s["name"]) for f, s in showlinks.pairs(films, shows)]
+
+    def test_by_name(self):
+        shows = [show("Batman", 1966), show("Batman Beyond", 1999), show("24", 2001), show("Teen Titans", 2003),
+                 show("Battlestar Galactica", 1978), show("Battlestar Galactica", 2003), show("The X-Files", 1993),
+                 show("The Inbetweeners", 2008)]
+        for film, its in ((item("Batman Beyond: Return of the Joker", 2000), ["Batman Beyond"]),
+                          (item("Batman Begins", 2005), []), (item("24 Hour Party People", 2002), []),
+                          (item("24: Redemption", 2008), ["24"]), (item("Teen Titans: Trouble in Tokyo", 2006), ["Teen Titans"]),
+                          (item("X-Files", 1998), ["The X-Files"]), (item("The Inbetweeners Movie", 2011), ["The Inbetweeners"]),
+                          (item("Teen Titans Before", 1990), [])):
+            self.assertEqual(self.names([film], shows), [(film["name"], s) for s in its])
+        got = showlinks.pairs([item("Battlestar Galactica: Razor", 2007)], shows)
+        self.assertEqual([s["year"] for _, s in got], [2003])
+
+    def test_known_ones_the_name_doesnt_tell(self):
+        shows = [show("Firefly", 2002), show("Batman: The Animated Series", 1992), show("Star Trek", 1966),
+                 show("Star Trek: The Next Generation", 1987), show("Columbo", 1971)]
+        films = [item("Serenity", 2005), item("Serenity", 2019), item("Batman: Mask of the Phantasm", 1993),
+                 item("Star Trek II: The Wrath of Khan", 1982), item("Star Trek: First Contact", 1996),
+                 item("Prescription: Murder", 1968)]
+        self.assertEqual([s for _, s in self.names(films, shows)], ["Firefly", "Batman: The Animated Series", "Star Trek",
+                                                                    "Star Trek: The Next Generation", "Columbo"])
+
+    def test_not_one_that_is_in_the_show_already_nor_a_chronological_show(self):
+        film = item("Teen Titans: Trouble in Tokyo", 2006, seconds=4500)
+        self.assertEqual(self.names([film], [show("Teen Titans", 2003, long=[4501])]), [])
+        self.assertEqual(self.names([item("Star Wars: The Clone Wars", 2008)],
+                                    [show("star wars the clone wars - chronological order", 2008)]), [])
+
+
+class Places(Base):
+    def test_by_the_day_it_came_out(self):
+        answers = {"tv/1": {"seasons": [{"season_number": 1, "air_date": "2000-01-01"}, {"season_number": 2, "air_date": "2001-01-01"}]},
+                   "tv/1/season/1": {"episodes": [{"episode_number": n, "air_date": f"2000-0{n}-01"} for n in (1, 2, 3)]}}
+        cfg = replace(self.cfg, tmdb=replace(self.cfg.tmdb, api_key="k"))
+
+        def place(day, seasons=(1, 2)):
+            with mock.patch.object(showlinks, "_tmdb", lambda k, path, f: {"release_date": day} if path == "movie/9" else answers.get(path, {})):
+                return showlinks.supposed(cfg, item("F", 2000, 9), show("S", 2000, 1, seasons))[:2]
+        self.assertEqual(place("1999-06-01"), (Place("S", START, 1), True))
+        self.assertEqual(place("2000-02-15"), (Place("S", AFTER, 1, 2), True))
+        self.assertEqual(place("2000-08-01"), (Place("S", SEASON, 1), True))
+        self.assertEqual(place("2000-08-01", (4, 5)), (Place("S", SEASON, 5), False))     # your own season numbers
+        self.assertEqual(place(""), (Place("S", SEASON, 2), False))
+
+    def test_looking_and_what_was_answered(self):
+        self.listed([item("Serenity", 2005), item("Teen Titans: Trouble in Tokyo", 2006)],
+                    [show("Firefly", 2002), show("Teen Titans", 2003, seasons=(1, 5))])
+        found = showlinks.look(self.cfg)
+        self.assertEqual([(f.film, f.place.text(), f.answered) for f in found], [
+            ("Serenity", "at the end of Firefly season 1", False),
+            ("Teen Titans: Trouble in Tokyo", "at the end of Teen Titans season 5", False)])
+        self.answer("Serenity", 2005, "Firefly", None)
+        self.answer("Own Choice", 1999, "Firefly", Place("Firefly", AFTER, 1, 3))
+        found = {f.film: f for f in showlinks.look(self.cfg)}
+        self.assertEqual((found["Serenity"].answered, found["Serenity"].answer), (True, None))
+        self.assertEqual(found["Own Choice"].answer.episode, 3)
+        self.assertEqual([f.film for f in showlinks.look(self.cfg, show="Firefly (2002) [tmdbid-1437]")], ["Serenity"])
+        self.assertEqual([f.show for f in showlinks.look(self.cfg, film="Serenity (2005)")], ["Firefly"])
+
+
+class NotHad(Base):
+    def test_films_you_dont_have(self):
+        cfg = replace(self.cfg, tmdb=replace(self.cfg.tmdb, api_key="k"))
+        hit = lambda i, title, day, votes=100, **m: {"id": i, "title": title, "release_date": day, "vote_count": votes, **m}
+        hits = [hit(1, "Teen Titans: Trouble in Tokyo", "2006-09-15"), hit(2, "Teen Titans Go! To the Movies", "2018-07-27"),
+                hit(3, "Teen Titans: A Fan Film", "2010-01-01", 2), hit(4, "Something Else", "2010-01-01"), hit(5, "Teen Titans: X", "")]
+        self.listed([item("Teen Titans Go! To the Movies", 2018, 2)], [show("Teen Titans", 2003), show("Firefly", 2002)])
+
+        def asked(key, path, fetch, **params):
+            return {"results": hits} if params.get("query") == "Teen Titans" else {}
+        with mock.patch.object(showlinks, "_tmdb", asked):
+            found = showlinks.look(cfg, missing=True)
+            self.assertEqual([(f.film, f.missing) for f in found], [
+                ("Serenity", True), ("Teen Titans: Trouble in Tokyo", True), ("Teen Titans Go! To the Movies", False)])
+            self.assertEqual([f.film for f in showlinks.look(cfg, show="Firefly", missing=True)], ["Serenity"])
+            self.assertEqual([f.film for f in showlinks.look(cfg)], ["Teen Titans Go! To the Movies"])
+        self.answer("Serenity", 2005, "Firefly", Place("Firefly", SEASON, 1))          # ... and then it comes
+        self.episodes("Firefly", "S1.E1 ∙ A.mkv")
+        self.film("Serenity (2005) [tmdbid-16320]")
+        self.assertEqual(len(showlinks.fix(cfg).linked), 1)
+
+
+    def test_one_you_have_under_another_spelling(self):
+        films = [item("Star Trek II: The Wrath of Khan", 1982), item("Oskar & Josefine", 2005)]
+        new = showlinks.not_had(self.cfg, [show("Star Trek", 1966), show("Jesus & Josefine", 2003)], films)
+        self.assertEqual(len(new), 5)
+        self.assertNotIn(1982, [f["year"] for f in new])
+
+
+class Links(Base):
+    def test_a_link_is_made_and_moved_and_taken_out(self):
+        film = self.film("Serenity (2005) [tmdbid-16320]")
+        film.with_name(f"{film.stem}.da.srt").write_text("hej")
+        folder = self.episodes("Firefly (2002) [tmdbid-1437]", "S1.E1 ∙ Serenity.mkv", "S0.E101 ∙ Other.mkv")
+        self.answer("Serenity", 2005, "Firefly", Place("Firefly", SEASON, 1))
+        r = showlinks.fix(self.cfg)
+        self.assertEqual((len(r.linked), r.failed, r.waiting), (1, [], []))
+        new = folder / "S0.E102 ∙ Serenity.mkv"
+        self.assertTrue(os.path.samefile(film, new))
+        self.assertTrue((folder / "S0.E102 ∙ Serenity.da.srt").is_file())
+        self.assertIn("<airsafter_season>1<", new.with_suffix(".nfo").read_text("utf-8"))
+        r = showlinks.fix(self.cfg)
+        self.assertEqual((r.linked, len(r.there)), ([], 1))
+        self.answer("Serenity", 2005, "Firefly", Place("Firefly", AFTER, 1, 3))
+        self.assertEqual(len(showlinks.fix(self.cfg).moved), 1)
+        self.assertIn("<airsbefore_episode>4<", new.with_suffix(".nfo").read_text("utf-8"))
+        self.answer("Serenity", 2005, "Firefly", None)
+        self.assertEqual(len(showlinks.fix(self.cfg).out), 1)
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["S0.E101 ∙ Other.mkv", "S1.E1 ∙ Serenity.mkv"])
+        self.assertEqual(film.read_bytes(), b"film")
+
+    def test_it_waits_until_both_are_there(self):
+        self.answer("Serenity", 2005, "Firefly", Place("Firefly", SEASON, 1))
+        self.assertIn("the movie and Firefly", showlinks.fix(self.cfg).waiting[0])
+        self.film("Serenity (2005)")
+        self.assertNotIn("the movie", showlinks.fix(self.cfg).waiting[0])
+        self.episodes("Firefly", "Season 01/S1.E1 ∙ A.mkv")
+        self.assertEqual(len(showlinks.fix(self.cfg).linked), 1)
+        self.assertTrue((self.tv / "Firefly" / "Season 00" / "S0.E101 ∙ Serenity.mkv").is_file())
+
+    def test_never_a_copy(self):
+        self.film("Serenity (2005)")
+        folder = self.episodes("Firefly", "S1.E1 ∙ A.mkv")
+        self.answer("Serenity", 2005, "Firefly", Place("Firefly", SEASON, 1))
+        with mock.patch.object(showlinks.os, "link", side_effect=OSError("no links here")):
+            r = showlinks.fix(self.cfg)
+        self.assertEqual((len(r.failed), r.linked), (1, []))
+        self.assertEqual([p.name for p in folder.iterdir()], ["S1.E1 ∙ A.mkv"])
+
+    def test_a_chronological_show_is_never_touched(self):
+        name = "star wars the clone wars - chronological order"
+        film = self.film("Star Wars - The Clone Wars (2008)", b"x" * 100)
+        folder = self.episodes(name)
+        (folder / "S1.E3 ∙ The Clone Wars.mkv").write_bytes(film.read_bytes())
+        self.answer("Star Wars - The Clone Wars", 2008, name, Place(name, SEASON, 1))
+        with mock.patch.object(showlinks, "BIG", 1):
+            r = showlinks.fix(self.cfg)
+        self.assertEqual((r.linked, r.freed), ([], []))
+        self.assertFalse(os.path.samefile(film, folder / "S1.E3 ∙ The Clone Wars.mkv"))
+        self.assertEqual(len(list(folder.iterdir())), 1)
+
+    def test_only_the_same_bytes_become_a_link(self):
+        film = self.film("Teen Titans - Trouble in Tokyo (2006)", b"x" * 100)
+        folder = self.episodes("Teen Titans")
+        same, other = folder / "S5.E14 ∙ Trouble in Tokyo.mkv", folder / "S5.E13 ∙ Just As Big.mkv"
+        same.write_bytes(b"x" * 100)
+        other.write_bytes(b"x" * 99 + b"y")
+        with mock.patch.object(showlinks, "BIG", 1):
+            r = showlinks.fix(self.cfg)
+            self.assertEqual((len(r.freed), r.size, r.failed), (1, 100, []))
+            self.assertEqual(showlinks.fix(self.cfg).freed, [])
+        self.assertTrue(os.path.samefile(film, same))
+        self.assertEqual(other.read_bytes(), b"x" * 99 + b"y")
+        self.assertEqual(len(list(folder.iterdir())), 2)
+
+    def test_two_that_fit_and_no_folder(self):
+        self.film("Serenity (2005)")
+        self.episodes("Firefly (2002)")
+        self.episodes("Firefly [tmdbid-1]")
+        self.answer("Serenity", 2005, "Firefly", Place("Firefly", SEASON, 1))
+        self.assertEqual(len(showlinks.fix(self.cfg).waiting), 1)
+        with self.assertRaises(showlinks.Problem):
+            showlinks.fix(replace(self.cfg, behavior=replace(self.cfg.behavior, server_tv_folder="")))
+        with self.assertRaises(showlinks.Problem):
+            showlinks.fix(replace(self.cfg, behavior=replace(self.cfg.behavior, server_tv_folder=str(self.dir / "off"))))
+
+
+@unittest.skipUnless(HAVE_QT, "PySide6 not installed")
+class WindowTests(Base):
+    def setUp(self):
+        super().setUp()
+        from PySide6.QtWidgets import QApplication
+        self.app = QApplication.instance() or QApplication([])
+        self.queue = EncodeQueue(self.dir / "queue.json")
+        self.listed([item("Serenity", 2005)], [show("Firefly", 2002)])
+
+    def wait(self, until):
+        import time
+        end = time.monotonic() + 10
+        while not until() and time.monotonic() < end:
+            self.app.processEvents()
+            time.sleep(0.01)
+        self.assertTrue(until())
+
+    def test_choosing_and_the_button(self):
+        from discrip.gui import showfilms
+        d = showfilms.ShowFilmsDialog(self.cfg, self.queue)
+        self.wait(lambda: d._thread is None)
+        box = d.boxes[0]
+        self.assertEqual([box.itemText(i) for i in range(box.count())],
+                         ["Choose…", "Last in season 1 (where it's supposed to be)", "Another place…", "Not in the show"])
+        self.assertEqual((box.currentIndex(), showlinks.load(self.cfg.state_dir)), (0, []))      # nothing is chosen for you
+        box.setCurrentIndex(1)
+        d._picked(0)
+        self.assertEqual(showlinks.load(self.cfg.state_dir)[0]["place"]["season"], 1)
+        self.film("Serenity (2005)")
+        self.episodes("Firefly", "S1.E1 ∙ A.mkv")
+        with mock.patch.object(showfilms.QMessageBox, "information") as told:
+            d.link()
+            self.wait(lambda: told.called)
+        self.assertIn("Linked:", told.call_args[0][2])
+        d.close()
+
+    def test_a_film_you_dont_have_yet(self):
+        from discrip.gui import dialogs, showfilms
+        d = showfilms.ShowFilmsDialog(self.cfg, self.queue)
+        self.wait(lambda: d._thread is None)
+
+        def choose(s):
+            s.show_box.setCurrentText("Firefly")
+            s.where_box.setCurrentIndex(s.where_box.count() - 1)
+            return showfilms.QDialog.Accepted
+        with mock.patch.object(showfilms.QInputDialog, "getText", return_value=("Later Film (2030)", True)), \
+                mock.patch.object(dialogs.ShowPlaceDialog, "exec", choose):
+            d.add()
+        self.assertEqual((d.found[0].film, d.boxes[0].currentText(), len(d.found)), ("Later Film", "Last in season 1", 2))
+        self.episodes("Firefly", "S1.E1 ∙ A.mkv")
+        self.assertEqual(len(showlinks.fix(self.cfg).waiting), 1)
+        self.film("Later Film (2030)")
+        self.assertEqual(len(showlinks.fix(self.cfg).linked), 1)
+        self.assertEqual([f.film for f in showlinks.look(self.cfg) if f.answer], ["Later Film"])
+        d.close()
+
+    def test_a_new_show_is_asked_about_once(self):
+        from types import SimpleNamespace
+        from discrip.gui import showfilms
+
+        class Win(showfilms.ShowFilms):
+            _quitting, asked = False, None
+
+            def _ask_show_films(self, found):
+                self.asked = (self.asked or []) + [f.film for f in found]
+        win = Win()
+        win.cfg, win.queue = self.cfg, SimpleNamespace(jobs=[])
+        root = self.cfg.paths.series_dir / "Firefly (2002)"
+        jobs = [Job(src="a", dst=str(root / f"S1.E{n} ∙ A.mkv"), preset_file="p", preset_name="n", kind="episode", status=PENDING)
+                for n in (1, 2)]
+        win._check_show_films(jobs)
+        jobs[0].status = DONE
+        win._check_show_films(jobs)                         # one is still waiting
+        self.assertIsNone(win._films_look)
+        jobs[1].status = DONE
+        win._check_show_films(jobs)
+        self.wait(lambda: win._films_look is None)
+        self.assertEqual(win.asked, ["Serenity"])
+        win._check_show_films(jobs)
+        self.assertIsNone(win._films_look)
+
+
+if __name__ == "__main__":
+    unittest.main()
