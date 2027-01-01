@@ -38,8 +38,8 @@ def seasons(jobs, hidden) -> dict[int, tuple[tuple, list[int]]]:
 
 def status_of(jobs) -> str:
     """One word for the season. Green (done) only when all of it is; a failed one shows."""
-    states = {j.status for j in jobs}
-    for s in (FAILED, RUNNING, PENDING, HELD):
+    states = {"cancelled" if j.cancelled else j.status for j in jobs}
+    for s in (FAILED, RUNNING, PENDING, HELD, "cancelled"):
         if s in states:
             return s
     return DONE
@@ -48,8 +48,9 @@ def status_of(jobs) -> str:
 def line(jobs) -> str:
     """'Firefly season 1: 9 of 14 done, 1 failed'."""
     show, season = season_of(jobs[0])
-    done, failed = (sum(j.status == s for j in jobs) for s in (DONE, FAILED))
+    done, failed = (sum(j.status == s and not j.cancelled for j in jobs) for s in (DONE, FAILED))
+    cancelled = sum(j.cancelled for j in jobs)
     running = sum(j.status == RUNNING for j in jobs)
     text = f"{show} season {season}: " + ("all " + str(done) + " done" if done == len(jobs)
                                           else f"{done} of {len(jobs)} done")
-    return text + (f", {failed} failed" if failed else "") + (", 1 encoding" if running and failed else "")
+    return text + (f", {failed} failed" if failed else "") + (f", {cancelled} cancelled" if cancelled else "") + (", 1 encoding" if running and failed else "")

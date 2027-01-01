@@ -334,7 +334,7 @@ def rip_title(tool: Tool, source: str, title: Title, out_dir: Path, min_length: 
         while not done.wait(0.25):      # often enough for the moving marker to look smooth
             with lock:
                 now = time.monotonic()
-                if proc.user_paused():  # you pressed Pause: not the drive's doing, not counted as a stall
+                if proc.user_paused(proc.RIP):  # you pressed Pause: not the drive's doing, not counted as a stall
                     if "you_at" not in moved:
                         moved["you_at"] = now
                         show(moved["value"], "Paused — press Resume to carry on")

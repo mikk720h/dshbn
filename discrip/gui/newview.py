@@ -60,7 +60,7 @@ def disc_steps(disc: dict | None, jobs) -> list[tuple[str, str]]:
     ident = bool(disc.get("identified"))
     mine = [j for j in jobs if j.id in (disc.get("jobs") or [])]
     finished = sum(j.status in (DONE, FAILED) for j in mine)
-    failed = any(j.status == FAILED for j in mine)
+    failed = any(j.status == FAILED and not j.cancelled for j in mine)
     past_scan = stage != "scan"
     steps = [("Scan", "done" if past_scan or ident or disc.get("ready") else "now"),
              ("Identify", "done" if ident or past_scan else "todo")]
@@ -102,6 +102,8 @@ def job_status(job, fraction: float | None = None) -> tuple[str, str]:
     """(text, state) of one encode job."""
     if job.status == DONE:
         return "In library", "done"
+    if getattr(job, "cancelled", False):
+        return "Ripped · encode cancelled", "todo"
     if job.status == FAILED:
         return "Encode failed", "failed"
     if job.status == RUNNING and getattr(job, "stage", "") in ("encoded", "checking"):

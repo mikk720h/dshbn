@@ -29,6 +29,7 @@ from discrip.tools import Toolset
 
 PENDING, RUNNING, DONE, FAILED, HELD = "pending", "running", "done", "failed", "held"
 NEEDS_YOU = (FAILED, HELD)
+CANCELLED = "Cancelled by you. The ripped file is kept: Retry failed encodes it after all."     # the error of a job you stopped
 
 
 @dataclass
@@ -85,6 +86,11 @@ class Job:
     started: str = ""             # when the encode began (for "encoded in 18 min")
     finished: str = ""
     progress: float = 0.0         # not persisted meaningfully; for UIs
+    @property
+    def cancelled(self) -> bool:
+        """You stopped this encode yourself (Cancel encoding). Kept as a failed one, so Retry failed starts it again."""
+        return self.status == FAILED and self.error == CANCELLED
+
     step = None                   # step.Step: what is done with the encoded file right now (not a field: never saved)
 
 
@@ -166,6 +172,8 @@ class EncodeQueue:
     def _place(self, job: Job, was: str) -> None:
         """What needs you is on top: an encode that failed or waits for an answer goes there by itself, and back among
         the others, by when it was added, once it is going again."""
+        if job.cancelled:                            # your own doing: it stays where it was
+            return
         if (job.status in NEEDS_YOU) == (was in NEEDS_YOU) or not any(j is job for j in self.jobs):
             return
         rest = [j for j in self.jobs if j is not job]
@@ -223,6 +231,11 @@ class EncodeQueue:
     def is_ripping(self) -> bool:
         return self._ripping > 0
 
+    @property
+    def disc_first(self) -> bool:
+        """A disc rips and isn't paused: encoding waits for it (unless the settings let both run)."""
+        return self.is_ripping and not proc.user_paused(proc.RIP)
+
     def counts(self) -> dict[str, int]:
         with self._lock:
             out: dict[str, int] = {}
@@ -239,6 +252,15 @@ class EncodeQueue:
             self.save()
             self._changed.notify_all()
             return len(failed)
+
+    def cancel_waiting(self, jobs: list[Job]) -> int:
+        """Those of `jobs` that wait for their encode are cancelled; their ripped files stay."""
+        with self._lock:
+            waiting = [j for j in jobs if j.status == PENDING and not j.stage]
+            for job in waiting:
+                self.update(job, status=FAILED, error=CANCELLED)
+                log.info("Cancelled: %s (not encoded, the ripped file is kept)", job.label or Path(job.dst).name)
+            return len(waiting)
 
     def clear_failed(self) -> int:
         """Forget failed jobs. Their raw files (if any are left) stay on disk."""
@@ -901,6 +923,7 @@ class EncodeWorker(threading.Thread):
         # (not "_stop": threading.Thread has a method of that name, which join() calls on Python 3.12)
         self._stop_event = threading.Event()
         self.current: Job | None = None     # being encoded
+        self._cancelled: set[str] = set()   # Cancel encoding was pressed for these while they ran
         self.waits_for = ""                 # "The next encode starts when ...", for the window
         self.checking: Job | None = None    # being checked and moved into the library
         self._left_at = 0.0                 # when left-over raw files are tried again
@@ -937,6 +960,24 @@ class EncodeWorker(threading.Thread):
             self._to_check.put(None)             # the checks of the file in hand finish; then it ends
         with self.queue._changed:
             self.queue._changed.notify_all()
+
+    def cancel(self, jobs: list[Job]) -> int:
+        """Cancel encoding: stop these encodes, the running one or ones that wait. Their ripped files stay, and
+        Retry failed starts them again. One that is already encoded is checked and filed as usual."""
+        with self.queue._lock:
+            n = self.queue.cancel_waiting(jobs)
+            running = self.current is not None and any(job is self.current for job in jobs)
+            if running:
+                self._cancelled.add(self.current.id)
+        if running:
+            proc.terminate_side(proc.ENCODE)
+        return n + running
+
+    def _progress(self, job: Job, *how) -> None:
+        if job.id in self._cancelled:                # cancelled just before HandBrake started
+            raise handbrake.HandBrakeError(CANCELLED)
+        if self.on_progress:
+            self.on_progress(job, *how)
 
     @property
     def stopping(self) -> bool:
@@ -1078,7 +1119,7 @@ class EncodeWorker(threading.Thread):
         from discrip.translator import GPU
         told, blocked, waits = False, 0, False
         while not self._stop_event.is_set():
-            if self.queue.is_ripping and not self.cfg.behavior.encode_while_ripping:
+            if self.queue.disc_first and not self.cfg.behavior.encode_while_ripping:
                 if not told and self.queue.next_pending():
                     log.info("Encoding starts when the disc is ripped (so it comes out sooner).")
                     told = True
@@ -1111,13 +1152,17 @@ class EncodeWorker(threading.Thread):
                 continue
             waits, self.waits_for = False, ""
             follow_show_folder(self.cfg, self.queue, job)
-            self.current = job
-            self.queue.update(job, status=RUNNING, attempts=job.attempts + 1, error="", stage="",
-                              started=time.strftime("%Y-%m-%d %H:%M:%S"))
+            with self.queue._lock:
+                if job.status != PENDING:                # cancelled just now
+                    GPU.end_encode()
+                    continue
+                self.current = job
+                self.queue.update(job, status=RUNNING, attempts=job.attempts + 1, error="", stage="",
+                                  started=time.strftime("%Y-%m-%d %H:%M:%S"))
             try:
                 from discrip import power
                 with power.keep_awake(self.cfg.behavior.keep_awake):
-                    work = encode_job(job, self.cfg, self.tools, self.on_progress)
+                    work = encode_job(job, self.cfg, self.tools, self._progress)
             except BaseException as exc:  # noqa: BLE001 - one job must never kill the worker
                 self.current = job.step = None
                 GPU.end_encode()
@@ -1125,6 +1170,12 @@ class EncodeWorker(threading.Thread):
                     self.queue.update(job, status=PENDING, work="")
                     log.info("Encode of %s interrupted; it will resume next time.", job.label)
                     return
+                if job.id in self._cancelled:
+                    self._cancelled.discard(job.id)
+                    self.queue.update(job, status=FAILED, error=CANCELLED, work="", started="")
+                    log.info("Cancelled the encode of %s (the ripped file is kept: %s)",
+                             job.label or Path(job.dst).name, job.src)
+                    continue
                 if isinstance(exc, proc.Blocked) and blocked < 5:
                     blocked += 1                  # Windows often lets it through a little later
                     self.queue.update(job, status=PENDING, work="", attempts=job.attempts - 1)
@@ -1143,6 +1194,7 @@ class EncodeWorker(threading.Thread):
                 continue
             GPU.end_encode()
             blocked = 0
+            self._cancelled.discard(job.id)              # it was done before Cancel could stop it
             self.queue.update(job, work=str(work), stage="encoded", progress=1.0)
             self.current = None
             self._check_later(job)

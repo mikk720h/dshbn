@@ -265,9 +265,14 @@ tracks). If verification fails, the encode is kept as `*.CHECK-ME.mkv` and the r
 On first start without a `config.toml` the GUI creates one from the example. Open Settings to fill it in.
 
 More in the window:
-* **Pause / Resume** freezes ripping, cutting and encoding exactly where they are; Resume carries on from the
-  same spot. Anything that would start while you're paused waits too. A pause is not counted as a stall, a
-  hard-to-read spot or in the time left.
+* **Pause** opens three choices: **Pause ripping** (and cutting), **Pause encoding** and **Pause both**. Each
+  freezes exactly where it is, and its **Resume** in the same menu carries on from the same spot. Anything of that
+  kind that would start while it's paused waits too. A pause is not counted as a stall, a hard-to-read spot or in
+  the time left. **Ctrl+P** pauses or resumes both. Encoding that waits for the disc goes on while only the
+  rip is paused.
+* **Cancel** has the same three choices. **Cancel ripping** stops the disc at once; what is ripped already is kept.
+  **Cancel encoding** asks first: only the encode that runs, or the waiting ones too. The ripped files are kept, the
+  encodes stay in the list as *cancelled* (grey), and **Retry failed** starts them from the beginning.
 * **Need disc drive** takes the place of the buttons along the top when DiscRip can't see a disc drive. Plug one
   in and it is found by itself, or press the bar to look again. An ISO file or disc folder dropped on the window
   still rips.
@@ -513,6 +518,13 @@ complete v0.5.0 program is still the git tag `ui-classic-backup` and the v0.5.0 
   (`[email]`, sent from your address to itself; for Gmail an app password, saved encrypted for your Windows
   user, never in the config file), or shutting the PC down.
 * **The PC stays awake** while ripping or encoding (`keep_awake`).
+* **The PC can't be shut down by accident** while DiscRip rips, encodes, checks or moves something, or has encodes
+  waiting. Windows then shows that DiscRip is working: press **Cancel** there and DiscRip carries on. It remembers
+  that you wanted to shut down (**Shut down the PC when done** is now ticked; untick it to keep the PC on) and shuts
+  the PC down itself when everything is done, after the 60-second warning. A restart you ask for becomes a shutdown
+  too; a restart Windows wants for an update, with nobody at the PC, is only refused. What no program can stop:
+  **Shut down anyway** on that screen, holding the power button, and a restart Windows forces. Then nothing half made
+  gets into your library: DiscRip opens again when you sign in, and the encode starts over.
 * **Portable mode:** an empty `portable.txt` next to DiscRip (or tick it in Settings) keeps the settings,
   queue and sessions in a `data` folder beside it.
 
