@@ -369,7 +369,8 @@ the time and the disc in the drive ("2026-11-30 21:14 · Firefly: "). **Copy all
 however long, so you can paste it to Claude. **Cut** copies everything too and empties the notes, so the same
 things aren't handed over twice; **Put back** brings the newest cut back, also after DiscRip was closed (the
 last 100 cuts are kept in `notes_cut.json`). As long as something is written there, a yellow question mark keeps
-popping in and out in the top bar, on every tab; click it to open the notes.
+popping in and out in the top bar, on every tab; click it to open the notes. **DiscRip's notes** have the same
+question mark, **Cut** and **Put back** (kept in `discrip_notes_cut.json`).
 
 **File → About DiscRip…:** DiscRip's version, who made it, links to the project page, new versions and
 reporting a problem, what it is built on, where your settings and data are kept, **Open the data folder**

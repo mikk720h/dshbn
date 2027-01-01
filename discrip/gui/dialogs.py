@@ -974,6 +974,16 @@ def _browse(edit: QLineEdit, parent, folder: bool, caption: str, filt: str = "")
     return run
 
 
+def to_clipboard(text: str) -> bool:
+    """Copied, and really there: another program can be holding the clipboard."""
+    board = QApplication.clipboard()
+    board.setText(text)
+    return board.text().splitlines() == text.splitlines()
+
+
+NOT_CUT = "Not cut: another program is using the clipboard. Nothing was removed; try again."
+
+
 class NotesDialog(QDialog):
     """A little notepad for mistakes you spot while DiscRip works ("E04 is really Shindig"), to fix
     later. Saved by itself to notes.txt in DiscRip's data folder as you type; stays open beside the
@@ -1075,10 +1085,8 @@ class NotesDialog(QDialog):
         text = self.edit.toPlainText()
         if not text.strip():
             return
-        board = QApplication.clipboard()
-        board.setText(text)
-        if board.text().splitlines() != text.splitlines():
-            self.saved.setText("Not cut: another program is using the clipboard. Nothing was removed; try again.")
+        if not to_clipboard(text):
+            self.saved.setText(NOT_CUT)
             return
         try:
             cutnotes.add(self.path.parent, text)
