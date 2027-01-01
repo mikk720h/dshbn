@@ -530,6 +530,11 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         self.notes_btn.setToolTip("A little notepad for mistakes you spot, to fix later (saved as you type)")
         self.notes_btn.clicked.connect(self.show_notes)
         self._notes = None
+        from discrip.gui.newview import PopMark
+        self.notes_mark = PopMark()                     # in the top bar while there is something in the notes
+        self.notes_mark.setToolTip("There is something in your notes. Click to open them; Cut there copies it and "
+                                   "empties them.")
+        self.notes_mark.clicked.connect(self.show_notes)
         self.discrip_notes_btn = QPushButton("DiscRip's notes")
         self.discrip_notes_btn.setToolTip("What DiscRip has for you to do yourself, for example a DVD version to "
                                           "delete now that you have the film from Blu-ray")
@@ -756,10 +761,19 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
             def disc():
                 d = getattr(self, "_disc", None) or {}
                 return d.get("name") or d.get("label") or ""
-            self._notes = NotesDialog(self.cfg.state_dir / "notes.txt", disc, self)
+            self._notes = NotesDialog(self.cfg.state_dir / "notes.txt", disc, self, self._mark_notes)
         self._notes.show()
         self._notes.raise_()
         self._notes.activateWindow()
+
+    def _mark_notes(self, text: str | None = None):
+        """The question mark in the top bar pops in and out as long as there is something in your notes."""
+        if text is None:
+            try:
+                text = (self.cfg.state_dir / "notes.txt").read_text(encoding="utf-8")
+            except (OSError, ValueError):
+                text = ""
+        self.notes_mark.setVisible(bool(text.strip()))
 
     def _put_shows_away(self):
         """Seasons that ended a while ago go into one archive file, so DiscRip has less to read."""
@@ -1193,6 +1207,8 @@ class MainWindow(AutoUpdate, SeriesRun, WindowHelpers, QMainWindow):
         self._title_lay.addWidget(self.version_btn)
         h.addWidget(self._title_box)
         h.addStretch()
+        h.addWidget(self.notes_mark)
+        self._mark_notes()
         self.studio_status = QLabel("")                  # Ripping from E: / Encoding / Idle
         self.studio_status.setObjectName("chip")
         self.studio_status.setTextFormat(Qt.RichText)
