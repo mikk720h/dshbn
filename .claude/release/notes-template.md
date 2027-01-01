@@ -21,5 +21,5 @@ The notes are the version's section in `CHANGELOG.md`, word for word:
   `CHANGELOG.md`, so nothing is announced twice.
 - No personal details: no names, e-mail addresses or private folders.
 
-At the approval step, show the version, the notes, a short list of what changed in `README.md`, and the new
+A big step (0.8.x → 0.9.0) has no approval step (CLAUDE.md). At the approval step of any other release, show the version, the notes, a short list of what changed in `README.md`, and the new
 About text if there is one. Say that approving publishes it on GitHub for everyone.

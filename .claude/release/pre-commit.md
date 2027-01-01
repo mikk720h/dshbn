@@ -1,6 +1,7 @@
 # Commit, build, publish (replaces phases 9, 10 and 11)
 
-Start only after the owner has approved the notes. DiscRip's order is different from the skill's: the
+Start only after the owner has approved the notes. A big step (0.8.x → 0.9.0) doesn't wait for that: the owner approved
+those for good (CLAUDE.md). DiscRip's order is different from the skill's: the
 Windows program is built and checked **before** anything is pushed. Follow the steps here and mark phases 10
 and 11 done; don't run their commands as well.
 

@@ -8,7 +8,7 @@ change only takes effect after DiscRip is restarted.
 ## Rules from the owner
 
 ### Git, pushing and releases
-- Commit or push only when the owner asks.
+- Commit or push only when the owner asks. The release of a big step is asked for once and for all (see below).
 - **Every update to DiscRip raises the version**, on test branches too: the owner must see
   a new number every time there is something to update to. Write it in both `pyproject.toml` and
   `discrip/__init__.py`. Only the owner can change these rules.
@@ -56,9 +56,13 @@ change only takes effect after DiscRip is restarted.
   - **`check_version.py` stops an update that has the old number.** Turn it on once in each copy, before the first
     push: `git config core.hooksPath .githooks`. Never go around it (`--no-verify`).
   - A situation these rules don't cover: ask the owner, don't guess.
-- **Test first, then release.** A new version goes to the test version and is tried on a computer. Release it only
-  when the owner says so in Claude. A release uses the number DiscRip already has.
-  What comes after a release is a new update.
+- **When an update becomes a release on GitHub** (the owner, 2027-01-01):
+  - **A big step, the 2nd number** (0.8.x → 0.9.0): release it as soon as the tests pass and the built program is checked,
+    without waiting for the owner. It takes all the smaller updates before it along. Tell the owner that it is out.
+  - **Any smaller update** (the 3rd or 4th number): a release of its own only after the owner has tried it and says so in Claude.
+  - **1.0** is only for the owner to decide (rule 10 above).
+  - The test version and the main PC get every update as before; that is where the owner tries it. A release uses the number
+    DiscRip already has. What comes after a release is a new update.
 - **Every push to `master`/`main` is a release.** Check the version (above), add the version's section to
   `CHANGELOG.md`, commit, `git tag -a new-vX.Y.Z`, then push `master`, `main` (kept equal to `master`) and
   the tag: `git push origin master:main master new-vX.Y.Z`. The tag starts with `new-` because versions were
