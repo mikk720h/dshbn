@@ -272,12 +272,13 @@ NAMELESS = re.compile(r"(?:(?:episode|afsnit|part|del|chapter)\s*)?\d*", re.I)
 
 
 def _more_than_tmdb(film: dict, show: dict, place: Place, listed: dict, length: float = 0) -> str:
-    """The first episode you have more of than TMDB knows, in the season the film goes last in or the next ("S4.E14"), when
-    that may be the film, whole or in parts: Daria's films are also the last episodes of their seasons. Not when those
+    """The first episode you have more of than TMDB knows, in the season the film goes last in or a next one TMDB doesn't
+    have ("S4.E14"), when that may be the film, whole or in parts: Daria's films are also the last episodes of their seasons. Not when those
     episodes have titles of their own and aren't as long as the film together."""
     counted = {s["season_number"]: s.get("episode_count") or 0 for s in listed.get("seasons") or [] if s.get("season_number")}
     length, each = film.get("seconds") or length, show.get("each") or {}
-    for season in (place.season, place.season + 1) if counted and place.where == SEASON else ():
+    after = [place.season + 1] if place.season + 1 not in counted else []
+    for season in (*after, place.season) if counted and place.where == SEASON else ():
         have = sorted(int(n) for n in (show.get("seasons") or {}).get(str(season)) or {})
         more = [n for n in have if n > counted.get(season, 0)]
         if not more or len(have) <= counted.get(season, 0):
@@ -290,15 +291,23 @@ def _more_than_tmdb(film: dict, show: dict, place: Place, listed: dict, length: 
     return ""
 
 
-TIME = re.compile(r"\byears? (?:after|before|later|earlier|ago)\b|\b(?:a|the) young(?:er)?\b|\bgrown[- ]up\b|\bprequel\b|"
-                  r"\bspin[- ]?off\b|\b(?:decades?|centur(?:y|ies)) (?:after|before|later|earlier)\b", re.I)
+TIME = re.compile(r"\byears? (?:after|before|later|earlier)\b|\b(?:decades?|centur(?:y|ies)) (?:after|before|later|earlier)\b", re.I)
+AT_ONCE = re.compile(r"\W*(?:[\w-]+\W+){1,3}?(?:years?|decades?|centur(?:y|ies)) (?:after|before|later|earlier)\b", re.I)
+YOUNG = re.compile(r"\byoung(?:er)?((?:\W+\w+){1,3})")
 
 
 def _says(film: dict, show: dict, asked: dict) -> str:
     """What TMDB says that helps you choose: its summary when that tells of another time, or that it is one of the show's
     specials. Only a help: Serenity isn't listed, and Avatar Aang's summary doesn't say that he is grown up."""
     text = asked.get(f"movie/{film.get('tmdb')}", {}).get("overview") or ""
-    told = next((s.strip() for s in re.split(r"(?<=[.!?])\s+", text) if TIME.search(s)), "")
+    people = {w for c in asked.get(f"tv/{show.get('tmdb')}/aggregate_credits", {}).get("cast") or [] for x in c.get("roles") or []
+              if (x.get("episode_count") or 0) >= 3 for w in re.findall(r"\b[A-Z]\w{3,}", x.get("character") or "")} - {"Self", "Voice", "Young"}
+
+    def tells(sentence: str) -> bool:                    # of the show's people, not of a villain who died fifty years ago
+        who = YOUNG.search(sentence)
+        return bool(AT_ONCE.match(sentence) or TIME.search(sentence) and people & set(re.findall(r"\w+", sentence))
+                    or who and people & set(re.findall(r"\w+", who[1])))
+    told = next((s.strip() for s in re.split(r"(?<=[a-z0-9)][.!?])\s+", text) if tells(s)), "")
     if told:
         return f"The summary says: “{told if len(told) <= 160 else told[:157].rstrip() + '…'}”"
     title = {tuple(words(n)) for n in _names(film)}
@@ -585,7 +594,7 @@ def _an_episode(cfg, film: dict, show: dict, fetch, asked: dict, stop=lambda: Fa
     day = asked.get(f"movie/{film.get('tmdb')}", {}).get("release_date")
     title, weekly = [" ".join(words(n)) for n in _names(film)], _anime(asked.get(its, {}))
     for path, got in asked.items():
-        for e in (got.get("episodes") or []) if path.startswith(f"{its}/season/") else []:
+        for e in (got.get("episodes") or []) if path.startswith(f"{its}/season/") and path != f"{its}/season/0" else []:
             name = words("x " + PART.sub("", e.get("name") or ""))[1:]       # with its "the"
             near = day and abs(int(day[:4]) - int((e.get("air_date") or "0")[:4])) <= 1 or film.get("few")      # First Contact is an episode's name too
             # One Piece is shown every week: another episode came the same day as the film

@@ -117,9 +117,12 @@ class MoreEpisodes(unittest.TestCase):
 
     def test_what_the_summary_says(self):
         its, film = show("Firefly", 2002, 2), item("Firefly: Dawn", 2030, 1)
-        says = lambda text, *names: showlinks._says(film, its, {"movie/1": {"overview": text}, "tv/2/season/0": {"episodes": [{"name": n} for n in names]}})
+        crew = {"cast": [{"roles": [{"character": "Malcolm Reynolds", "episode_count": 14}]}]}
+        says = lambda text, *names: showlinks._says(film, its, {"tv/2/aggregate_credits": crew, "movie/1": {"overview": text}, "tv/2/season/0": {"episodes": [{"name": n} for n in names]}})
         self.assertIn("Twenty years after", says("The crew is back. Twenty years after the war, all is new."))
-        self.assertEqual(says("The crew is back."), "")
+        self.assertIn("Malcolm", says("A young Captain Malcolm meets his crew."))
+        for text in ("The crew is back.", "They find a young girl named Pansy.", "They meet Wheelo, who died fifty years before."):
+            self.assertEqual(says(text), "")
         self.assertIn("specials", says("The crew is back.", "Firefly: Dawn"))
 
 
@@ -268,6 +271,8 @@ class NotHad(Base):
         got["tv/1/season/2"]["episodes"].append({"name": "Scorpion (1)", "air_date": "1997-05-21"})
         video = item("Voyager - Scorpion", 2010, 6, few=True)         # its episodes on a tape of their own, years later
         self.assertTrue(showlinks._an_episode(self.cfg, video, {"name": "Voyager", "tmdb": 1}, None, {**got, "tv/1": {}}))
+        special = {**got, "tv/1": about, "tv/1/season/0": {"episodes": [{"name": "Film Z", "air_date": "2009-12-12"}]}, "movie/9": {"release_date": "2009-12-12"}}
+        self.assertFalse(showlinks._an_episode(self.cfg, item("Film Z", 2009, 9), {"name": "Beck", "tmdb": 1}, None, special))
         self.assertTrue(known("The Broken Ear", 5))                    # Tintin's episodes are short too
         about |= {"original_language": "ja", "genres": [{"id": 16}]}
         self.assertFalse(known("Chopper's Kingdom", 5))
