@@ -304,19 +304,19 @@ More in the window:
   one from a disc, or an encoded one), right-click it and choose **It belongs in a show…**. **Where in the show…** moves it
   later, and **Take it out of the show** makes it only a movie again.
   DiscRip only remembers the place at first, for as long as it takes. Nothing is linked or copied in your own TV folder.
-* **Movies in shows** (Disc → Movies in shows…) lists the movies you have that seem to belong in one of your shows, found by
-  name, by a list of known ones (Serenity belongs in Firefly) and by the day they came out. Choose for each: where it's
-  supposed to be, last in a season, another place, or not in the show. Nothing is chosen for you. **Add a movie…** is for one
-  that isn't in the list, also one you don't have yet. When the last waiting episode of a show is done, or a movie that
-  belongs in a show you have, DiscRip finds its place. One that came out right before or after a season, or after the show,
-  gets that place without a question when it is surely the show's: an actor plays the same character in both, or it is on DiscRip's own
-  list. You are asked when it came out in the middle of a season, or when DiscRip can't tell. One where nobody does is
-  marked "maybe another story" in the list and not asked about. You can always move it in this window. Nothing waits for your answer: rip as
-  many as you like, and all the questions are in one window when you come back. A question you leave is asked again the
-  next time DiscRip opens.
-  A movie you don't have yet isn't asked about: it gets its place when you rip it. Tick **Also movies I don't have yet** to
-  see those for all your shows now and choose their places ahead. A movie with quite another name is found too, when at
-  least three of the show's main actors play their own characters in it; that is always a question.
+* **Movies in shows** (Disc → Movies in shows…) is for movies that are part of a show's story: they carry it on or finish
+  it, like Serenity for Firefly. Choose for each where you want to watch it: where it's supposed to be, last in a season,
+  another place, or not in the show. You can always change it here. **Add a movie…** is for one that isn't in the list, also
+  one you don't have yet.
+  When a movie is done, or the last waiting episode of a show, DiscRip looks whether they belong together:
+  - **On DiscRip's own short list of story movies:** it gets its place without a question.
+  - **The same people, but DiscRip can't tell whether it is the show's story:** you are asked.
+  - **A story of its own** is left out and not asked about: another story with the same name, a show with many movies (One Piece,
+    Jackass), or a movie from more than five years after the show ended. Tick **Also movies with a story of their own** to see them.
+
+  Nothing waits for your answer: rip as many as you like, and all the questions are in one window when you come back. A
+  question you leave is asked again the next time DiscRip opens. A movie you don't have yet gets its place or a question
+  when you rip it; tick **Also movies I don't have yet** to see those now.
   After you have moved both the movie and the show to your server, press **Make the links on my server**. Choose your
   server's Movies folder and TV folder in Settings → Behaviour first (`server_movies_folder`, `server_tv_folder`; both on
   the same shared folder). They are only opened when you press the button.

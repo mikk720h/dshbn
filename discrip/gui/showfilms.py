@@ -16,7 +16,7 @@ from discrip.logsetup import log
 from discrip.showfilm import SEASON, Place
 
 CHOOSE, NOT, OTHER = "choose", "not", "other"
-ELSE = ", maybe another story"
+ELSE = ", a story of its own"
 MISSING = ", you don't have it yet"
 
 
@@ -40,10 +40,10 @@ class ShowFilmsDialog(QDialog):
         self.setWindowTitle("Movies in shows")
         self.resize(820, 300 if self.asking else 600)
         lay = QVBoxLayout(self)
-        hint = QLabel("These movies seem to belong in a show, but you choose where. Nothing waits for your answer, and new "
+        hint = QLabel("Are these part of the show's story? Choose where you want to watch each one, or Not in the show. Nothing waits for your answer, and new "
                       "ones are added here while you are away. What you leave is asked again the next time DiscRip opens."
                       if self.asking else
-                      "These movies seem to belong in one of your shows. Choose where you want to watch each one; nothing happens "
+                      "These movies may be part of the story of one of your shows. Choose where you want to watch each one; nothing happens "
                       "to those you leave. A movie stays under your movies too. After you have moved the movie and the show to "
                       "your server, the button makes the links there. A link takes no extra space.")
         hint.setWordWrap(True)
@@ -58,6 +58,10 @@ class ShowFilmsDialog(QDialog):
         self.missing_box.setVisible(not self.asking)
         self.missing_box.toggled.connect(lambda _: self._look_again())
         lay.addWidget(self.missing_box)
+        self.own_box = QCheckBox("Also movies with a story of their own, like the Jackass and One Piece movies")
+        self.own_box.setVisible(not self.asking)
+        self.own_box.toggled.connect(self._filter)
+        lay.addWidget(self.own_box)
         self.table = QTableWidget(0, 3)
         self.table.setHorizontalHeaderLabels(["Movie", "Show", "Watch it"])
         self.table.verticalHeader().hide()
@@ -200,13 +204,14 @@ class ShowFilmsDialog(QDialog):
     def _filter(self, *_):
         text = self.search.text().strip().casefold()
         for r, f in enumerate(self.found):
-            self.table.setRowHidden(r, text not in f"{f.film} {f.show}".casefold())
+            own = f.story is False and f.answer is None and not self.own_box.isChecked()
+            self.table.setRowHidden(r, own or text not in f"{f.film} {f.show}".casefold())
 
     def _count(self):
         if self.asking:
             return
         chosen = sum(f.answer is not None for f in self.found)
-        self.said.setText(f"{len(self.found)} movies found. You chose a place for {chosen} of them."
+        self.said.setText(f"{sum(f.story is not False for f in self.found)} movies found. You chose a place for {chosen} of them."
                           if self.found else "No movie was found that belongs in one of your shows.")
 
     # -- the button
@@ -386,7 +391,7 @@ class ShowFilms:
         QTimer.singleShot(300, poll)
 
     def _place_itself(self, f) -> bool:
-        """A film from right before or after a season needs no question; Movies in shows can still move it."""
+        """A film that is part of the show's story needs no question; Movies in shows can still move it."""
         try:
             showlinks.remember(self.cfg.state_dir, f.film, f.year, f.show, f.place, f.show_year,
                                tmdb=f.tmdb, show_tmdb=f.show_tmdb, itself=True)

@@ -29,21 +29,47 @@ DIRECTLY = 5                       # years: a film this soon after a season came
 VOTES = 20                         # a film TMDB's users hardly know isn't asked about
 _lock = threading.RLock()
 
-# Films whose name doesn't say which show they are from, or whose place isn't told by the dates:
+MANY = 4                           # a show with so many films: each is a story of its own (One Piece, Jackass)
+
+# The same people in a film don't make it a part of the show: it must carry on or finish the show's story, and that can only
+# be judged. Those judged to be, which go into the show without a question:
 # (film, its year, show, the show's year, where, season)
 KNOWN = (
     ("Serenity", 2005, "Firefly", 2002, SEASON, 1),
+    ("24: Redemption", 2008, "24", 2001, SEASON, 6),
+    ("Battlestar Galactica: Razor", 2007, "Battlestar Galactica", 2004, SEASON, 3),
+    ("Battlestar Galactica: The Plan", 2009, "Battlestar Galactica", 2004, SEASON, 4),
+    ("Neon Genesis Evangelion: The End of Evangelion", 1997, "Neon Genesis Evangelion", 1995, SEASON, 1),
+    ("The End of Evangelion", 1997, "Neon Genesis Evangelion", 1995, SEASON, 1),
+    ("The X-Files", 1998, "The X-Files", 1993, SEASON, 5),
+    ("The X-Files: Fight the Future", 1998, "The X-Files", 1993, SEASON, 5),
+    ("Twin Peaks: Fire Walk with Me", 1992, "Twin Peaks", 1990, SEASON, 2),
+    ("Teen Titans: Trouble in Tokyo", 2006, "Teen Titans", 2003, SEASON, 5),
+    ("Star Wars: The Clone Wars", 2008, "Star Wars: The Clone Wars", 2008, START, 1),
+    ("Sex and the City", 2008, "Sex and the City", 1998, SEASON, 6),
+    ("The Inbetweeners Movie", 2011, "The Inbetweeners", 2008, SEASON, 3),
+    ("Batman Beyond: Return of the Joker", 2000, "Batman Beyond", 1999, SEASON, 3),
+    ("The Thorn Birds: The Missing Years", 1996, "The Thorn Birds", 1983, SEASON, 1),
+    ("Prescription: Murder", 1968, "Columbo", 1968, START, 1),
+    ("Ransom for a Dead Man", 1971, "Columbo", 1968, START, 1),
+    ("El Camino: A Breaking Bad Movie", 2019, "Breaking Bad", 2008, SEASON, 5),
+    ("Deadwood: The Movie", 2019, "Deadwood", 2004, SEASON, 3),
+    ("Veronica Mars", 2014, "Veronica Mars", 2004, SEASON, 3),
+)
+# ... and those with the same people where you may think either way: their place is known, and you are asked
+MAYBE = (
     ("Batman: Mask of the Phantasm", 1993, "Batman: The Animated Series", 1992, SEASON, 1),
     ("Batman & Mr. Freeze: SubZero", 1998, "Batman: The Animated Series", 1992, SEASON, 4),
     ("Batman: Mystery of the Batwoman", 2003, "The New Batman Adventures", 1997, SEASON, 2),
-    ("Prescription: Murder", 1968, "Columbo", 1968, START, 1),
-    ("Ransom for a Dead Man", 1971, "Columbo", 1968, START, 1),
     ("Oskar og Josefine", 2005, "Jesus & Josefine", 2003, SEASON, 1),
     ("The X-Files: I Want to Believe", 2008, "The X-Files", 1993, SEASON, 9),
-    ("24: Redemption", 2008, "24", 2001, SEASON, 6),
+    ("Sex and the City 2", 2010, "Sex and the City", 1998, SEASON, 6),
+    ("The Inbetweeners 2", 2014, "The Inbetweeners", 2008, SEASON, 3),
+    ("Downton Abbey", 2019, "Downton Abbey", 2010, SEASON, 6),
+    ("Downton Abbey: A New Era", 2022, "Downton Abbey", 2010, SEASON, 6),
+    ("Downton Abbey: The Grand Finale", 2025, "Downton Abbey", 2010, SEASON, 6),
     ("Doctor Who", 1996, "Doctor Who", 1963, SEASON, 26),
     ("Doctor Who: The Movie", 1996, "Doctor Who", 1963, SEASON, 26),
-    ("The Thorn Birds: The Missing Years", 1996, "The Thorn Birds", 1983, SEASON, 1),
     ("Avatar Aang: The Last Airbender", 2026, "Avatar: The Last Airbender", 2005, SEASON, 3),
     *((f"Star Trek: {name}", year, show, 1966, SEASON, 3) for show in ("Star Trek", "Star Trek: The Original Series")
       for name, year in (("The Motion Picture", 1979), ("The Wrath of Khan", 1982), ("The Search for Spock", 1984),
@@ -165,8 +191,9 @@ def _starts_with(show: dict, film: dict) -> bool:
     return any(len(words(a)) == 1 and words(b)[:1] == words(a) and not _by_name(a, b) for a in _names(show) for b in _names(film))
 
 
-def _known(film: dict, show: dict) -> tuple | None:
-    for name, year, its_show, show_year, where, season in KNOWN:
+def _known(film: dict, show: dict, films: tuple | None = None) -> tuple | None:
+    """(where, season) of a film on DiscRip's own lists. `films`: only on that one."""
+    for name, year, its_show, show_year, where, season in KNOWN + MAYBE if films is None else films:
         if film.get("year") and abs(film["year"] - year) > 1 or show.get("year") and abs(show["year"] - show_year) > 3:
             continue
         ours = [_plain(n) for n in _names(film)]
@@ -216,13 +243,13 @@ class Found:
     tmdb: int | None = None
     show_tmdb: int | None = None
     missing: bool = False                  # you don't have the film yet
-    certain: bool = False                  # surely so: its name and its actors both tell, or DiscRip knows it
-    story: bool | None = None              # it is the show's story; False: another with the same name; None: can't be told
+    certain: bool = False                  # a part of the show's story, by DiscRip's own list
+    story: bool | None = None              # its people are the show's; False: others, or a story of its own; None: can't be told
 
     @property
     def itself(self) -> bool:
-        """It is the show's and came out right before or after a season, so its place needs no question."""
-        return self.certain and self.story is True and self.sure and self.place.where != AFTER
+        """It is judged to be a part of the show's story, and its place is known: no question."""
+        return self.certain and self.sure and self.place.where != AFTER
 
 
 def _tmdb(api_key: str, path: str, fetch, **params) -> dict:
@@ -251,7 +278,7 @@ def supposed(cfg, film: dict, show: dict, fetch=None, asked: dict | None = None)
     counted = {str(s["season_number"]) for s in listed}
     if known:
         where, season = known
-        return Place(show["name"], where, numbers[0] if where == START else season), True, numbers
+        return Place(show["name"], where, numbers[0] if where == START else season), where == START or season in numbers, numbers
     out = get(f"movie/{film['tmdb']}").get("release_date") if film.get("tmdb") else ""
     for s in listed if out else []:                      # One Piece: TMDB knows the episodes' dates, not the seasons'
         if not s.get("air_date"):
@@ -291,14 +318,9 @@ def _roles(name: str) -> set[frozenset]:
     out = set()
     for part in plain.split("/"):
         every = set(words(part))
-        if every & {"himself", "herself", "themselves", "self"}:          # Jackass
-            out.add(frozenset({"self"}))
-        elif every - RANKS:
+        if not every & {"himself", "herself", "themselves", "self"} and every - RANKS:       # nobody plays a role in Jackass
             out.add(frozenset(every - RANKS))
     return out
-
-
-SELF = frozenset({"self"})
 
 
 def _plays_same(a: set, b: set) -> str:
@@ -344,7 +366,7 @@ def by_cast(cfg, shows: list[dict], fetch, asked: dict, stop=lambda: False) -> l
     main = []
     for s in shows:
         cast = [(c.get("id"), {r for x in c.get("roles") or [] if (x.get("episode_count") or 0) >= 3
-                               for r in _roles(x.get("character"))} - {SELF}, c.get("total_episode_count") or 0)
+                               for r in _roles(x.get("character"))}, c.get("total_episode_count") or 0)
                 for c in asked.get(f"tv/{s['tmdb']}/aggregate_credits", {}).get("cast") or []]
         main.append(sorted((c for c in cast if c[1]), key=lambda c: -c[2])[:6])
     _ahead(cfg, {f"person/{c[0]}/movie_credits" for cast in main if len(cast) >= 3 for c in cast}, fetch, asked, stop)
@@ -369,7 +391,7 @@ def shows_by_cast(cfg, film: dict, shows: list[dict], fetch, asked: dict, stop=l
         return []
     credits = f"movie/{film['tmdb']}/credits"
     _ahead(cfg, {credits}, fetch, asked, stop)
-    cast = [(c.get("id"), _roles(c.get("character")) - {SELF}) for c in asked.get(credits, {}).get("cast") or []][:10]
+    cast = [(c.get("id"), _roles(c.get("character"))) for c in asked.get(credits, {}).get("cast") or []][:10]
     _ahead(cfg, {f"person/{who}/tv_credits" for who, plays in cast if plays}, fetch, asked, stop)
     actors: dict = {}
     for who, plays in cast:
@@ -467,7 +489,7 @@ def not_had(cfg, shows: list[dict], films: list[dict], fetch=None, stop=lambda: 
     for s in shows:
         if left_alone(s["name"]) or stop():
             continue
-        known += [item for name, year, *_ in KNOWN for item in [{"name": name, "year": year, "tmdb": None}] if _known(item, s)
+        known += [item for name, year, *_ in KNOWN + MAYBE for item in [{"name": name, "year": year, "tmdb": None}] if _known(item, s)
                 and not any(h.get("year") and abs(h["year"] - year) <= 1 and (
                     _known(h, s) or any(_by_name(s["name"], n) for n in _names(h))) for h in films)]
         hits = _tmdb(cfg.tmdb.api_key, "search/movie", fetch, query=s["name"]).get("results") or [] if cfg.tmdb.api_key else []
@@ -480,6 +502,18 @@ def not_had(cfg, shows: list[dict], films: list[dict], fetch=None, stop=lambda: 
         if _among(f, had) is None and _among(f, new) is None:
             new.append(f)
     return new
+
+
+def _on_its_own(cfg, film: dict, show: dict, films: list[dict], fetch, asked: dict, count: dict) -> bool:
+    """A story of its own, with the show's people: one of many films of the show, or from years after it ended."""
+    last = str(asked.get(f"tv/{show.get('tmdb')}", {}).get("last_air_date") or "")[:4]
+    if last.isdigit() and film.get("year") and film["year"] - int(last) > DIRECTLY:
+        return True
+    if id(show) not in count:
+        every = _merged(films, not_had(cfg, [show], films, fetch))
+        count[id(show)] = sum(any(_by_name(a, b) for a in _names(show) for b in _names(f)) and not _known(f, show)
+                              and not (f.get("year") and show.get("year") and f["year"] < show["year"] - 1) for f in every)
+    return count[id(show)] >= MANY
 
 
 def _among(film: dict, films: list[dict]) -> dict | None:
@@ -525,6 +559,7 @@ def look(cfg, queue=None, show: str = "", film: str = "", fetch=None, missing: b
         found = [p for p in found if words(_bare(film)[0]) in map(words, _names(p[0]))
                  and (not _bare(film)[1] or p[0].get("year") in (None, _bare(film)[1]))]
     _ask_ahead(cfg, found, fetch, asked, stop)
+    count: dict = {}
     for f, s in found:
         unseen, (story, certain) = any(f is n for n in new), _its_story(cfg, f, s, fetch, asked)
         if (id(f), id(s)) not in crew and not _known(f, s) and _starts_with(s, f) \
@@ -533,13 +568,17 @@ def look(cfg, queue=None, show: str = "", film: str = "", fetch=None, missing: b
             continue
         named = _known(f, s) or any(_by_name(a, b) for a in _names(s) for b in _names(f))
         if (id(f), id(s)) in crew and not (story and named):      # only the actors tell: always a question
-            story, certain = True, False
-        certain = certain and bool(named)                # one that only begins with the show's word is asked about (Beck)
+            story = True
+        certain = _known(f, s, KNOWN) is not None
         if unseen and not story:                         # one you don't have must surely be the show's
             continue
         place, sure, seasons = supposed(cfg, f, s, fetch, asked)
         if unseen and _an_episode(cfg, f, s, fetch, asked, stop):
             continue
+        if story and not _known(f, s) and _on_its_own(cfg, f, s, films, fetch, asked, count):
+            if unseen:
+                continue
+            story = False
         out.append(Found(f["name"], f.get("year"), s["name"], s.get("year"), place, sure, seasons,
                          missing=unseen, story=story, certain=certain, tmdb=f.get("tmdb"), show_tmdb=s.get("tmdb")))
     if not show and not film:                            # those you put in a show yourself

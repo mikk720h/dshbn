@@ -144,7 +144,7 @@ class NoQuestion(Base):
                    {"id": 8, "roles": [{"character": "Guard", "episode_count": 1}]}]
 
         def look(day, actors):
-            self.listed([item("Battlestar Galactica: Razor", 2007, 9)], [show("Battlestar Galactica", 2003, 1, (3, 4))])
+            self.listed([item("Battlestar Galactica: Something", 2007, 9)], [show("Battlestar Galactica", 2003, 1, (3, 4))])
             answers = {"tv/1": {"seasons": [{"season_number": 3, "air_date": "2006-10-06"}, {"season_number": 4, "air_date": "2008-04-04"}]},
                        "tv/1/season/3": {"episodes": [{"episode_number": 1, "air_date": "2006-10-06"}, {"episode_number": 2, "air_date": "2007-03-25"}]},
                        "movie/9": {"release_date": day}, "tv/1/aggregate_credits": {"cast": regular},
@@ -153,7 +153,7 @@ class NoQuestion(Base):
                 found, = showlinks.look(cfg)
             return found.place.text(), found.itself, found.story
         end = "at the end of Battlestar Galactica season 3"
-        self.assertEqual(look("2007-11-24", [(1, "Lee Adama (voice)"), (5, "X")]), (end, True, True))      # one is enough
+        self.assertEqual(look("2007-11-24", [(1, "Lee Adama (voice)"), (5, "X")]), (end, False, True))     # the same people, but is it the story? Asked
         self.assertEqual(look("2007-11-24", [(1, "Batman"), (8, "Guard"), (5, "Lee Adama")]), (end, False, False))
         self.assertEqual(look("2007-11-24", []), (end, False, None))
         self.assertEqual(look("2007-01-01", [(1, "Lee Adama")]), ("after Battlestar Galactica S3.E1", False, True))
@@ -162,7 +162,7 @@ class NoQuestion(Base):
         same = lambda a, b: showlinks._plays_same(showlinks._roles(a), showlinks._roles(b))
         for a, b, how in (("James T. Kirk", "Admiral James T. Kirk", "same"), ("Mal Reynolds", "Malcolm 'Mal' Reynolds", "like"),
                           ("Spock", "Captain Spock", "same"), ("Data", "Lt. Commander Data (voice)", "same"),
-                          ("Spock", "Spock Prime", "like"), ("Spock", "Spock (archive footage)", ""), ("Himself", "Self - Host", "same"),
+                          ("Spock", "Spock Prime", "like"), ("Spock", "Spock (archive footage)", ""), ("Himself", "Self - Host", ""),
                           ("Captain", "Doctor", ""), ("", "", ""), ("Batman / Bruce Wayne", "Bruce Wayne", "same")):
             self.assertEqual(same(a, b), how, (a, b))
 
@@ -232,13 +232,30 @@ class NotHad(Base):
 
     def test_a_show_of_one_word_needs_two_actors(self):
         cfg = replace(self.cfg, tmdb=replace(self.cfg.tmdb, api_key="k"))
-        me = lambda *ids: {"cast": [{"id": n, "character": "Self", "roles": [{"character": "Himself", "episode_count": 9}]} for n in ids]}
+        me = lambda *ids, who="Role": {"cast": [{"id": n, "character": f"{who} {n}", "roles": [{"character": f"{who} {n}", "episode_count": 9}]} for n in ids]}
         asked = {"tv/1/aggregate_credits": me(1, 2, 3), "movie/1/credits": me(1, 2), "movie/2/credits": me(1, 8)}
-        self.listed([item("Jackass Number Two", 2006, 1), item("Jackass in Translation", 2003, 2), item("Jackass Unknown", 2004)],
-                    [show("Jackass", 2000, 1)])
+        self.listed([item("Psych 2: Gus", 2006, 1), item("Psych in Translation", 2003, 2), item("Psych Unknown", 2004)],
+                    [show("Psych", 2000, 1)])
         with mock.patch.object(showlinks, "_tmdb", lambda k, path, f, **p: asked.get(path, {})):
             self.assertEqual([(f.film, f.story, f.certain) for f in showlinks.look(cfg)],
-                             [("Jackass Number Two", True, False)])
+                             [("Psych 2: Gus", True, False)])
+            asked["tv/1/aggregate_credits"] = asked["movie/1/credits"] = me(1, 2, 3, who="Self")      # Jackass: nobody plays a role
+            self.assertEqual(showlinks.look(cfg), [])
+
+    def test_a_story_of_its_own_isnt_asked_about(self):
+        cfg = replace(self.cfg, tmdb=replace(self.cfg.tmdb, api_key="k"))
+        role = {"cast": [{"id": 1, "character": "Luffy", "roles": [{"character": "Luffy", "episode_count": 99}]}]}
+        asked = {"tv/1/aggregate_credits": role, "tv/1": {"last_air_date": "2006-01-01"}}
+        asked |= {f"movie/{n}/credits": role for n in range(1, 9)}
+
+        def stories(*films):
+            self.listed(list(films), [show("One Piece", 1999, 1)])
+            with mock.patch.object(showlinks, "_tmdb", lambda k, path, f, **p: asked.get(path, {})):
+                return [f.story for f in showlinks.look(cfg)]
+        some = [item(f"One Piece: Film {n}", 2001 + n, n) for n in range(1, 5)]
+        self.assertEqual(stories(*some[:3]), [True] * 3)
+        self.assertEqual(stories(*some), [False] * 4)                                    # many: none is needed for the show
+        self.assertEqual(stories(item("One Piece: Late", 2012, 5)), [False])             # Justice League: Doom
 
     def test_a_new_film_finds_its_show_by_its_actors(self):
         cfg = replace(self.cfg, tmdb=replace(self.cfg.tmdb, api_key="k"))
