@@ -16,7 +16,7 @@ from dataclasses import asdict, dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
-from discrip import series
+from discrip import imdb, series
 from discrip.logsetup import log
 from discrip.naming import long_path, safe_name, strip_id
 from discrip.showfilm import AFTER, FIRST_NUMBER, MARK, SEASON, START, Place, nfo_text
@@ -271,16 +271,33 @@ def _an_own_episode(film: dict, show: dict, length: float = 0, specials: bool = 
 NAMELESS = re.compile(r"(?:(?:episode|afsnit|part|del|chapter)\s*)?\d*", re.I)
 
 
-def _more_than_tmdb(film: dict, show: dict, place: Place, listed: dict, length: float = 0) -> str:
+def _counted(listed: dict) -> dict:
+    return {s["season_number"]: s.get("episode_count") or 0 for s in listed.get("seasons") or [] if s.get("season_number")}
+
+
+def _by_imdb(film: dict, show: dict, listed: dict, imdb_has: dict) -> str:
+    """The episode IMDb has the film as, when you have that episode too: Daria's Is It Fall Yet? is S4.E14 there. Only one
+    TMDB doesn't count: Firefly has an ordinary episode with the film's name."""
+    counted, title = _counted(listed), [words("x " + n)[1:] for n in _names(film)]
+    for (season, number), names in sorted(imdb_has.items()):
+        if season and counted.get(season) and not 0 < number <= counted[season] and str(number) in (show.get("seasons") or {}).get(str(season), {}):
+            for n in names:
+                n = words("x " + PART.sub("", n))[1:]
+                if n and any(t[-len(n):] == n for t in title) and (len(n) > 1 or n in title):
+                    return f"S{season}.E{number}"
+    return ""
+
+
+def _more_than_tmdb(film: dict, show: dict, place: Place, listed: dict, length: float = 0, imdb_has: dict | None = None) -> str:
     """The first episode you have more of than TMDB knows, in the season the film goes last in or a next one TMDB doesn't
     have ("S4.E14"), when that may be the film, whole or in parts: Daria's films are also the last episodes of their seasons. Not when those
-    episodes have titles of their own and aren't as long as the film together."""
-    counted = {s["season_number"]: s.get("episode_count") or 0 for s in listed.get("seasons") or [] if s.get("season_number")}
+    episodes have titles of their own and aren't as long as the film together, nor those IMDb has under other names."""
+    counted = _counted(listed)
     length, each = film.get("seconds") or length, show.get("each") or {}
     after = [place.season + 1] if place.season + 1 not in counted else []
     for season in (*after, place.season) if counted and place.where == SEASON else ():
         have = sorted(int(n) for n in (show.get("seasons") or {}).get(str(season)) or {})
-        more = [n for n in have if n > counted.get(season, 0)]
+        more = [n for n in have if not 0 < n <= counted.get(season, 0) and (season, n) not in (imdb_has or {})]
         if not more or len(have) <= counted.get(season, 0):
             continue
         about = [each.get(f"{season}.{n}") or ["", 0] for n in more]
@@ -786,7 +803,7 @@ def look(cfg, queue=None, show: str = "", film: str = "", fetch=None, missing: b
         found = [p for p in found if words(_bare(film)[0]) in map(words, _names(p[0]))
                  and (not _bare(film)[1] or p[0].get("year") in (None, _bare(film)[1]))]
     _ask_ahead(cfg, found, fetch, asked, stop)
-    count: dict = {}
+    count, imdb_has = {}, {}
     for f, s in found:
         unseen, (story, certain) = any(f is n for n in new), _its_story(cfg, f, s, fetch, asked)
         if (id(f), id(s)) not in crew and not _known(f, s) and _starts_with(s, f) \
@@ -807,10 +824,13 @@ def look(cfg, queue=None, show: str = "", film: str = "", fetch=None, missing: b
             continue
         place, sure, seasons = supposed(cfg, f, s, fetch, asked)
         there, surely = _an_own_episode(f, s, 60 * (asked.get(f"movie/{f.get('tmdb')}", {}).get("runtime") or 0))
-        if surely:
+        its = asked.get(f"tv/{s.get('tmdb')}", {})
+        if id(s) not in imdb_has:
+            imdb_has[id(s)] = next((e for n in _names(s) for e in [imdb.every_episode(cfg.cache_dir, n, s.get("year"))] if e), {})
+        if surely or _by_imdb(f, s, its, imdb_has[id(s)]):
             continue
-        there = there or certain and _more_than_tmdb(f, s, place, asked.get(f"tv/{s.get('tmdb')}", {}),
-                                                     60 * (asked.get(f"movie/{f.get('tmdb')}", {}).get("runtime") or 0)) or ""
+        there = there or certain and _more_than_tmdb(f, s, place, its, 60 * (asked.get(f"movie/{f.get('tmdb')}", {}).get("runtime") or 0),
+                                                     imdb_has[id(s)]) or ""
         if unseen and (_not_a_film(f, s, asked.get(f"movie/{f.get('tmdb')}", {})) or _an_episode(cfg, f, s, fetch, asked, stop)):
             continue
         if story and not _known(f, s) and _on_its_own(cfg, f, s, films, fetch, asked, count):

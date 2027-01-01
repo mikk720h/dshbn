@@ -307,6 +307,26 @@ def episode_titles(cache_dir: Path, show: str, season: int, year: int | None = N
     return "", {}
 
 
+def every_episode(cache_dir: Path, show: str, year: int | None = None) -> dict[tuple[int, int], list[str]]:
+    """{(season, episode): its titles} of the best-known show of that name, with episode 0 (a film between two seasons). {}
+    when IMDb doesn't know it (or the index isn't there yet)."""
+    for hit in search(cache_dir, show, "tv"):
+        if year and hit.year and abs(hit.year - year) > 1:
+            continue
+        try:
+            db = sqlite3.connect(f"file:{index_path(cache_dir)}?mode=ro", uri=True)
+            try:
+                rows = db.execute("SELECT season, episode, title, original FROM episodes WHERE show = ?", (hit.imdb_id,)).fetchall()
+            finally:
+                db.close()
+        except sqlite3.Error as exc:
+            log.debug("IMDb index unreadable: %s", exc)
+            return {}
+        if rows:
+            return {(int(s), int(e)): [n for n in (t, o) if n] for s, e, t, o in rows if s is not None and e is not None}
+    return {}
+
+
 def search(cache_dir: Path, name: str, kind: str | None = None) -> list[ImdbTitle]:
     """Films/shows whose title (or original title) is exactly `name`, most voted first; [] when
     the index isn't there (yet). When there is none, `name` with its number written another way

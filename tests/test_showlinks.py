@@ -115,6 +115,16 @@ class MoreEpisodes(unittest.TestCase):
         self.assertEqual(more(14, {"4.14": ["Episode 14", 1400]}), "S4.E14")
         self.assertEqual(more(14, {"4.14": ["Lost Girls", 1400]}), "")
 
+    def test_an_episode_on_imdb(self):
+        tmdb, film = {"seasons": [{"season_number": 4, "episode_count": 13}]}, item("Daria: Is It Fall Yet?", 2000)
+        its = {"name": "Daria", "seasons": {"4": {str(n): ["DVD"] for n in range(0, 15)}}}
+        here = lambda f, **has: showlinks._by_imdb(f, its, tmdb, {(4, int(k[1:])): [v] for k, v in has.items()})
+        self.assertEqual(here(film, e13="Dye!", e14="Is It Fall Yet?"), "S4.E14")
+        self.assertEqual(here(film, e0="Is It Fall Yet?"), "S4.E0")
+        self.assertEqual(here(film, e11="Is It Fall Yet?", e15="Is It Fall Yet?"), "")       # an ordinary one; one you don't have
+        more = lambda has: showlinks._more_than_tmdb(film, {**its, "seasons": {"4": {str(n): [] for n in range(1, 15)}}}, Place("Daria", SEASON, 4), tmdb, 0, has)
+        self.assertEqual((more({}), more({(4, 14): ["Another"]})), ("S4.E14", ""))
+
     def test_what_the_summary_says(self):
         its, film = show("Firefly", 2002, 2), item("Firefly: Dawn", 2030, 1)
         crew = {"cast": [{"roles": [{"character": "Malcolm Reynolds", "episode_count": 14}]}]}

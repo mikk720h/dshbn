@@ -100,6 +100,9 @@ class ImdbIndexTests(unittest.TestCase):
         name, titles = imdb.episode_titles(self.cache, "Neon Genesis Evangelion", 1, 1995)
         self.assertEqual(name, "Neon Genesis Evangelion")
         self.assertEqual(titles, {1: "Shito, Shuurai", 3: "Take care of yourself"})   # "Episode #1.2": no title
+        every = imdb.every_episode(self.cache, "Neon Genesis Evangelion", 1995)
+        self.assertEqual({n for s, n in every if s == 1 and n}, set(titles))
+        self.assertEqual(imdb.every_episode(self.cache, "Neon Genesis Evangelion", 1980), {})
         _, english = imdb.episode_titles(self.cache, "Neon Genesis Evangelion", 1, style="english")
         self.assertEqual(english, {1: "Angel Attack", 3: "Take care of yourself"})
         _, both = imdb.episode_titles(self.cache, "Neon Genesis Evangelion", 1, style="both")
