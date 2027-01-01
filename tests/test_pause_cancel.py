@@ -101,7 +101,7 @@ class CancelEncoding(test_pipeline.Base):
         self.assertTrue(self._wait(lambda: a.cancelled))
         self.assertTrue(os.path.isfile(a.src))                        # the rip is kept
         self.assertEqual(list((self.dir / "out").rglob("*.incomplete*")), [])
-        self.assertTrue(self._wait(lambda: b.status == DONE, 60))
+        self.assertTrue(self._wait(lambda: b.status == DONE and self.told, 60))     # told a moment after
         self.assertEqual(self.told, [b])                              # no "Encode failed" for what you stopped
 
     def test_cancelled_before_handbrake_has_started(self):
