@@ -121,7 +121,7 @@ class MoreEpisodes(unittest.TestCase):
         says = lambda text, *names: showlinks._says(film, its, {"tv/2/aggregate_credits": crew, "movie/1": {"overview": text}, "tv/2/season/0": {"episodes": [{"name": n} for n in names]}})
         self.assertIn("Twenty years after", says("The crew is back. Twenty years after the war, all is new."))
         self.assertIn("Malcolm", says("A young Captain Malcolm meets his crew."))
-        for text in ("The crew is back.", "They find a young girl named Pansy.", "They meet Wheelo, who died fifty years before."):
+        for text in ("The crew is back.", "They find a young girl named Pansy.", "They meet Wheelo, who died fifty years before.", "20 years after his escape, the pirate Shiki is back."):
             self.assertEqual(says(text), "")
         self.assertIn("specials", says("The crew is back.", "Firefly: Dawn"))
 

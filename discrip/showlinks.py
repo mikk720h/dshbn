@@ -292,7 +292,7 @@ def _more_than_tmdb(film: dict, show: dict, place: Place, listed: dict, length: 
 
 
 TIME = re.compile(r"\byears? (?:after|before|later|earlier)\b|\b(?:decades?|centur(?:y|ies)) (?:after|before|later|earlier)\b", re.I)
-AT_ONCE = re.compile(r"\W*(?:[\w-]+\W+){1,3}?(?:years?|decades?|centur(?:y|ies)) (?:after|before|later|earlier)\b", re.I)
+AT_ONCE = re.compile(r"\W*(?:[\w-]+\W+){1,3}?(?:years?|decades?|centur(?:y|ies)) (?:after|before|later|earlier)\b(?! (?:his|her|their)\b)", re.I)
 YOUNG = re.compile(r"\byoung(?:er)?((?:\W+\w+){1,3})")
 
 
