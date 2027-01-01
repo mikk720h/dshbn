@@ -166,6 +166,7 @@ class NoQuestion(Base):
             self.assertEqual(same(a, b), how, (a, b))
 
     def test_a_known_one(self):
+        self.assertEqual(showlinks._known(item("Doctor Who - The Movie", 1996), show("Doctor Who", 1963)), (SEASON, 26))
         self.listed([item("Serenity", 2005)], [show("Firefly", 2002)])
         self.assertTrue(showlinks.look(self.cfg)[0].itself)
 

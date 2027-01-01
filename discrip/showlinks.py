@@ -42,6 +42,7 @@ KNOWN = (
     ("The X-Files: I Want to Believe", 2008, "The X-Files", 1993, SEASON, 9),
     ("24: Redemption", 2008, "24", 2001, SEASON, 6),
     ("Doctor Who", 1996, "Doctor Who", 1963, SEASON, 26),
+    ("Doctor Who: The Movie", 1996, "Doctor Who", 1963, SEASON, 26),
     ("The Thorn Birds: The Missing Years", 1996, "The Thorn Birds", 1983, SEASON, 1),
     ("Avatar Aang: The Last Airbender", 2026, "Avatar: The Last Airbender", 2005, SEASON, 3),
     *((f"Star Trek: {name}", year, show, 1966, SEASON, 3) for show in ("Star Trek", "Star Trek: The Original Series")
