@@ -43,6 +43,7 @@ class Job:
     label: str = ""               # what to show in lists, e.g. "Alien (1979)" or "Matador S01E03"
     kind: str = "movie"           # movie | episode | extra | cut (another version of an episode)
     place: dict = field(default_factory=dict)      # a film that is part of a show too: where in it (showfilm.Place)
+    looked: bool = False          # done, and looked whether a film belongs in a show (gui/showfilms.py); nothing left to ask
     in_show: str = ""             # its second name in the show's folder here, only made by 0.8.8.3
     flag: str = ""                # e.g. "several cuts ripped, check which is right"
     sure: str = ""                # how sure the film's name is, with the reason (sure.py): "A guess: only ..."

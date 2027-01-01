@@ -211,6 +211,18 @@ class NotHad(Base):
             self.listed([], [show("Ship Show", 2002, 3)])
             self.assertEqual([(f.film, f.missing) for f in showlinks.look(cfg, missing=True)], [("Another Name", True)])
 
+    def test_a_new_film_finds_its_show_by_its_actors(self):
+        cfg = replace(self.cfg, tmdb=replace(self.cfg.tmdb, api_key="k"))
+        plays = lambda n, **m: {"id": 3, "character": f"Role {n}", **m}
+        asked = {"movie/1/credits": {"cast": [{"id": n, "character": f"Role {n}"} for n in (1, 2, 3)]}}
+        for n in (1, 2, 3):
+            asked[f"person/{n}/tv_credits"] = {"cast": [plays(n, episode_count=14)]}
+        self.listed([item("Another Name", 2005, 1)], [show("Ship Show", 2002, 3)])
+        with mock.patch.object(showlinks, "_tmdb", lambda k, path, f, **p: asked.get(path, {})):
+            self.assertEqual([(f.show, f.story) for f in showlinks.look(cfg, film="Another Name (2005)")], [("Ship Show", True)])
+            asked["person/3/tv_credits"] = {"cast": [plays(3, episode_count=1)]}
+            self.assertEqual(showlinks.look(cfg, film="Another Name (2005)"), [])
+
     def test_one_you_have_under_another_spelling(self):
         films = [item("Star Trek II: The Wrath of Khan", 1982), item("Oskar & Josefine", 2005)]
         new = showlinks.not_had(self.cfg, [show("Star Trek", 1966), show("Jesus & Josefine", 2003)], films)
@@ -363,7 +375,7 @@ class WindowTests(Base):
         from discrip.gui import showfilms
         asked = []
         win = showfilms.ShowFilms()
-        win.cfg, win.queue, win._quitting, win._ask_show_films = self.cfg, SimpleNamespace(jobs=[]), False, asked.extend
+        win.cfg, win.queue, win._quitting, win._ask_show_films = self.cfg, SimpleNamespace(jobs=[], save=lambda: None), False, asked.extend
         job = Job(src="a", dst=str(self.cfg.paths.series_dir / "Firefly" / "S1.E1 ∙ A.mkv"), preset_file="p", preset_name="n",
                   kind="episode", status=PENDING)
         win._check_show_films([job])
@@ -373,6 +385,30 @@ class WindowTests(Base):
             win._check_show_films([job])
             self.wait(lambda: win._films_look is None)
         self.assertEqual((asked, showlinks.load(self.cfg.state_dir)), ([middle], []))
+        self.assertFalse(job.looked)                        # not answered: asked again when DiscRip opens
+
+    def test_a_pile_is_one_window(self):
+        from PySide6.QtWidgets import QWidget
+        from discrip.gui import showfilms
+
+        class Win(QWidget, showfilms.ShowFilms):
+            told = 0
+
+            def notify(self, *_):
+                self.told += 1
+        win = Win()
+        win.cfg, win.queue = self.cfg, self.queue
+        one, two = (showlinks.Found(n, 2002, "Firefly", 2002, Place("Firefly", AFTER, 1, 1), True) for n in ("One", "Two"))
+        win._ask_show_films([one])
+        d = win._films_window
+        d.boxes[0].setCurrentIndex(1)
+        d._picked(0)
+        win._ask_show_films([one, two])
+        self.assertIs(win._films_window, d)
+        self.assertEqual(([f.film for f in d.found], d.boxes[0].currentIndex(), d.boxes[1].currentIndex(), win.told),
+                         (["One", "Two"], 1, 0, 1))
+        d.close()
+        self.assertIsNone(win._films_window)
 
     def test_a_film_you_dont_have_yet(self):
         from discrip.gui import dialogs, showfilms
@@ -408,7 +444,7 @@ class WindowTests(Base):
             def _ask_show_films(self, found):
                 self.asked = (self.asked or []) + [f.film for f in found]
         win = Win()
-        win.cfg, win.queue = self.cfg, SimpleNamespace(jobs=[])
+        win.cfg, win.queue = self.cfg, SimpleNamespace(jobs=[], save=lambda: None)
         root = self.cfg.paths.series_dir / "Firefly (2002)"
         jobs = [Job(src="a", dst=str(root / f"S1.E{n} ∙ A.mkv"), preset_file="p", preset_name="n", kind="episode", status=PENDING)
                 for n in (1, 2)]
@@ -422,6 +458,7 @@ class WindowTests(Base):
         self.assertIsNone(win.asked)                        # right after the show: no question
         self.assertIn("at the end of Firefly season 1", win.told[1])
         self.assertEqual(showlinks.load(self.cfg.state_dir)[0]["place"]["season"], 1)
+        self.assertEqual([j.looked for j in jobs], [True, True])                 # not again after a restart either
         win._check_show_films(jobs)
         self.assertIsNone(win._films_look)
 

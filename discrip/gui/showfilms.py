@@ -4,7 +4,6 @@ server. Also the question DiscRip asks by itself when a new show or movie is don
 from __future__ import annotations
 
 import threading
-import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
@@ -41,8 +40,8 @@ class ShowFilmsDialog(QDialog):
         self.setWindowTitle("Movies in shows")
         self.resize(820, 300 if self.asking else 600)
         lay = QVBoxLayout(self)
-        hint = QLabel(("This movie seems" if len(found) == 1 else "These movies seem") + " to belong in "
-                      "a show, but DiscRip can't be sure of the place. Where do you want to watch " + ("it" if found and len(found) == 1 else "each one") + "?"
+        hint = QLabel("These movies seem to belong in a show, but you choose where. Nothing waits for your answer, and new "
+                      "ones are added here while you are away. What you leave is asked again the next time DiscRip opens."
                       if self.asking else
                       "These movies seem to belong in one of your shows. Choose where you want to watch each one; nothing happens "
                       "to those you leave. A movie stays under your movies too. After you have moved the movie and the show to "
@@ -127,6 +126,11 @@ class ShowFilmsDialog(QDialog):
             self.table.setCellWidget(r, 2, box)
         self._filter()
         self._count()
+
+    def more(self, found: list):
+        """More to ask about; what you chose already stays."""
+        have = {showlinks._pair(f.film, f.year, f.show) for f in self.found}
+        self._fill(self.found + [f for f in found if showlinks._pair(f.film, f.year, f.show) not in have])
 
     def _options(self, r: int):
         f, box = self.found[r], self.boxes[r]
@@ -304,8 +308,12 @@ class ShowFilmsDialog(QDialog):
 
 
 class ShowFilms:
-    """The main window's part: when the last waiting file of a show, or a movie, is done, look once whether a movie
-    belongs in it and ask about those you haven't answered."""
+    """The main window's part. When a movie is done, or the last waiting file of a show, look whether a movie belongs in a
+    show. Nothing waits for an answer: you can rip a pile, and every question is in one window when you come back. What
+    was done before DiscRip closed, or not answered yet, is looked at again the next time it opens."""
+
+    _films_look = None
+    _films_window = None
 
     def show_films_in_shows(self):
         d = ShowFilmsDialog(self.cfg, self.queue, self)
@@ -314,50 +322,66 @@ class ShowFilms:
         return d
 
     def _check_show_films(self, jobs):
-        done = {j.id for j in jobs if j.status == DONE and not j.review}
-        if not hasattr(self, "_films_seen"):                 # what was done before DiscRip opened
-            self._films_seen, self._films_asked, self._films_look = done, set(), None
+        if self._films_look is not None or self._quitting:
             return
-        if self._films_look is not None or done <= self._films_seen or self._quitting:
+        if not hasattr(self, "_films_seen"):
+            self._films_seen = set()                         # jobs looked at since DiscRip opened
+            self._films_asked = set()                        # and films asked about: not again after every disc
+        new = [j for j in jobs if j.status == DONE and not j.review and not j.looked and j.id not in self._films_seen]
+        if not new:
             return
         root = Path(self.cfg.paths.series_dir)
 
         def show_of(job):
             dst = Path(job.dst)
             return dst.relative_to(root).parts[0] if job.kind == "episode" and dst.is_relative_to(root) else ""
-        busy = {show_of(j) for j in jobs if j.status in (PENDING, RUNNING, HELD)}
-        todo = []
-        for j in jobs:
-            if j.id not in done or j.id in self._films_seen or (show_of(j) and show_of(j) in busy):
+        busy = {show_of(j) for j in jobs if j.status in (PENDING, RUNNING, HELD)} - {""}
+        todo: dict[tuple, list] = {}
+        for j in new:
+            if show_of(j) in busy:
                 continue
             self._films_seen.add(j.id)
             what = ("show", show_of(j)) if j.kind == "episode" else ("film", j.label)
-            if j.kind in ("episode", "movie") and what[1] and not j.place and what not in self._films_asked:
-                self._films_asked.add(what)
-                todo.append(what)
+            if j.kind in ("episode", "movie") and what[1] and not j.place:
+                todo.setdefault(what, []).append(j)
         if not todo:
             return
-        cfg, queue, out = self.cfg, self.queue, []
+        cfg, queue, out, settled = self.cfg, self.queue, [], []
 
         def work():
-            for kind, name in todo:
+            serverfilms.films(cfg)                           # the list of your server, looked up again when it is old
+            for (kind, name), its in todo.items():
                 try:
-                    out.extend(f for f in showlinks.look(
-                        cfg, queue, missing=kind == "show", **{kind: name}) if not f.answered and f.story is not False
-                               and f not in out)
+                    found = [f for f in showlinks.look(cfg, queue, missing=kind == "show", **{kind: name})
+                             if not f.answered and f.story is not False]
                 except Exception as exc:  # noqa: BLE001 - only a question
                     log.info("Is there a movie for %s? %s", name, exc)
+                    continue
+                out.extend(f for f in found if f not in out)
+                if all(f.itself for f in found):
+                    settled.extend(its)
         t = self._films_look = threading.Thread(target=work, name="show-films", daemon=True)
         t.start()
-        since = time.monotonic()
 
         def poll():
-            if t.is_alive() and time.monotonic() - since < 120:
+            if t.is_alive():
                 QTimer.singleShot(300, poll)
                 return
             self._films_look = None
-            ask = [f for f in out if not f.itself or not self._place_itself(f)]
-            if ask and not self._quitting:
+            if self._quitting:                               # looked at again when DiscRip opens
+                return
+            placed = [f for f in out if f.itself and self._place_itself(f)]
+            if placed:
+                first = placed[0]
+                self.notify("A movie in a show", f"{first.film} goes {first.place.text()}{MISSING if first.missing else ''}."
+                            if len(placed) == 1 else f"{len(placed)} movies have their place in a show now. See Disc, Movies in shows.")
+            if settled:
+                for j in settled:
+                    j.looked = True
+                self.queue.save()
+            ask = [f for f in out if f not in placed and (f.film, f.year, f.show) not in self._films_asked]
+            if ask:
+                self._films_asked |= {(f.film, f.year, f.show) for f in ask}
                 self._ask_show_films(ask)
         QTimer.singleShot(300, poll)
 
@@ -370,13 +394,21 @@ class ShowFilms:
             log.warning("The place of %s wasn't kept: %s", f.film, exc)
             return False
         log.info("%s goes %s%s. Change it in Disc, Movies in shows.", f.film, f.place.text(), MISSING if f.missing else "")
-        self.notify("A movie in a show", f"{f.film} goes {f.place.text()}" + (MISSING if f.missing else "") + ".")
         return True
 
     def _ask_show_films(self, found):
+        """One window for all of them: it grows while you are away."""
         log.info("Movies that seem to belong in a show: %s", ", ".join(f"{f.film} ({f.show})" for f in found))
+        if self._films_window is not None:
+            self._films_window.more(found)
+            return
         self.notify("A movie in a show", f"{found[0].film} seems to belong in {found[0].show}. Where do you want to watch it?"
                     if len(found) == 1 else f"{len(found)} movies seem to belong in a show. Where do you want them?")
-        d = ShowFilmsDialog(self.cfg, self.queue, self, found)
-        d.setAttribute(Qt.WA_DeleteOnClose)
+        d = self._films_window = ShowFilmsDialog(self.cfg, self.queue, self, found)
+        d.finished.connect(self._films_answered)
         d.show()
+
+    def _films_answered(self, *_):
+        if self._films_window is not None:
+            self._films_window.deleteLater()
+            self._films_window = None

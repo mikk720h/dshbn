@@ -324,6 +324,23 @@ def by_cast(cfg, shows: list[dict], fetch, asked: dict, stop=lambda: False) -> l
     return out
 
 
+def shows_by_cast(cfg, film: dict, shows: list[dict], fetch, asked: dict, stop=lambda: False) -> list[dict]:
+    """The same the other way round, for one film: the shows that three of its actors play the same characters in."""
+    if not film.get("tmdb"):
+        return []
+    credits = f"movie/{film['tmdb']}/credits"
+    _ahead(cfg, {credits}, fetch, asked, stop)
+    cast = [(c.get("id"), _roles(c.get("character")) - {"self"}) for c in asked.get(credits, {}).get("cast") or []][:10]
+    _ahead(cfg, {f"person/{who}/tv_credits" for who, plays in cast if plays}, fetch, asked, stop)
+    actors: dict = {}
+    for who, plays in cast:
+        for s in asked.get(f"person/{who}/tv_credits", {}).get("cast") or []:
+            if (s.get("episode_count") or 0) >= 3 and _roles(s.get("character")) & plays:
+                actors.setdefault(s.get("id"), set()).add(who)
+    return [s for s in shows if len(actors.get(s.get("tmdb"), ())) >= 3 and not left_alone(s["name"])
+            and not (film.get("year") and s.get("year") and film["year"] < s["year"] - 1)]
+
+
 def _ahead(cfg, paths, fetch, asked: dict, stop) -> None:
     """Ask TMDB several things at a time."""
     from concurrent.futures import ThreadPoolExecutor
@@ -430,8 +447,12 @@ def look(cfg, queue=None, show: str = "", film: str = "", fetch=None, missing: b
     new = not_had(cfg, its, films, fetch, stop) if missing else []
     found += pairs(new, shows)
     crew = set()                                         # found by who is in them, whatever they are called
-    for f, s in by_cast(cfg, its, fetch, asked, stop) if missing else []:
-        mine = _among(f, films) or _among(f, new)
+    its_cast = by_cast(cfg, its, fetch, asked, stop) if missing else []
+    if film:
+        its_cast += [(f, s) for f in films if words(f["name"]) == words(_bare(film)[0]) and f.get("year") == _bare(film)[1]
+                     for s in shows_by_cast(cfg, f, shows, fetch, asked, stop)]
+    for f, s in its_cast:
+        mine = f if any(f is x for x in films) else _among(f, films) or _among(f, new)
         if mine is None:
             new.append(f)
         f = mine or f
@@ -441,7 +462,8 @@ def look(cfg, queue=None, show: str = "", film: str = "", fetch=None, missing: b
     if show:
         found = [p for p in found if any(p[1] is s for s in its)]
     if film:
-        found = [p for p in found if words(_bare(film)[0]) in map(words, _names(p[0]))]
+        found = [p for p in found if words(_bare(film)[0]) in map(words, _names(p[0]))
+                 and (not _bare(film)[1] or p[0].get("year") in (None, _bare(film)[1]))]
     _ask_ahead(cfg, found, fetch, asked, stop)
     for f, s in found:
         unseen, story = any(f is n for n in new), (id(f), id(s)) in crew or _its_story(cfg, f, s, fetch, asked)
