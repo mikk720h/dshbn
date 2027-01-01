@@ -10,7 +10,7 @@ import json
 import re
 import time
 import urllib.parse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures.thread import ThreadPoolExecutor        # not from concurrent.futures: see sublang._ocr
 from pathlib import Path
 
 from discrip import imdb

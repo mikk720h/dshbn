@@ -159,6 +159,15 @@ class SubtitleReadProgressTests(unittest.TestCase):
             sublang._ocr(tool, [out / f"t{i}.sub" for i in range(3)], out)
             self.assertEqual(sorted(p.name for p in out.iterdir()), ["t0.srt", "t1.srt", "t2.srt"])
 
+    def test_nobody_else_uses_them_either(self):
+        """It came back in Movies in shows."""
+        import re
+        from pathlib import Path
+        import discrip
+        files = Path(discrip.__file__).parent.rglob("*.py")
+        self.assertEqual([p.name for p in files if re.search(r"^\s*(from concurrent\.futures import|import concurrent\.futures\b(?!\.))",
+                                                             p.read_text(encoding="utf-8"), re.M)], [])
+
 
 if __name__ == "__main__":
     unittest.main()

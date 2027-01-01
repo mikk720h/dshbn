@@ -757,7 +757,7 @@ def guess_season(api_key: str, show: str, titles: list[int], lengths: dict | Non
     the whole show where the episodes are as long as the disc's `titles` (seconds, in disc order). `lengths`:
     TheDiscDB's list, to the second; else TMDB's, whole minutes, which have to differ enough between the
     seasons to tell. None when it can't be told. Never raises."""
-    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures.thread import ThreadPoolExecutor        # not from concurrent.futures: see sublang._ocr
     if len(titles) < 2:
         return None
     hits = []

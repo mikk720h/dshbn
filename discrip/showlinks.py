@@ -614,7 +614,7 @@ def shows_by_cast(cfg, film: dict, shows: list[dict], fetch, asked: dict, stop=l
 
 def _ahead(cfg, paths, fetch, asked: dict, stop) -> None:
     """Ask TMDB several things at a time."""
-    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures.thread import ThreadPoolExecutor        # not from concurrent.futures: see sublang._ocr
     paths = sorted(set(paths) - set(asked)) if cfg.tmdb.api_key else []
     with ThreadPoolExecutor(6) as pool:
         for path, got in zip(paths, pool.map(lambda p: {} if stop() else _tmdb(cfg.tmdb.api_key, p, fetch), paths)):
@@ -743,7 +743,7 @@ def not_had(cfg, shows: list[dict], films: list[dict], fetch=None, stop=lambda: 
             if page >= (got.get("total_pages") or 1) or not any(_by_name(s["name"], n) for f in hits for n in _names(f)):
                 break
         return found
-    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures.thread import ThreadPoolExecutor        # not from concurrent.futures: see sublang._ocr
     with ThreadPoolExecutor(6) as pool:
         out = [f for found in pool.map(search, searched) for f in found]
     had, new = _merged(films), []

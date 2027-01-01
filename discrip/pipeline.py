@@ -3188,7 +3188,7 @@ def on_the_case(minutes: int | None, case: int) -> float | None:
 def by_length(cfg: Config, found: list[dict], case: int, fetch=None, limit: int = 8) -> list[dict]:
     """The films as long as the case says, the closest first (each marked "fits"), then those whose length
     nobody knows. None as long as that: the first of them as they were."""
-    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures.thread import ThreadPoolExecutor        # not from concurrent.futures: see sublang._ocr
     from discrip import lookup
     look = [c for c in found if c.get("id") and not c.get("minutes")]
     with ThreadPoolExecutor(8) as pool:
